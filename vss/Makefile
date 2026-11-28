@@ -2,8 +2,12 @@
 # Supports GCC / Clang on Windows (MinGW / MSYS2), Linux, and macOS.
 
 CC ?= gcc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Iinclude
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra
 TARGET = vss
+
+VERSION ?= dev
+BUILD_TYPE ?= Debug
+ALL_CPPFLAGS = -Iinclude -DVSS_VERSION_STRING=\"$(VERSION)\" -DVSS_BUILD_TYPE=\"$(BUILD_TYPE)\" $(CPPFLAGS)
 
 EMCC ?= emcc
 WASM_OUT_DIR ?= ../explorer
@@ -21,8 +25,13 @@ WASM_LDFLAGS = -lm \
 ifeq ($(OS),Windows_NT)
     TARGET := vss.exe
     LDFLAGS += -lws2_32 -lshell32
+ifdef MSYSTEM
+    RM = rm -f
+    MKDIR_WASM = mkdir -p "$(WASM_OUT_DIR)"
+else
     RM = del /f /q
     MKDIR_WASM = if not exist "$(subst /,\,$(WASM_OUT_DIR))" mkdir "$(subst /,\,$(WASM_OUT_DIR))"
+endif
 else
     UNAME_S := $(shell uname -s)
     LDFLAGS += -lm -lpthread
@@ -58,6 +67,8 @@ OBJS = $(SRCS:.c=.o)
 
 .PHONY: all clean clean-wasm test install wasm
 
+HDRS = $(wildcard include/*.h)
+
 all: $(TARGET)
 
 $(TARGET): $(OBJS)
@@ -70,8 +81,8 @@ $(WASM_TARGET): $(CORE_SRCS)
 	$(MKDIR_WASM)
 	$(EMCC) $(WASM_CFLAGS) $(CORE_SRCS) -o $(WASM_TARGET) $(WASM_LDFLAGS)
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+%.o: %.c $(HDRS)
+	$(CC) $(ALL_CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 clean:
 	-$(RM) src/*.o src/*.obj $(TARGET) 2>/dev/null || true

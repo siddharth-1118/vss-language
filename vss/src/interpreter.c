@@ -655,6 +655,8 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
         }
         case VSS_EXPR_STRUCT_LITERAL:
         case VSS_EXPR_CLOSURE:
+        case VSS_EXPR_LIST_COMP:
+        case VSS_EXPR_MAP_COMP:
             return flow_error(expr->line, expr->column, "Not implemented in tree-walk interpreter.");
     }
 
@@ -1152,6 +1154,7 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
         case VSS_STMT_SHAPE:
         case VSS_STMT_FIELD:
         case VSS_STMT_YIELD:
+        case VSS_STMT_SET_ITEM:
             return flow_normal();
     }
 

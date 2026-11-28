@@ -37,6 +37,7 @@
 #    define pclose  _pclose
 #  else
 #    include <unistd.h>
+#    include <sys/wait.h>
 #    include <dlfcn.h>
 #    include <sys/socket.h>
 #    include <netdb.h>
@@ -256,22 +257,27 @@ static void load_sqlite(void) {
         p_sqlite3_column_text = (fn_sqlite3_column_text)GetProcAddress(sqlite_lib, "sqlite3_column_text");
     }
 #else
+#define VSS_DLSYM_ASSIGN(dst, handle, sym_name) do { \
+    void *vss_sym_ = dlsym((handle), (sym_name)); \
+    memcpy(&(dst), &vss_sym_, sizeof(dst)); \
+} while (0)
     const char *libs[] = {"libsqlite3.dylib", "libsqlite3.so", "libsqlite3.so.0", "libsqlite3.so.3", NULL};
     for (int i = 0; libs[i]; i++) {
         sqlite_lib = dlopen(libs[i], RTLD_LAZY);
         if (sqlite_lib) {
-            p_sqlite3_open = (fn_sqlite3_open)dlsym(sqlite_lib, "sqlite3_open");
-            p_sqlite3_close = (fn_sqlite3_close)dlsym(sqlite_lib, "sqlite3_close");
-            p_sqlite3_exec = (fn_sqlite3_exec)dlsym(sqlite_lib, "sqlite3_exec");
-            p_sqlite3_prepare_v2 = (fn_sqlite3_prepare_v2)dlsym(sqlite_lib, "sqlite3_prepare_v2");
-            p_sqlite3_step = (fn_sqlite3_step)dlsym(sqlite_lib, "sqlite3_step");
-            p_sqlite3_finalize = (fn_sqlite3_finalize)dlsym(sqlite_lib, "sqlite3_finalize");
-            p_sqlite3_column_count = (fn_sqlite3_column_count)dlsym(sqlite_lib, "sqlite3_column_count");
-            p_sqlite3_column_name = (fn_sqlite3_column_name)dlsym(sqlite_lib, "sqlite3_column_name");
-            p_sqlite3_column_text = (fn_sqlite3_column_text)dlsym(sqlite_lib, "sqlite3_column_text");
+            VSS_DLSYM_ASSIGN(p_sqlite3_open, sqlite_lib, "sqlite3_open");
+            VSS_DLSYM_ASSIGN(p_sqlite3_close, sqlite_lib, "sqlite3_close");
+            VSS_DLSYM_ASSIGN(p_sqlite3_exec, sqlite_lib, "sqlite3_exec");
+            VSS_DLSYM_ASSIGN(p_sqlite3_prepare_v2, sqlite_lib, "sqlite3_prepare_v2");
+            VSS_DLSYM_ASSIGN(p_sqlite3_step, sqlite_lib, "sqlite3_step");
+            VSS_DLSYM_ASSIGN(p_sqlite3_finalize, sqlite_lib, "sqlite3_finalize");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_count, sqlite_lib, "sqlite3_column_count");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_name, sqlite_lib, "sqlite3_column_name");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_text, sqlite_lib, "sqlite3_column_text");
             break;
         }
     }
+#undef VSS_DLSYM_ASSIGN
 #endif
 #endif
     if (p_sqlite3_open && p_sqlite3_close && p_sqlite3_prepare_v2 && p_sqlite3_step && p_sqlite3_finalize) {
@@ -286,6 +292,7 @@ typedef struct {
 } VssDatabase;
 
 static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_error_msg) {
+    (void)out_error_msg;
     // A simple mock for SQLite that supports CREATE TABLE and INSERT INTO using JSON storage
     // Format in db file: { "tables": { "tablename": [ { "col": "val" } ] } }
     FILE *f = fopen(db->filepath, "rb");
@@ -322,7 +329,6 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
         vss_value_release(tables);
     }
 
-    VSS_Value tables_val;
     // Helper search
     VSS_ValMap *state_map = db_state.as.map;
     VSS_ValMap *tables_map = NULL;
@@ -445,6 +451,7 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
 }
 
 static VSS_Value mock_db_query(VssDatabase *db, const char *sql, char **out_error_msg) {
+    (void)out_error_msg;
     // Simple mock select: select * from <table> returns the table array
     char sql_lower[512];
     strncpy(sql_lower, sql, sizeof(sql_lower)-1);
@@ -1690,11 +1697,13 @@ static VSS_Value builtin_ffi_call(size_t arg_count, VSS_Value *args, bool *err, 
     }
 
     typedef uintptr_t (*fn_generic_6)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-    fn_generic_6 func = (fn_generic_6)fn;
+    fn_generic_6 func = NULL;
+    memcpy(&func, &fn, sizeof(func));
 
     if (strcmp(ret_type, "double") == 0) {
         typedef double (*fn_double_6)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-        fn_double_6 fnd = (fn_double_6)fn;
+        fn_double_6 fnd = NULL;
+        memcpy(&fnd, &fn, sizeof(fnd));
         double d_res = fnd(c_args[0], c_args[1], c_args[2], c_args[3], c_args[4], c_args[5]);
         return vss_value_new_number(d_res);
     } else if (strcmp(ret_type, "string") == 0) {

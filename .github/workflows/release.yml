@@ -78,7 +78,7 @@ jobs:
         run: |
           cd vss
           make clean
-          make VERSION=${{ steps.version.outputs.VERSION }} BUILD_TYPE=Release CFLAGS="-std=c11 -Wall -Wextra -pedantic -g ${{ matrix.arch_flag }}"
+          make VERSION=${{ steps.version.outputs.VERSION }} BUILD_TYPE=Release CFLAGS="-std=c11 -O2 -Wall -Wextra -pedantic ${{ matrix.arch_flag }}"
 
       # ── Compile: Windows ──────────────────────────────────────────────────────
       - name: Compile VSS (Windows)
@@ -86,15 +86,15 @@ jobs:
         shell: msys2 {0}
         run: |
           cd vss
-          gcc -std=c11 -Wall -Wextra -pedantic \
+          gcc -std=c11 -O2 -Wall -Wextra -pedantic \
             -DVSS_VERSION_STRING=\"${{ steps.version.outputs.VERSION }}\" \
             -DVSS_BUILD_TYPE=\"Release\" \
             -Iinclude \
             src/main.c src/token.c src/lexer.c src/ast.c src/value.c \
             src/env.c src/parser.c src/interpreter.c src/semantic.c src/chunk.c \
             src/object.c src/compiler.c src/vm.c src/cli.c src/platform.c \
-            src/json.c src/builtins.c \
-            -lws2_32 -o vss.exe
+            src/json.c src/builtins.c src/explorer.c \
+            -lws2_32 -lshell32 -o vss.exe
 
       # ── Smoke test ────────────────────────────────────────────────────────────
       - name: Smoke test binary (Unix)
@@ -108,6 +108,7 @@ jobs:
         shell: msys2 {0}
         run: |
           ./vss/vss.exe version
+          ./vss/vss.exe vss/examples/hello.vss
 
       # ── Assemble release folder ───────────────────────────────────────────────
       - name: Assemble release folder (Unix)
