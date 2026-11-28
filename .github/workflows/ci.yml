@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x64
+            arch_flag: ""
+          - os: macos-latest
+            label: macos-arm64
+            arch_flag: "-arch arm64"
+          - os: macos-latest
+            label: macos-x64
+            arch_flag: "-arch x86_64"
+          - os: windows-latest
+            label: windows-x64
+            arch_flag: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up GCC (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential
+
+      - name: Set up MSYS2 (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: mingw64
+          install: mingw-w64-x86_64-gcc
+
+      - name: Compile VSS (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd vss
+          make clean
+          make VERSION=ci BUILD_TYPE=Release CFLAGS="-std=c11 -O2 -Wall -Wextra -pedantic ${{ matrix.arch_flag }}"
+
+      - name: Compile VSS (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: msys2 {0}
+        run: |
+          cd vss
+          gcc -std=c11 -O2 -Wall -Wextra -pedantic \
+            -DVSS_VERSION_STRING=\"ci\" \
+            -DVSS_BUILD_TYPE=\"Release\" \
+            -Iinclude \
+            src/main.c src/token.c src/lexer.c src/ast.c src/value.c \
+            src/env.c src/parser.c src/interpreter.c src/semantic.c src/chunk.c \
+            src/object.c src/compiler.c src/vm.c src/cli.c src/platform.c \
+            src/json.c src/builtins.c src/explorer.c \
+            -lws2_32 -lshell32 -o vss.exe
+
+      - name: Test binary (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          ./vss/vss version
+          ./vss/vss vss/examples/hello.vss
+          ./vss/vss tests/core_test.vss
+          ./vss/vss tests/comprehension_membership_test.vss
+          ./vss/vss tests/stdlib_test.vss
+          ./vss/vss --explore-json tests/comprehension_membership_test.vss > explore.json
+          python3 -c "import json; d=json.load(open('explore.json')); assert d['error'] is None and d['VM Execution (vm.c)']['completed'], d"
+          rm -f explore.json
+
+      - name: Test binary (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          ./vss/vss.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe vss/examples/hello.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe tests/core_test.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe tests/comprehension_membership_test.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe tests/stdlib_test.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe --explore-json tests/comprehension_membership_test.vss | Out-File -Encoding utf8 explore.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import json; d=json.load(open('explore.json', encoding='utf-8-sig')); assert d['error'] is None and d['VM Execution (vm.c)']['completed'], d"
+          Remove-Item -Force explore.json

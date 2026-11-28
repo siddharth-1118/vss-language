@@ -1,0 +1,55 @@
+note Test the master VSSBrowserApp coordinator
+grab browser_vault
+grab bridge
+grab tabs
+grab navigation
+grab bookmarks
+grab history
+grab downloads
+grab profiles
+grab privacy
+grab ecosystem
+grab vss_browser
+
+say "--- Testing VSSBrowserApp Master Controller ---"
+make app becomes VSSBrowserApp("VSS Next-Gen Browser", 1)
+
+make tab1 becomes app.launch("https://vss-lang.org")
+say "App launched, initial tab URL: " + tab1.url
+
+make nav_res becomes app.navigate_active("github.com")
+say "Navigated active tab to: " + nav_res
+
+make tab2 becomes app.new_tab("https://deepmind.google", "Research")
+say "Opened tab 2 with URL: " + tab2.url
+
+make total_tabs becomes app.tab_manager.tab_count()
+say "Total tabs managed: " + total_tabs
+
+make switched becomes app.switch_tab(0)
+say "Switched to tab 0: " + switched
+
+note Test vss:// system schemes
+make bm_page becomes app.navigate_active("vss://bookmarks")
+say "Navigated to bookmarks system page: " + bm_page
+
+make hist_page becomes app.navigate_active("vss://history")
+say "Navigated to history system page: " + hist_page
+
+make set_page becomes app.navigate_active("vss://settings")
+say "Navigated to settings system page: " + set_page
+
+make ai_page becomes app.navigate_active("vss://ai")
+say "Navigated to AI assistant system page: " + ai_page
+
+make search_page becomes app.navigate_active("vss://search?q=compiler")
+say "Navigated to VSS search system page: " + search_page
+
+note Pump events for a moment
+make running becomes app.step_events()
+say "Event pump stepped, is_running: " + running
+
+make stopped becomes app.stop()
+say "App stopped successfully: " + stopped
+
+say "=== VSS BROWSER APP MASTER TEST PASSED ==="

@@ -1,0 +1,69 @@
+note VSS Go-Style Flag & CLI Parameter Package
+
+task parse
+    grab string
+    make args becomes __system_args()
+    make num_args becomes __size(args)
+    make flag_map becomes map []
+    make i becomes 0
+    
+    during i below num_args
+        make arg becomes args item i
+        make is_flag becomes no
+        make arg_len becomes string.length(arg)
+        when arg_len above 2
+            make prefix becomes string.substring(arg, 0, 2)
+            when prefix same_as "--"
+                is_flag becomes yes
+            finish
+        finish
+        
+        when is_flag same_as yes
+            make raw_flag becomes string.substring(arg, 2, arg_len + -2)
+            make parts becomes string.split(raw_flag, "=")
+            make num_parts becomes __size(parts)
+            when num_parts at_least 2
+                make flag_key becomes parts item 0
+                make flag_val becomes parts item 1
+                set flag_map field flag_key becomes flag_val
+            orwhen num_parts same_as 1
+                make flag_key becomes parts item 0
+                make flag_val becomes "true"
+                when i + 1 below num_args
+                    make next_arg becomes args item (i + 1)
+                    make next_prefix becomes ""
+                    make next_len becomes string.length(next_arg)
+                    when next_len above 2
+                        next_prefix becomes string.substring(next_arg, 0, 2)
+                    finish
+                    when next_prefix not_same_as "--"
+                        flag_val becomes next_arg
+                    finish
+                finish
+                set flag_map field flag_key becomes flag_val
+            finish
+        finish
+        i becomes i + 1
+    finish
+    send flag_map
+finish
+
+task get needs flag_name, default_val
+    grab string
+    make args becomes __system_args()
+    make num_args becomes __size(args)
+    make target_flag becomes "--" + flag_name
+    make found_val becomes default_val
+    make i becomes 0
+    
+    during i below num_args
+        make arg becomes args item i
+        when arg same_as target_flag
+            when i + 1 below num_args
+                found_val becomes args item (i + 1)
+            finish
+        finish
+        i becomes i + 1
+    finish
+    send found_val
+finish

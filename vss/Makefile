@@ -1,30 +1,103 @@
-CC = cc
-CFLAGS = -std=c11 -Wall -Wextra -pedantic -g
-INCLUDES = -Iinclude
-SRC = src/main.c src/token.c src/lexer.c src/ast.c src/value.c src/env.c src/parser.c src/interpreter.c src/semantic.c src/chunk.c src/object.c src/compiler.c src/vm.c src/cli.c src/platform.c src/json.c src/builtins.c
+# Makefile for Very Simple Syntax (VSS) Programming Language
+# Supports GCC / Clang on Windows (MinGW / MSYS2), Linux, and macOS.
 
-# Version injection: make VERSION=1.0.0 BUILD_TYPE=Release
+CC ?= gcc
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra
+TARGET = vss
+
 VERSION ?= dev
 BUILD_TYPE ?= Debug
-VERSION_FLAGS = -DVSS_VERSION_STRING=\"$(VERSION)\" -DVSS_BUILD_TYPE=\"$(BUILD_TYPE)\"
+ALL_CPPFLAGS = -Iinclude -DVSS_VERSION_STRING=\"$(VERSION)\" -DVSS_BUILD_TYPE=\"$(BUILD_TYPE)\" $(CPPFLAGS)
+
+EMCC ?= emcc
+WASM_OUT_DIR ?= ../explorer
+WASM_TARGET = $(WASM_OUT_DIR)/vss_explorer.js
+WASM_CFLAGS = -std=c99 -O2 -Wall -Wextra -DVSS_EXPLORER_WASM -Iinclude
+WASM_LDFLAGS = -lm \
+               -sEXPORTED_FUNCTIONS=_vss_explore_source_json \
+               -sEXPORTED_RUNTIME_METHODS=ccall,cwrap \
+               -sALLOW_MEMORY_GROWTH=1 \
+               -sMODULARIZE=1 \
+               -sEXPORT_NAME=createVssExplorer \
+               -sENVIRONMENT=web \
+               -sNO_EXIT_RUNTIME=1
 
 ifeq ($(OS),Windows_NT)
-    LIBS = -lws2_32
-    OUT = vss.exe
+    TARGET := vss.exe
+    LDFLAGS += -lws2_32 -lshell32
+ifdef MSYSTEM
+    RM = rm -f
+    MKDIR_WASM = mkdir -p "$(WASM_OUT_DIR)"
 else
-    LIBS = -lm
-    OUT = vss
+    RM = del /f /q
+    MKDIR_WASM = if not exist "$(subst /,\,$(WASM_OUT_DIR))" mkdir "$(subst /,\,$(WASM_OUT_DIR))"
+endif
+else
+    UNAME_S := $(shell uname -s)
+    LDFLAGS += -lm -lpthread
+    RM = rm -f
+    MKDIR_WASM = mkdir -p "$(WASM_OUT_DIR)"
 endif
 
-all: $(OUT)
+# Shared core modules used by both the native CLI and the WebAssembly explorer
+CORE_SRCS = src/ast.c \
+            src/builtins.c \
+            src/chunk.c \
+            src/compiler.c \
+            src/env.c \
+            src/explorer.c \
+            src/json.c \
+            src/lexer.c \
+            src/object.c \
+            src/parser.c \
+            src/platform.c \
+            src/semantic.c \
+            src/token.c \
+            src/value.c \
+            src/vm.c
 
-$(OUT): $(SRC)
-	$(CC) $(CFLAGS) $(VERSION_FLAGS) $(INCLUDES) $(SRC) $(LIBS) -o $(OUT)
+# Native CLI additionally compiles cli.c, main.c, and legacy interpreter.c.
+# (Removed missing src/vss_concurrency.c; nothing in src/ or include/ references it.)
+SRCS = $(CORE_SRCS) \
+       src/cli.c \
+       src/interpreter.c \
+       src/main.c
 
-run: $(OUT)
-	./$(OUT) examples/hello.vss
+OBJS = $(SRCS:.c=.o)
+
+.PHONY: all clean clean-wasm test install wasm
+
+HDRS = $(wildcard include/*.h)
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
+
+# Build only the bytecode pipeline + explorer JSON module for the browser (no CLI/interpreter.c)
+wasm: $(WASM_TARGET)
+
+$(WASM_TARGET): $(CORE_SRCS)
+	$(MKDIR_WASM)
+	$(EMCC) $(WASM_CFLAGS) $(CORE_SRCS) -o $(WASM_TARGET) $(WASM_LDFLAGS)
+
+%.o: %.c $(HDRS)
+	$(CC) $(ALL_CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OUT)
+	-$(RM) src/*.o src/*.obj $(TARGET) 2>/dev/null || true
 
-.PHONY: all run clean
+clean-wasm:
+	-$(RM) $(WASM_OUT_DIR)/vss_explorer.js $(WASM_OUT_DIR)/vss_explorer.wasm 2>/dev/null || true
+
+test: $(TARGET)
+	./$(TARGET) test
+
+install: $(TARGET)
+ifeq ($(OS),Windows_NT)
+	@echo "Installing VSS executable..."
+	copy /Y $(TARGET) "C:\Program Files (x86)\VSS\vss.exe"
+else
+	install -d /usr/local/bin
+	install -m 755 $(TARGET) /usr/local/bin/$(TARGET)
+endif

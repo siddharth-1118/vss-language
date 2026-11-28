@@ -7,6 +7,7 @@
 #include "parser.h"
 #include "compiler.h"
 #include "interpreter.h" // for vss_register_builtins
+#include "explorer.h"
 
 typedef struct {
     char *name;
@@ -25,6 +26,10 @@ static void clear_module_cache(void) {
     free(module_cache);
     module_cache = NULL;
     module_cache_count = 0;
+}
+
+void vss_vm_clear_module_cache(void) {
+    clear_module_cache();
 }
 
 static CachedModule *get_cached_module(const char *name) {
@@ -54,7 +59,7 @@ VSS_VM *current_vm_instance = NULL;
 VSS_VM *vss_resume_vm = NULL;
 VSS_VM *vss_yield_target = NULL;
 
-static void runtime_error(const char *format, ...);
+static bool runtime_error(const char *format, ...);
 
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     vm->stack_top = vm->stack;
@@ -83,6 +88,9 @@ void vss_vm_free(VSS_VM *vm) {
 
 static void push(VSS_Value value) {
     if (current_vm_instance->stack_top >= current_vm_instance->stack + VSS_STACK_MAX) {
+        if (vss_explorer_is_active()) {
+            vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack overflow.");
+        }
         fprintf(stderr, "Stack overflow.\n");
         exit(1);
     }
@@ -92,6 +100,9 @@ static void push(VSS_Value value) {
 
 static VSS_Value pop(void) {
     if (current_vm_instance->stack_top == current_vm_instance->stack) {
+        if (vss_explorer_is_active()) {
+            vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack underflow.");
+        }
         fprintf(stderr, "Stack underflow.\n");
         exit(1);
     }
@@ -133,18 +144,20 @@ static void close_upvalues(VSS_VM *vm, VSS_Value *last) {
     }
 }
 
-static void runtime_error(const char *format, ...) {
+static bool runtime_error(const char *format, ...) {
     VSS_VM *vm = current_vm_instance;
     VSS_CallFrame *frame = &vm->frames[vm->frame_count - 1];
     size_t offset = frame->ip - frame->closure->function->chunk.code - 1;
     int line = frame->closure->function->chunk.lines[offset];
-    
-    fprintf(stderr, "runtime error line %d: ", line);
-    va_list args;
-    va_start(args, format);
-    vfprintf(stderr, format, args);
-    va_end(args);
-    fprintf(stderr, "\n");
+
+    if (!vss_explorer_is_active()) {
+        fprintf(stderr, "runtime error line %d: ", line);
+        va_list args;
+        va_start(args, format);
+        vfprintf(stderr, format, args);
+        va_end(args);
+        fprintf(stderr, "\n");
+    }
     
     // Check if we have an active try/rescue trap
     if (vm->trap_count > 0) {
@@ -159,15 +172,25 @@ static void runtime_error(const char *format, ...) {
         
         // Push error message as string
         char err_msg[512];
+        va_list args;
         va_start(args, format);
         vsnprintf(err_msg, sizeof(err_msg), format, args);
         va_end(args);
         
         push(vss_value_new_string(err_msg));
         
-        // Jump to handler
+        // Update instruction pointer for the rescue block and dispatch cleanly
         frame->ip = trap.handler_ip;
-        longjmp(vm->jump_buffer, 1);
+        return true;
+    }
+
+    if (vss_explorer_is_active()) {
+        char err_msg[512];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(err_msg, sizeof(err_msg), format, args);
+        va_end(args);
+        vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg);
     }
     
     // Stack trace
@@ -179,6 +202,7 @@ static void runtime_error(const char *format, ...) {
     }
     
     exit(1);
+    return false;
 }
 
 static char *read_file_text(const char *path) {
@@ -220,13 +244,27 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
     }
     
 #define vm (*vm_ptr)
-    
-    if (setjmp(vm.jump_buffer) != 0) {
-        // Trap triggered, frame IP is updated.
-    }
-    
+#define raise_runtime_error(...) do { \
+    if (runtime_error(__VA_ARGS__)) goto vm_dispatch; \
+    if (!is_resumed) free(vm_ptr); \
+    return false; \
+} while (0)
+
     for (;;) {
+    vm_dispatch:
         frame = &vm.frames[vm.frame_count - 1];
+        int cur_offset = (int)(frame->ip - frame->closure->function->chunk.code);
+        VSS_Chunk *cur_chunk = &frame->closure->function->chunk;
+        int cur_line = (cur_offset >= 0 && cur_offset < cur_chunk->count) ? cur_chunk->lines[cur_offset] : 0;
+        int cur_ast_id = (cur_offset >= 0 && cur_offset < cur_chunk->count && cur_chunk->ast_ids) ? cur_chunk->ast_ids[cur_offset] : -1;
+        int cur_tok_id = (cur_offset >= 0 && cur_offset < cur_chunk->count && cur_chunk->token_ids) ? cur_chunk->token_ids[cur_offset] : -1;
+        if (vss_explorer_is_active()) {
+            const char *fname = (frame->closure->function->name && frame->closure->function->name[0])
+                                ? frame->closure->function->name : "__main__";
+            if (!vss_explorer_vm_before_step(fname, cur_offset, *frame->ip, cur_line, cur_ast_id, cur_tok_id)) {
+                vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, cur_line, 0, "step limit exceeded");
+            }
+        }
         uint8_t instruction = *frame->ip++;
         // fprintf(stderr, "TRACE: opcode %d at IP %td in frame %d\n", instruction, frame->ip - frame->closure->function->chunk.code, vm.frame_count);
         switch (instruction) {
@@ -272,8 +310,17 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 frame->slots[slot] = val;
                 break;
             }
-            case VSS_OP_GET_GLOBAL: {
-                uint8_t constant = *frame->ip++;
+            case VSS_OP_GET_GLOBAL:
+            case VSS_OP_GET_GLOBAL_LONG: {
+                uint32_t constant;
+                if (instruction == VSS_OP_GET_GLOBAL) {
+                    constant = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    constant = b1 | (b2 << 8) | (b3 << 16);
+                }
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
                 VSS_Value val;
@@ -283,16 +330,24 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     push(val);
                 } else {
                     if (!vss_env_get(vm.globals, name, &val)) {
-                        runtime_error("Undefined variable '%s'.", name);
-                        return false;
+                        raise_runtime_error("Undefined variable '%s'.", name);
                     }
                     vss_value_retain(val);
                     push(val);
                 }
                 break;
             }
-            case VSS_OP_DEFINE_GLOBAL: {
-                uint8_t constant = *frame->ip++;
+            case VSS_OP_DEFINE_GLOBAL:
+            case VSS_OP_DEFINE_GLOBAL_LONG: {
+                uint32_t constant;
+                if (instruction == VSS_OP_DEFINE_GLOBAL) {
+                    constant = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    constant = b1 | (b2 << 8) | (b3 << 16);
+                }
                 uint8_t is_const = *frame->ip++;
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
@@ -305,14 +360,22 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 vss_value_release(val);
                 break;
             }
-            case VSS_OP_SET_GLOBAL: {
-                uint8_t constant = *frame->ip++;
+            case VSS_OP_SET_GLOBAL:
+            case VSS_OP_SET_GLOBAL_LONG: {
+                uint32_t constant;
+                if (instruction == VSS_OP_SET_GLOBAL) {
+                    constant = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    constant = b1 | (b2 << 8) | (b3 << 16);
+                }
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
                 VSS_Value val = peek(0);
                 if (!vss_env_assign(vm.globals, name, val)) {
-                    runtime_error("Cannot reassign to '%s' (either constant or undefined).", name);
-                    return false;
+                    raise_runtime_error("Cannot reassign to '%s' (either constant or undefined).", name);
                 }
                 break;
             }
@@ -348,8 +411,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     free(r_str);
                 } else {
                     vss_value_release(l); vss_value_release(r);
-                    runtime_error("Can only add numbers or join strings.");
-                    return false;
+                    raise_runtime_error("Can only add numbers or join strings.");
                 }
                 vss_value_release(l); vss_value_release(r);
                 break;
@@ -362,8 +424,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value l = pop();
                 if (l.type != VSS_VAL_NUMBER || r.type != VSS_VAL_NUMBER) {
                     vss_value_release(l); vss_value_release(r);
-                    runtime_error("Arithmetic operands must be numbers.");
-                    return false;
+                    raise_runtime_error("Arithmetic operands must be numbers.");
                 }
                 double lv = l.as.number;
                 double rv = r.as.number;
@@ -372,14 +433,12 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 else if (instruction == VSS_OP_MUL) push(vss_value_new_number(lv * rv));
                 else if (instruction == VSS_OP_DIV) {
                     if (rv == 0.0) {
-                        runtime_error("Division by zero.");
-                        return false;
+                        raise_runtime_error("Division by zero.");
                     }
                     push(vss_value_new_number(lv / rv));
                 } else {
                     if (rv == 0.0) {
-                        runtime_error("Modulo by zero.");
-                        return false;
+                        raise_runtime_error("Modulo by zero.");
                     }
                     push(vss_value_new_number((long long)lv % (long long)rv));
                 }
@@ -395,8 +454,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value val = pop();
                 if (val.type != VSS_VAL_NUMBER) {
                     vss_value_release(val);
-                    runtime_error("Operand to '-' must be a number.");
-                    return false;
+                    raise_runtime_error("Operand to '-' must be a number.");
                 }
                 push(vss_value_new_number(-val.as.number));
                 vss_value_release(val);
@@ -410,8 +468,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value l = pop();
                 if (l.type != VSS_VAL_NUMBER || r.type != VSS_VAL_NUMBER) {
                     vss_value_release(l); vss_value_release(r);
-                    runtime_error("Comparison operands must be numbers.");
-                    return false;
+                    raise_runtime_error("Comparison operands must be numbers.");
                 }
                 double lv = l.as.number;
                 double rv = r.as.number;
@@ -431,8 +488,73 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 vss_value_release(l); vss_value_release(r);
                 break;
             }
+            case VSS_OP_IN: {
+                VSS_Value container = pop();
+                VSS_Value needle = pop();
+                bool found = false;
+                if (container.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = container.as.list;
+                    for (size_t i = 0; i < l->count; i++) {
+                        if (vss_value_same_as(l->items[i], needle)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                } else if (container.type == VSS_VAL_MAP) {
+                    if (needle.type == VSS_VAL_STRING && needle.as.string->chars) {
+                        VSS_ValMap *m = container.as.map;
+                        for (size_t i = 0; i < m->count; i++) {
+                            if (strcmp(m->entries[i].key, needle.as.string->chars) == 0) {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                } else if (container.type == VSS_VAL_STRING) {
+                    if (needle.type != VSS_VAL_STRING) {
+                        vss_value_release(container); vss_value_release(needle);
+                        raise_runtime_error("String membership check with 'in' expects a string.");
+                    }
+                    const char *hay = container.as.string->chars ? container.as.string->chars : "";
+                    const char *sub = needle.as.string->chars ? needle.as.string->chars : "";
+                    found = (strstr(hay, sub) != NULL);
+                } else if (container.type == VSS_VAL_BUFFER) {
+                    if (needle.type != VSS_VAL_NUMBER) {
+                        vss_value_release(container); vss_value_release(needle);
+                        raise_runtime_error("Buffer membership check with 'in' expects a numeric byte value.");
+                    }
+                    double num = needle.as.number;
+                    if (num >= 0.0 && num <= 255.0) {
+                        uint8_t byte_val = (uint8_t)num;
+                        if ((double)byte_val == num) {
+                            VSS_ValBuffer *b = container.as.buffer;
+                            for (size_t i = 0; i < b->size; i++) {
+                                if (b->data[i] == byte_val) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    vss_value_release(container); vss_value_release(needle);
+                    raise_runtime_error("'in' expects a list, map, string, or buffer.");
+                }
+                vss_value_release(container); vss_value_release(needle);
+                push(vss_value_new_bool(found));
+                break;
+            }
             case VSS_OP_SAY: {
                 VSS_Value val = pop();
+                if (vss_explorer_is_active()) {
+                    if (val.type == VSS_VAL_STRING) {
+                        vss_explorer_record_say_event(val.as.string->chars, cur_line, cur_offset, cur_ast_id, cur_tok_id);
+                    } else {
+                        char *s = vss_value_to_string(val);
+                        vss_explorer_record_say_event(s, cur_line, cur_offset, cur_ast_id, cur_tok_id);
+                        free(s);
+                    }
+                }
                 vss_value_say(val);
                 vss_value_release(val);
                 break;
@@ -461,8 +583,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 uint8_t arg_count = *frame->ip++;
                 VSS_Value callee_val = peek(arg_count);
                 if (callee_val.type != VSS_VAL_CLOSURE && callee_val.type != VSS_VAL_NATIVE && callee_val.type != VSS_VAL_CLASS) {
-                    runtime_error("VSS_Value is not callable.");
-                    return false;
+                    raise_runtime_error("VSS_Value is not callable.");
                 }
                 
                 if (callee_val.type == VSS_VAL_CLASS) {
@@ -509,47 +630,98 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         vss_value_release(*(vm.stack_top - arg_count - 1));
                         *(vm.stack_top - arg_count - 1) = vss_value_new_closure(bound);
                         
-                        if (arg_count != bound->function->param_count) {
-                            runtime_error("Expected %zu arguments but got %zu.", bound->function->param_count, arg_count);
-                            return false;
+                        VSS_ObjFunction *fn = bound->function;
+                        if (arg_count < fn->min_param_count) {
+                            raise_runtime_error("Expected at least %zu arguments but got %zu.", fn->min_param_count, (size_t)arg_count);
+                        }
+                        if (!fn->has_gather && arg_count > fn->param_count) {
+                            raise_runtime_error("Expected at most %zu arguments but got %zu.", fn->param_count, (size_t)arg_count);
+                        }
+                        
+                        if (fn->has_gather) {
+                            size_t fixed_count = fn->param_count - 1;
+                            if (arg_count >= fixed_count) {
+                                size_t extra_count = arg_count - fixed_count;
+                                VSS_Value gather_val = vss_value_new_list();
+                                for (size_t i = 0; i < extra_count; i++) {
+                                    vss_val_list_append(gather_val.as.list, *(vm.stack_top - extra_count + i));
+                                }
+                                vm.stack_top -= extra_count;
+                                push(gather_val);
+                            } else {
+                                for (size_t i = arg_count; i < fixed_count; i++) {
+                                    push(vss_value_new_empty());
+                                }
+                                push(vss_value_new_list());
+                            }
+                        } else {
+                            if (arg_count < fn->param_count) {
+                                for (size_t i = arg_count; i < fn->param_count; i++) {
+                                    push(vss_value_new_empty());
+                                }
+                            }
                         }
                         
                         if (vm.frame_count >= VSS_FRAMES_MAX) {
-                            runtime_error("Stack overflow (max call frames reached).");
-                            return false;
+                            raise_runtime_error("Stack overflow (max call frames reached).");
                         }
                         
                         VSS_CallFrame *next_frame = &vm.frames[vm.frame_count++];
                         next_frame->closure = bound;
                         next_frame->ip = bound->function->chunk.code;
-                        next_frame->slots = vm.stack_top - arg_count - 1;
+                        next_frame->slots = vm.stack_top - fn->param_count - 1;
                         
                         frame = next_frame;
                     } else {
                         if (arg_count != 0) {
-                            runtime_error("Constructor 'create' not found on class '%s'.", callee_val.as.klass->name);
                             vss_value_release(inst);
-                            return false;
+                            raise_runtime_error("Constructor 'create' not found on class '%s'.", callee_val.as.klass->name);
                         }
                         vss_value_release(pop());
                         push(inst);
                     }
                 } else if (callee_val.type == VSS_VAL_CLOSURE) {
                     VSS_ObjClosure *callee = callee_val.as.closure;
-                    if (arg_count != callee->function->param_count) {
-                        runtime_error("Expected %zu arguments but got %zu.", callee->function->param_count, arg_count);
-                        return false;
+                    VSS_ObjFunction *fn = callee->function;
+                    if (arg_count < fn->min_param_count) {
+                        raise_runtime_error("Expected at least %zu arguments but got %zu.", fn->min_param_count, (size_t)arg_count);
+                    }
+                    if (!fn->has_gather && arg_count > fn->param_count) {
+                        raise_runtime_error("Expected at most %zu arguments but got %zu.", fn->param_count, (size_t)arg_count);
+                    }
+
+                    if (fn->has_gather) {
+                        size_t fixed_count = fn->param_count - 1;
+                        if (arg_count >= fixed_count) {
+                            size_t extra_count = arg_count - fixed_count;
+                            VSS_Value gather_val = vss_value_new_list();
+                            for (size_t i = 0; i < extra_count; i++) {
+                                vss_val_list_append(gather_val.as.list, *(vm.stack_top - extra_count + i));
+                            }
+                            vm.stack_top -= extra_count;
+                            push(gather_val);
+                        } else {
+                            for (size_t i = arg_count; i < fixed_count; i++) {
+                                push(vss_value_new_empty());
+                            }
+                            push(vss_value_new_list());
+                        }
+                    } else {
+                        if (arg_count < fn->param_count) {
+                            for (size_t i = arg_count; i < fn->param_count; i++) {
+                                push(vss_value_new_empty());
+                            }
+                        }
                     }
                     
                     if (vm.frame_count >= VSS_FRAMES_MAX) {
-                        runtime_error("Stack overflow (max call frames reached).");
-                        return false;
+                        raise_runtime_error("Stack overflow (max call frames reached).");
                     }
                     
                     VSS_CallFrame *next_frame = &vm.frames[vm.frame_count++];
                     next_frame->closure = callee;
                     next_frame->ip = callee->function->chunk.code;
-                    next_frame->slots = vm.stack_top - arg_count - 1;
+                    next_frame->slots = vm.stack_top - fn->param_count - 1;
                     
                     frame = next_frame;
                 } else {
@@ -562,9 +734,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     current_vm_instance = vm_ptr;
                     
                     if (err) {
-                        runtime_error("%s", err_msg);
+                        char err_copy[512];
+                        snprintf(err_copy, sizeof(err_copy), "%s", err_msg ? err_msg : "Runtime error");
                         free(err_msg);
-                        return false;
+                        raise_runtime_error("%s", err_copy);
                     }
                     
                     for (int i = 0; i <= arg_count; i++) {
@@ -684,38 +857,6 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 push(list_val);
                 break;
             }
-            case VSS_OP_BUILD_SET: {
-                uint8_t count = *frame->ip++;
-                VSS_Value list_val = vss_value_new_list();
-                VSS_ValList *l = list_val.as.list;
-                
-                // Pop items in reverse order to a temp array
-                VSS_Value *temp_items = malloc(sizeof(VSS_Value) * count);
-                for (int i = (int)count - 1; i >= 0; i--) {
-                    temp_items[i] = pop();
-                }
-                
-                // Add to list only if not already present
-                l->items = malloc(sizeof(VSS_Value) * count);
-                for (int i = 0; i < (int)count; i++) {
-                    VSS_Value item = temp_items[i];
-                    bool duplicate = false;
-                    for (size_t j = 0; j < l->count; j++) {
-                        if (vss_value_same_as(l->items[j], item)) {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (!duplicate) {
-                        l->items[l->count++] = item;
-                    } else {
-                        vss_value_release(item);
-                    }
-                }
-                free(temp_items);
-                push(list_val);
-                break;
-            }
             case VSS_OP_BUILD_MAP: {
                 uint8_t count = *frame->ip++;
                 VSS_Value map_val = vss_value_new_map();
@@ -739,21 +880,40 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
             case VSS_OP_GET_ITEM: {
                 VSS_Value idx = pop();
                 VSS_Value list = pop();
-                if (list.type != VSS_VAL_LIST || idx.type != VSS_VAL_NUMBER) {
+                if ((list.type != VSS_VAL_LIST && list.type != VSS_VAL_STRING && list.type != VSS_VAL_BUFFER) || idx.type != VSS_VAL_NUMBER) {
                     vss_value_release(list); vss_value_release(idx);
-                    runtime_error("List item access expects a list and a numeric index.");
-                    return false;
+                    raise_runtime_error("item access expects a list, string, or buffer and a numeric index.");
                 }
                 long long index = (long long)idx.as.number;
-                VSS_ValList *l = list.as.list;
-                if (index < 0 || (size_t)index >= l->count) {
-                    vss_value_release(list); vss_value_release(idx);
-                    runtime_error("List index out of range (got %lld, size is %zu).", index, l->count);
-                    return false;
+                if (list.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = list.as.list;
+                    long long eff_index = index < 0 ? (long long)l->count + index : index;
+                    if (eff_index < 0 || (size_t)eff_index >= l->count) {
+                        vss_value_release(list); vss_value_release(idx);
+                        raise_runtime_error("List index out of range (got %lld, size is %zu).", index, l->count);
+                    }
+                    VSS_Value item = l->items[eff_index];
+                    vss_value_retain(item);
+                    push(item);
+                } else if (list.type == VSS_VAL_BUFFER) {
+                    VSS_ValBuffer *b = list.as.buffer;
+                    long long eff_index = index < 0 ? (long long)b->size + index : index;
+                    if (eff_index < 0 || (size_t)eff_index >= b->size) {
+                        vss_value_release(list); vss_value_release(idx);
+                        raise_runtime_error("Buffer index out of range (got %lld, size is %zu).", index, b->size);
+                    }
+                    push(vss_value_new_number((double)b->data[eff_index]));
+                } else {
+                    VSS_ValString *s = list.as.string;
+                    size_t len = s->chars ? strlen(s->chars) : 0;
+                    long long eff_index = index < 0 ? (long long)len + index : index;
+                    if (eff_index < 0 || (size_t)eff_index >= len) {
+                        vss_value_release(list); vss_value_release(idx);
+                        raise_runtime_error("String index out of range (got %lld, length is %zu).", index, len);
+                    }
+                    char ch_buf[2] = { s->chars[eff_index], '\0' };
+                    push(vss_value_new_string(ch_buf));
                 }
-                VSS_Value item = l->items[index];
-                vss_value_retain(item);
-                push(item);
                 vss_value_release(list); vss_value_release(idx);
                 break;
             }
@@ -762,8 +922,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value val = pop(); // stack has val, list
                 if (list.type != VSS_VAL_LIST) {
                     vss_value_release(list); vss_value_release(val);
-                    runtime_error("put statement expects a list.");
-                    return false;
+                    raise_runtime_error("put statement expects a list.");
                 }
                 VSS_ValList *l = list.as.list;
                 if (l->count >= l->capacity) {
@@ -779,8 +938,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value receiver = pop();
                 if (field.type != VSS_VAL_STRING) {
                     vss_value_release(receiver); vss_value_release(field);
-                    runtime_error("Field access expects a string key.");
-                    return false;
+                    raise_runtime_error("Field access expects a string key.");
                 }
                 const char *key = field.as.string->chars;
                 
@@ -798,8 +956,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     vss_value_release(receiver); vss_value_release(field);
                     if (!found) {
-                        runtime_error("Map key '%s' not found.", key);
-                        return false;
+                        raise_runtime_error("Map key '%s' not found.", key);
                     }
                 } else if (receiver.type == VSS_VAL_INSTANCE) {
                     VSS_ValMap *m = receiver.as.instance->fields;
@@ -859,8 +1016,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     
                     vss_value_release(receiver); vss_value_release(field);
-                    runtime_error("Field or method '%s' not found on instance.", key);
-                    return false;
+                    raise_runtime_error("Field or method '%s' not found on instance.", key);
                 } else if (receiver.type == VSS_VAL_CLASS) {
                     VSS_ObjClass *curr = receiver.as.klass;
                     bool found = false;
@@ -885,8 +1041,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         break;
                     }
                     vss_value_release(receiver); vss_value_release(field);
-                    runtime_error("Static method '%s' not found on class.", key);
-                    return false;
+                    raise_runtime_error("Static method '%s' not found on class.", key);
                 } else if (receiver.type == VSS_VAL_ENUM) {
                     VSS_ValMap *m = receiver.as.enm->members;
                     bool found = false;
@@ -901,13 +1056,11 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     vss_value_release(receiver); vss_value_release(field);
                     if (!found) {
-                        runtime_error("Enum member '%s' not found.", key);
-                        return false;
+                        raise_runtime_error("Enum member '%s' not found.", key);
                     }
                 } else {
                     vss_value_release(receiver); vss_value_release(field);
-                    runtime_error("Cannot access fields on non-map, non-instance value.");
-                    return false;
+                    raise_runtime_error("Cannot access fields on non-map, non-instance value.");
                 }
                 break;
             }
@@ -917,8 +1070,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value receiver = pop();
                 if (field.type != VSS_VAL_STRING) {
                     vss_value_release(receiver); vss_value_release(field); vss_value_release(val);
-                    runtime_error("Field setting expects a string key.");
-                    return false;
+                    raise_runtime_error("Field setting expects a string key.");
                 }
                 const char *key = field.as.string->chars;
                 
@@ -962,14 +1114,57 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                 } else {
                     vss_value_release(receiver); vss_value_release(field); vss_value_release(val);
-                    runtime_error("Cannot set fields on non-map, non-instance value.");
-                    return false;
+                    raise_runtime_error("Cannot set fields on non-map, non-instance value.");
                 }
                 vss_value_release(receiver); vss_value_release(field); vss_value_release(val);
                 break;
             }
-            case VSS_OP_CLASS: {
-                uint8_t constant = *frame->ip++;
+            case VSS_OP_SET_ITEM: {
+                VSS_Value val = pop();
+                VSS_Value idx = pop();
+                VSS_Value target = pop();
+                if ((target.type != VSS_VAL_LIST && target.type != VSS_VAL_BUFFER) || idx.type != VSS_VAL_NUMBER) {
+                    vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                    raise_runtime_error("Item assignment expects a list or buffer and a numeric index.");
+                }
+                long long index = (long long)idx.as.number;
+                if (target.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = target.as.list;
+                    long long eff_index = index < 0 ? (long long)l->count + index : index;
+                    if (eff_index < 0 || (size_t)eff_index >= l->count) {
+                        vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                        raise_runtime_error("List index out of range (got %lld, size is %zu).", index, l->count);
+                    }
+                    vss_value_release(l->items[eff_index]);
+                    vss_value_retain(val);
+                    l->items[eff_index] = val;
+                } else {
+                    if (val.type != VSS_VAL_NUMBER) {
+                        vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                        raise_runtime_error("Buffer item assignment expects a numeric byte value.");
+                    }
+                    VSS_ValBuffer *b = target.as.buffer;
+                    long long eff_index = index < 0 ? (long long)b->size + index : index;
+                    if (eff_index < 0 || (size_t)eff_index >= b->size) {
+                        vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                        raise_runtime_error("Buffer index out of range (got %lld, size is %zu).", index, b->size);
+                    }
+                    b->data[eff_index] = (uint8_t)val.as.number;
+                }
+                vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                break;
+            }
+            case VSS_OP_CLASS:
+            case VSS_OP_CLASS_LONG: {
+                uint32_t constant;
+                if (instruction == VSS_OP_CLASS) {
+                    constant = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    constant = b1 | (b2 << 8) | (b3 << 16);
+                }
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
                 
@@ -978,8 +1173,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 if (parent_val.type != VSS_VAL_EMPTY) {
                     if (parent_val.type != VSS_VAL_CLASS) {
                         vss_value_release(parent_val);
-                        runtime_error("Parent class must be a class.");
-                        return false;
+                        raise_runtime_error("Parent class must be a class.");
                     }
                     parent = parent_val.as.klass;
                 }
@@ -1022,8 +1216,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 
                 if (klass_val.type != VSS_VAL_CLASS) {
                     vss_value_release(method); vss_value_release(name_val);
-                    runtime_error("Can only set methods on a class.");
-                    return false;
+                    raise_runtime_error("Can only set methods on a class.");
                 }
                 
                 VSS_ObjClass *klass = klass_val.as.klass;
@@ -1057,15 +1250,13 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 
                 if (mine_val.type != VSS_VAL_INSTANCE) {
                     vss_value_release(name_val); vss_value_release(mine_val);
-                    runtime_error("Parent lookup expects a 'mine' instance.");
-                    return false;
+                    raise_runtime_error("Parent lookup expects a 'mine' instance.");
                 }
                 
                 VSS_ObjClass *parent = mine_val.as.instance->klass->parent;
                 if (!parent) {
                     vss_value_release(name_val); vss_value_release(mine_val);
-                    runtime_error("Class has no parent to perform parent lookup.");
-                    return false;
+                    raise_runtime_error("Class has no parent to perform parent lookup.");
                 }
                 
                 const char *method_name = name_val.as.string->chars;
@@ -1087,8 +1278,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 
                 if (!found) {
                     vss_value_release(name_val); vss_value_release(mine_val);
-                    runtime_error("Method '%s' not found in parent class.", method_name);
-                    return false;
+                    raise_runtime_error("Method '%s' not found in parent class.", method_name);
                 }
                 
                 if (method_val.type == VSS_VAL_CLOSURE) {
@@ -1121,10 +1311,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 if (val.type == VSS_VAL_LIST) push(vss_value_new_number(val.as.list->count));
                 else if (val.type == VSS_VAL_MAP) push(vss_value_new_number(val.as.map->count));
                 else if (val.type == VSS_VAL_STRING) push(vss_value_new_number(strlen(val.as.string->chars)));
+                else if (val.type == VSS_VAL_BUFFER) push(vss_value_new_number((double)val.as.buffer->size));
                 else {
                     vss_value_release(val);
-                    runtime_error("size of expects list, map, or string.");
-                    return false;
+                    raise_runtime_error("size of expects list, map, string, or buffer.");
                 }
                 vss_value_release(val);
                 break;
@@ -1133,8 +1323,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 uint16_t offset = (uint16_t)(frame->ip[0] << 8) | frame->ip[1];
                 frame->ip += 2;
                 if (vm.trap_count >= VSS_TRAPS_MAX) {
-                    runtime_error("Too many nested rescue attempt traps.");
-                    return false;
+                    raise_runtime_error("Too many nested rescue attempt traps.");
                 }
                 VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
                 trap->depth = vm.stack_top - vm.stack;
@@ -1145,47 +1334,26 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 if (vm.trap_count > 0) vm.trap_count--;
                 break;
             }
-            case VSS_OP_GRAB: {
-                uint8_t name_const = *frame->ip++;
+            case VSS_OP_GRAB:
+            case VSS_OP_GRAB_LONG: {
+                uint32_t name_const;
+                if (instruction == VSS_OP_GRAB) {
+                    name_const = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    name_const = b1 | (b2 << 8) | (b3 << 16);
+                }
                 VSS_Value name_val = frame->closure->function->chunk.constants[name_const];
                 const char *module_name = name_val.as.string->chars;
-
-                if (strcmp(module_name, "math") == 0 || strcmp(module_name, "string") == 0 ||
-                    strcmp(module_name, "collections") == 0 || strcmp(module_name, "filesystem") == 0 ||
-                    strcmp(module_name, "json") == 0 || strcmp(module_name, "xml") == 0 ||
-                    strcmp(module_name, "yaml") == 0 || strcmp(module_name, "csv") == 0 ||
-                    strcmp(module_name, "http") == 0 || strcmp(module_name, "database") == 0 ||
-                    strcmp(module_name, "crypto") == 0 || strcmp(module_name, "gui") == 0 ||
-                    strcmp(module_name, "ai") == 0 || strcmp(module_name, "testing") == 0 ||
-                    strcmp(module_name, "web") == 0) {
-                    /* Build a map from all globals prefixed with "<module_name>_" */
-                    VSS_Value mod_map = vss_value_new_map();
-                    VSS_ValMap *mm = mod_map.as.map;
-                    size_t prefix_len = strlen(module_name);
-                    for (size_t gi = 0; gi < vm.globals->count; gi++) {
-                        const char *gname = vm.globals->items[gi].name;
-                        /* Match "<module_name>_<something>" */
-                        if (strncmp(gname, module_name, prefix_len) == 0 && gname[prefix_len] == '_') {
-                            const char *short_key = gname + prefix_len + 1;
-                            mm->entries = realloc(mm->entries, sizeof(VSS_ValMapEntry) * (mm->count + 1));
-                            mm->entries[mm->count].key = safe_strdup(short_key);
-                            mm->entries[mm->count].value = vm.globals->items[gi].value;
-                            vss_value_retain(vm.globals->items[gi].value);
-                            mm->count++;
-                        }
-                    }
-                    vss_env_define(vm.globals, module_name, mod_map);
-                    vss_value_release(mod_map);
-                    break;
-                }
                 
                 CachedModule *cached = get_cached_module(module_name);
                 VSS_Value exports;
                 
                 if (cached) {
                     if (cached->is_loading) {
-                        runtime_error("Circular dependency detected grabbing module '%s'.", module_name);
-                        return false;
+                        raise_runtime_error("Circular dependency detected grabbing module '%s'.", module_name);
                     }
                     exports = cached->exports;
                 } else {
@@ -1197,12 +1365,15 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         f = fopen(filepath, "rb");
                     }
                     if (!f) {
+                        snprintf(filepath, sizeof(filepath), "browser/%s.vss", module_name);
+                        f = fopen(filepath, "rb");
+                    }
+                    if (!f) {
                         snprintf(filepath, sizeof(filepath), "examples/%s.vss", module_name);
                         f = fopen(filepath, "rb");
                     }
                     if (!f) {
-                        runtime_error("Grab module '%s' not found.", module_name);
-                        return false;
+                        raise_runtime_error("Grab module '%s' not found.", module_name);
                     }
                     fclose(f);
                     
@@ -1216,8 +1387,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     
                     if (mod_parser.had_error) {
                         vss_block_free(mod_ast);
-                        runtime_error("Syntax error in module '%s'.", module_name);
-                        return false;
+                        raise_runtime_error("Syntax error in module '%s'.", module_name);
                     }
                     
                     VSS_ObjFunction *mod_func = vss_compile_program(mod_ast);
@@ -1240,15 +1410,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     
                     exports = vss_value_new_map();
                     VSS_ValMap *m = exports.as.map;
-                    size_t mod_name_len = strlen(module_name);
                     for (size_t i = 0; i < mod_env->count; i++) {
                         if (strncmp(mod_env->items[i].name, "__", 2) == 0) continue;
-                        const char *key_name = mod_env->items[i].name;
-                        if (strncmp(key_name, module_name, mod_name_len) == 0 && key_name[mod_name_len] == '_') {
-                            key_name = key_name + mod_name_len + 1;
-                        }
                         m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
-                        m->entries[m->count].key = safe_strdup(key_name);
+                        m->entries[m->count].key = safe_strdup(mod_env->items[i].name);
                         m->entries[m->count].value = mod_env->items[i].value;
                         vss_value_retain(mod_env->items[i].value);
                         m->count++;
@@ -1267,9 +1432,6 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_retain(exports);
                     load_entry->is_loading = false;
                     
-                    for (size_t i = 0; i < mod_env->count; i++) {
-                        vss_env_define(vm.globals, mod_env->items[i].name, mod_env->items[i].value);
-                    }
                     vss_env_release(mod_env);
                 }
                 
@@ -1284,18 +1446,154 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 break;
             }
             case VSS_OP_HI_HTMVSS:
-                printf("<!DOCTYPE html>\n<html>\n<head>\n<script src=\"https://cdn.tailwindcss.com\"></script>\n</head>\n<body class=\"bg-slate-900 text-white font-sans flex flex-col items-center justify-center min-h-screen\">\n");
+                if (vss_explorer_is_active()) {
+                    vss_explorer_append_output("<!DOCTYPE html>\n<html>\n<head>\n<script src=\"https://cdn.tailwindcss.com\"></script>\n</head>\n<body class=\"bg-slate-900 text-white font-sans flex flex-col items-center justify-center min-h-screen\">\n", false);
+                } else {
+                    printf("<!DOCTYPE html>\n<html>\n<head>\n<script src=\"https://cdn.tailwindcss.com\"></script>\n</head>\n<body class=\"bg-slate-900 text-white font-sans flex flex-col items-center justify-center min-h-screen\">\n");
+                }
                 break;
             case VSS_OP_BYE_HTMVSS:
-                printf("</body>\n</html>\n");
-                break;
-            default:
-                runtime_error("Unknown VSS_VM instruction %d.", instruction);
-                if (!is_resumed) {
-                    free(vm_ptr);
+                if (vss_explorer_is_active()) {
+                    vss_explorer_append_output("</body>\n</html>\n", false);
+                } else {
+                    printf("</body>\n</html>\n");
                 }
-                return false;
+                break;
+            case VSS_OP_GET_REAR: {
+                VSS_Value off = pop();
+                VSS_Value list = pop();
+                if ((list.type != VSS_VAL_LIST && list.type != VSS_VAL_STRING && list.type != VSS_VAL_BUFFER) || off.type != VSS_VAL_NUMBER) {
+                    vss_value_release(list); vss_value_release(off);
+                    raise_runtime_error("rear access expects a list, string, or buffer and a numeric offset.");
+                }
+                long long offset = (long long)off.as.number;
+                if (offset <= 0) {
+                    vss_value_release(list); vss_value_release(off);
+                    raise_runtime_error("rear offset must be at least 1 (got %lld).", offset);
+                }
+                if (list.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = list.as.list;
+                    if ((size_t)offset > l->count) {
+                        vss_value_release(list); vss_value_release(off);
+                        raise_runtime_error("rear offset %lld exceeds list size %zu.", offset, l->count);
+                    }
+                    size_t index = l->count - (size_t)offset;
+                    VSS_Value item = l->items[index];
+                    vss_value_retain(item);
+                    push(item);
+                } else if (list.type == VSS_VAL_BUFFER) {
+                    VSS_ValBuffer *b = list.as.buffer;
+                    if ((size_t)offset > b->size) {
+                        vss_value_release(list); vss_value_release(off);
+                        raise_runtime_error("rear offset %lld exceeds buffer size %zu.", offset, b->size);
+                    }
+                    size_t index = b->size - (size_t)offset;
+                    push(vss_value_new_number((double)b->data[index]));
+                } else {
+                    VSS_ValString *s = list.as.string;
+                    size_t len = s->chars ? strlen(s->chars) : 0;
+                    if ((size_t)offset > len) {
+                        vss_value_release(list); vss_value_release(off);
+                        raise_runtime_error("rear offset %lld exceeds string length %zu.", offset, len);
+                    }
+                    size_t index = len - (size_t)offset;
+                    char ch_buf[2] = { s->chars[index], '\0' };
+                    push(vss_value_new_string(ch_buf));
+                }
+                vss_value_release(list); vss_value_release(off);
+                break;
+            }
+            case VSS_OP_PORTION: {
+                uint8_t mode = *frame->ip++; // 0: 'to' (exclusive), 1: 'through' (inclusive), 2: 'onward' (to end)
+                VSS_Value stop_val = vss_value_new_empty();
+                if (mode != 2) {
+                    stop_val = pop();
+                }
+                VSS_Value start_val = pop();
+                VSS_Value seq = pop();
+
+                if ((seq.type != VSS_VAL_LIST && seq.type != VSS_VAL_STRING && seq.type != VSS_VAL_BUFFER) || start_val.type != VSS_VAL_NUMBER || (mode != 2 && stop_val.type != VSS_VAL_NUMBER)) {
+                    vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                    raise_runtime_error("portion requires list/string/buffer and numeric start/stop indices.");
+                }
+
+                long long start_idx = (long long)start_val.as.number;
+                long long stop_idx = (mode != 2) ? (long long)stop_val.as.number : 0;
+
+                if (seq.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = seq.as.list;
+                    size_t count = l->count;
+                    long long eff_start = start_idx < 0 ? (long long)count + start_idx : start_idx;
+                    if (eff_start < 0) eff_start = 0;
+                    if ((size_t)eff_start > count) eff_start = (long long)count;
+
+                    long long eff_stop = (long long)count;
+                    if (mode != 2) {
+                        eff_stop = stop_idx < 0 ? (long long)count + stop_idx : stop_idx;
+                        if (mode == 1) eff_stop += 1; // inclusive 'through'
+                        if (eff_stop < 0) eff_stop = 0;
+                        if ((size_t)eff_stop > count) eff_stop = (long long)count;
+                    }
+                    if (eff_stop < eff_start) eff_stop = eff_start;
+
+                    VSS_Value sub_list = vss_value_new_list();
+                    size_t sub_count = (size_t)(eff_stop - eff_start);
+                    for (size_t i = 0; i < sub_count; i++) {
+                        VSS_Value item = l->items[(size_t)eff_start + i];
+                        vss_value_retain(item);
+                        vss_val_list_append(sub_list.as.list, item);
+                    }
+                    push(sub_list);
+                } else if (seq.type == VSS_VAL_BUFFER) {
+                    VSS_ValBuffer *b = seq.as.buffer;
+                    size_t len = b->size;
+                    long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
+                    if (eff_start < 0) eff_start = 0;
+                    if ((size_t)eff_start > len) eff_start = (long long)len;
+
+                    long long eff_stop = (long long)len;
+                    if (mode != 2) {
+                        eff_stop = stop_idx < 0 ? (long long)len + stop_idx : stop_idx;
+                        if (mode == 1) eff_stop += 1; // inclusive 'through'
+                        if (eff_stop < 0) eff_stop = 0;
+                        if ((size_t)eff_stop > len) eff_stop = (long long)len;
+                    }
+                    if (eff_stop < eff_start) eff_stop = eff_start;
+
+                    size_t sub_len = (size_t)(eff_stop - eff_start);
+                    push(vss_value_new_buffer_from_data(b->data + eff_start, sub_len));
+                } else {
+                    VSS_ValString *s = seq.as.string;
+                    size_t len = s->chars ? strlen(s->chars) : 0;
+                    long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
+                    if (eff_start < 0) eff_start = 0;
+                    if ((size_t)eff_start > len) eff_start = (long long)len;
+
+                    long long eff_stop = (long long)len;
+                    if (mode != 2) {
+                        eff_stop = stop_idx < 0 ? (long long)len + stop_idx : stop_idx;
+                        if (mode == 1) eff_stop += 1; // inclusive 'through'
+                        if (eff_stop < 0) eff_stop = 0;
+                        if ((size_t)eff_stop > len) eff_stop = (long long)len;
+                    }
+                    if (eff_stop < eff_start) eff_stop = eff_start;
+
+                    size_t sub_len = (size_t)(eff_stop - eff_start);
+                    char *buf = malloc(sub_len + 1);
+                    if (sub_len > 0 && s->chars) {
+                        memcpy(buf, s->chars + eff_start, sub_len);
+                    }
+                    buf[sub_len] = '\0';
+                    push(vss_value_new_string(buf));
+                    free(buf);
+                }
+                vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                break;
+            }
+            default:
+                raise_runtime_error("Unknown VSS_VM instruction %d.", instruction);
         }
     }
+#undef raise_runtime_error
 #undef vm
 }

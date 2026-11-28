@@ -1,0 +1,182 @@
+note VSS Browser Native Bridge Interop Wrapper
+
+grab ffi
+grab buffer
+grab json
+
+make _lib_handle becomes 0
+make _fn_win_create becomes 0
+make _fn_win_pump becomes 0
+make _fn_win_close becomes 0
+make _fn_view_create becomes 0
+make _fn_view_nav becomes 0
+make _fn_view_back becomes 0
+make _fn_view_forward becomes 0
+make _fn_view_reload becomes 0
+make _fn_view_stop becomes 0
+make _fn_view_script becomes 0
+make _fn_view_msg becomes 0
+make _fn_view_bounds becomes 0
+make _fn_view_visible becomes 0
+make _fn_view_devtools becomes 0
+make _fn_view_ai_sidecar becomes 0
+make _fn_view_close becomes 0
+make _fn_poll_event becomes 0
+make _fn_get_version becomes 0
+make _fn_tb_set_url becomes 0
+make _fn_tb_sync_tabs becomes 0
+make _fn_set_active_view becomes 0
+make _fn_shield_set_count becomes 0
+
+task init
+    when _lib_handle not_same_as 0
+        send yes
+    finish
+    _lib_handle becomes ffi.open_lib("vss_browser_bridge.dll")
+    when _lib_handle same_as 0
+        _lib_handle becomes ffi.open_lib("vss/vss_browser_bridge.dll")
+    finish
+    when _lib_handle same_as 0
+        send no
+    finish
+
+    _fn_win_create becomes ffi.lookup(_lib_handle, "vss_browser_window_create")
+    _fn_win_pump becomes ffi.lookup(_lib_handle, "vss_browser_window_pump_events")
+    _fn_win_close becomes ffi.lookup(_lib_handle, "vss_browser_window_close")
+    _fn_view_create becomes ffi.lookup(_lib_handle, "vss_browser_view_create")
+    _fn_view_nav becomes ffi.lookup(_lib_handle, "vss_browser_view_navigate")
+    _fn_view_back becomes ffi.lookup(_lib_handle, "vss_browser_view_go_back")
+    _fn_view_forward becomes ffi.lookup(_lib_handle, "vss_browser_view_go_forward")
+    _fn_view_reload becomes ffi.lookup(_lib_handle, "vss_browser_view_reload")
+    _fn_view_stop becomes ffi.lookup(_lib_handle, "vss_browser_view_stop")
+    _fn_view_script becomes ffi.lookup(_lib_handle, "vss_browser_view_execute_script")
+    _fn_view_msg becomes ffi.lookup(_lib_handle, "vss_browser_view_post_message")
+    _fn_view_bounds becomes ffi.lookup(_lib_handle, "vss_browser_view_set_bounds")
+    _fn_view_visible becomes ffi.lookup(_lib_handle, "vss_browser_view_set_visible")
+    _fn_view_devtools becomes ffi.lookup(_lib_handle, "vss_browser_view_open_devtools")
+    _fn_view_ai_sidecar becomes ffi.lookup(_lib_handle, "vss_browser_view_toggle_ai_sidecar")
+    _fn_view_close becomes ffi.lookup(_lib_handle, "vss_browser_view_close")
+    _fn_poll_event becomes ffi.lookup(_lib_handle, "vss_browser_poll_event")
+    _fn_get_version becomes ffi.lookup(_lib_handle, "vss_browser_get_chromium_version")
+    _fn_tb_set_url becomes ffi.lookup(_lib_handle, "vss_browser_toolbar_set_url")
+    _fn_tb_sync_tabs becomes ffi.lookup(_lib_handle, "vss_browser_toolbar_sync_tabs")
+    _fn_set_active_view becomes ffi.lookup(_lib_handle, "vss_browser_set_active_view")
+    _fn_shield_set_count becomes ffi.lookup(_lib_handle, "vss_browser_shield_set_blocked_count")
+    send yes
+finish
+
+task window_create needs title becomes "VSS Browser", width becomes 1280, height becomes 800, dark_theme becomes 1
+    init()
+    send ffi.invoke(_fn_win_create, "pointer", title, width, height, dark_theme)
+finish
+
+task window_pump
+    init()
+    send ffi.invoke(_fn_win_pump, "int")
+finish
+
+task window_close needs hwnd
+    init()
+    send ffi.invoke(_fn_win_close, "int", hwnd)
+finish
+
+task view_create needs parent_hwnd, user_data_dir becomes "", initial_url becomes "about:blank", tab_id becomes 1
+    init()
+    send ffi.invoke(_fn_view_create, "pointer", parent_hwnd, user_data_dir, initial_url, tab_id)
+finish
+
+task view_navigate needs view_id, url
+    init()
+    send ffi.invoke(_fn_view_nav, "int", view_id, url)
+finish
+
+task view_go_back needs view_id
+    init()
+    send ffi.invoke(_fn_view_back, "int", view_id)
+finish
+
+task view_go_forward needs view_id
+    init()
+    send ffi.invoke(_fn_view_forward, "int", view_id)
+finish
+
+task view_reload needs view_id
+    init()
+    send ffi.invoke(_fn_view_reload, "int", view_id)
+finish
+
+task view_stop needs view_id
+    init()
+    send ffi.invoke(_fn_view_stop, "int", view_id)
+finish
+
+task view_execute_script needs view_id, script
+    init()
+    send ffi.invoke(_fn_view_script, "int", view_id, script)
+finish
+
+task view_post_message needs view_id, json_message
+    init()
+    send ffi.invoke(_fn_view_msg, "int", view_id, json_message)
+finish
+
+task view_set_bounds needs view_id, x, y, width, height
+    init()
+    send ffi.invoke(_fn_view_bounds, "int", view_id, x, y, width, height)
+finish
+
+task view_set_visible needs view_id, is_visible
+    init()
+    send ffi.invoke(_fn_view_visible, "int", view_id, is_visible)
+finish
+
+task view_open_devtools needs view_id
+    init()
+    send ffi.invoke(_fn_view_devtools, "int", view_id)
+finish
+
+task view_toggle_ai_sidecar needs view_id
+    init()
+    send ffi.invoke(_fn_view_ai_sidecar, "int", view_id)
+finish
+
+task view_close needs view_id
+    init()
+    send ffi.invoke(_fn_view_close, "int", view_id)
+finish
+
+task get_chromium_version
+    init()
+    send ffi.invoke(_fn_get_version, "string")
+finish
+
+task poll_event
+    init()
+    make out_buf becomes buffer.allocate(1024)
+    make has_ev becomes ffi.invoke(_fn_poll_event, "int", out_buf, 1024)
+    when has_ev same_as 0
+        send empty
+    finish
+    make json_str becomes buffer.to_text(out_buf)
+    send json.parse(json_str)
+finish
+
+task toolbar_set_url needs url
+    init()
+    send ffi.invoke(_fn_tb_set_url, "int", url)
+finish
+
+task toolbar_sync_tabs needs tab_count, active_idx, tab_titles_csv
+    init()
+    send ffi.invoke(_fn_tb_sync_tabs, "int", tab_count, active_idx, tab_titles_csv)
+finish
+
+task set_active_view needs view_id
+    init()
+    send ffi.invoke(_fn_set_active_view, "int", view_id)
+finish
+
+task shield_set_blocked_count needs count
+    init()
+    send ffi.invoke(_fn_shield_set_count, "int", count)
+finish

@@ -1,0 +1,27 @@
+note Standard Library VSS Unit Test
+
+grab json
+grab math
+grab string
+grab crypto
+
+make val becomes math.sqrt(256)
+when val not_same_as 16
+    say "FAIL: math.sqrt(256) expected 16"
+    __system_exit(1)
+finish
+
+make uppercase becomes string.upper("hello vss")
+when uppercase not_same_as "HELLO VSS"
+    say "FAIL: string.upper expected 'HELLO VSS'"
+    __system_exit(1)
+finish
+
+make h becomes crypto.sha256("test")
+make h_len becomes string.length(h)
+when h_len not_same_as 64
+    say "FAIL: SHA256 length expected 64 hex chars"
+    __system_exit(1)
+finish
+
+say "PASS: Standard library modules verified."

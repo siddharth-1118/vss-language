@@ -1,0 +1,89 @@
+note VSS Browser Browsing History Subsystem
+
+grab json
+
+object HistoryEntry
+    field id
+    field url
+    field title
+    field visit_count
+    field last_visit
+
+    task create needs h_id, h_url, h_title
+        mine.id becomes h_id
+        mine.url becomes h_url
+        mine.title becomes h_title
+        mine.visit_count becomes 1
+        mine.last_visit becomes __time_now()
+    finish
+
+    task increment_visit needs new_title becomes ""
+        mine.visit_count becomes mine.visit_count + 1
+        mine.last_visit becomes __time_now()
+        when new_title not_same_as ""
+            mine.title becomes new_title
+        finish
+    finish
+finish
+
+object HistoryManager
+    field entries
+    field next_id
+
+    task create
+        mine.entries becomes []
+        mine.next_id becomes 1
+    finish
+
+    task record_visit needs url, title becomes "Untitled"
+        make found becomes no
+        repeat each entry in mine.entries
+            when entry.url same_as url
+                entry.increment_visit(title)
+                found becomes yes
+                send entry
+            finish
+        finish
+
+        when found same_as no
+            make new_entry becomes HistoryEntry(mine.next_id, url, title)
+            mine.next_id becomes mine.next_id + 1
+            put new_entry into mine.entries
+            send new_entry
+        finish
+        send empty
+    finish
+
+    task count
+        send size of mine.entries
+    finish
+
+    task search needs query
+        make results becomes []
+        repeat each e in mine.entries
+            when (__string_find(e.title, query) at_least 0) or (__string_find(e.url, query) at_least 0)
+                put e into results
+            finish
+        finish
+        send results
+    finish
+
+    task clear
+        mine.entries becomes []
+        send yes
+    finish
+
+    task export_json
+        make list_data becomes []
+        repeat each e in mine.entries
+            make item_map becomes map []
+            set item_map field "id" becomes e.id
+            set item_map field "url" becomes e.url
+            set item_map field "title" becomes e.title
+            set item_map field "visit_count" becomes e.visit_count
+            set item_map field "last_visit" becomes e.last_visit
+            put item_map into list_data
+        finish
+        send json.stringify(list_data)
+    finish
+finish

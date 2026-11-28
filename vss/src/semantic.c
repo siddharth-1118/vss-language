@@ -3,10 +3,22 @@
 #include <string.h>
 #include <stdarg.h>
 #include "semantic.h"
+#include "explorer.h"
 
 extern const char *vss_current_source;
+static const char *current_sem_stage = VSS_STAGE_SEM_PASS1;
 
 static void sem_error(int line, int col, const char *format, ...) {
+    if (vss_explorer_is_active()) {
+        char msg_buf[512];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(msg_buf, sizeof(msg_buf), format, args);
+        va_end(args);
+        vss_explorer_report_error(current_sem_stage, line, col, msg_buf);
+        return;
+    }
+
     fprintf(stderr, "\033[1;31merror:\033[0m line %d, col %d: ", line, col);
     va_list args;
     va_start(args, format);
@@ -197,7 +209,7 @@ static const char *infer_type(VSS_Expr *expr, SemScope *scope) {
                 if (strcmp(lt, "decimal") == 0 || strcmp(rt, "decimal") == 0) return "decimal";
                 return "number";
             }
-            if (op == VSS_TOKEN_ABOVE || op == VSS_TOKEN_BELOW || op == VSS_TOKEN_AT_LEAST || op == VSS_TOKEN_AT_MOST || op == VSS_TOKEN_SAME_AS || op == VSS_TOKEN_NOT_SAME_AS || op == VSS_TOKEN_AND || op == VSS_TOKEN_OR) {
+            if (op == VSS_TOKEN_ABOVE || op == VSS_TOKEN_BELOW || op == VSS_TOKEN_AT_LEAST || op == VSS_TOKEN_AT_MOST || op == VSS_TOKEN_SAME_AS || op == VSS_TOKEN_NOT_SAME_AS || op == VSS_TOKEN_AND || op == VSS_TOKEN_OR || op == VSS_TOKEN_IN) {
                 return "boolean";
             }
             return "any";
@@ -232,6 +244,16 @@ static const char *infer_type(VSS_Expr *expr, SemScope *scope) {
         case VSS_EXPR_CLOSURE: {
             return "any";
         }
+        case VSS_EXPR_PORTION: {
+            return infer_type(expr->as.portion.sequence, scope);
+        }
+        case VSS_EXPR_REAR_ACCESS: {
+            const char *st = infer_type(expr->as.rear_access.sequence, scope);
+            if (strcmp(st, "text") == 0) return "text";
+            return "any";
+        }
+        case VSS_EXPR_LIST_COMP: return "list";
+        case VSS_EXPR_MAP_COMP: return "map";
         default: return "any";
     }
 }
@@ -259,6 +281,11 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                     return false;
                 }
             }
+            if (vss_explorer_is_active()) {
+                vss_explorer_record_type_check("make", stmt->as.make.name,
+                                               stmt->as.make.type_name ? stmt->as.make.type_name : "inferred",
+                                               inf, true, stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
             scope_define(scope, stmt->as.make.name, stmt->as.make.type_name, false);
             break;
         }
@@ -270,6 +297,11 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                               stmt->as.keep.name, stmt->as.keep.type_name, inf);
                     return false;
                 }
+            }
+            if (vss_explorer_is_active()) {
+                vss_explorer_record_type_check("keep", stmt->as.keep.name,
+                                               stmt->as.keep.type_name ? stmt->as.keep.type_name : "inferred",
+                                               inf, true, stmt->id, stmt->token_id, stmt->line, stmt->column);
             }
             scope_define(scope, stmt->as.keep.name, stmt->as.keep.type_name, true);
             break;
@@ -290,8 +322,50 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                         return false;
                     }
                 }
+                if (vss_explorer_is_active()) {
+                    vss_explorer_record_type_check("assign", stmt->as.assign.name,
+                                                   v->type_name ? v->type_name : "any",
+                                                   inf, true, stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
             } else {
+                const char *inf = vss_explorer_is_active() ? infer_type(stmt->as.assign.value, scope) : "any";
+                if (vss_explorer_is_active()) {
+                    vss_explorer_record_type_check("assign", stmt->as.assign.name,
+                                                   "any", inf, true, stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
                 scope_define(scope, stmt->as.assign.name, "any", false);
+            }
+            break;
+        }
+        case VSS_STMT_SAY: {
+            if (vss_explorer_is_active() && stmt->as.say.expression) {
+                const char *inf = infer_type(stmt->as.say.expression, scope);
+                vss_explorer_record_type_check("say", "expression", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
+            break;
+        }
+        case VSS_STMT_SEND: {
+            if (vss_explorer_is_active() && stmt->as.send.expression) {
+                const char *inf = infer_type(stmt->as.send.expression, scope);
+                vss_explorer_record_type_check("send", "expression", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
+            break;
+        }
+        case VSS_STMT_EXPR: {
+            if (vss_explorer_is_active() && stmt->as.expr_stmt.expression) {
+                const char *inf = infer_type(stmt->as.expr_stmt.expression, scope);
+                vss_explorer_record_type_check("expr", "expression", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
+            break;
+        }
+        case VSS_STMT_SET_ITEM: {
+            if (vss_explorer_is_active() && stmt->as.set_item.value) {
+                const char *inf = infer_type(stmt->as.set_item.value, scope);
+                vss_explorer_record_type_check("set_item", "item", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
             }
             break;
         }
@@ -377,11 +451,21 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             break;
         }
         case VSS_STMT_TASK: {
+            if (vss_explorer_is_active()) {
+                vss_explorer_record_type_check("task", stmt->as.task.name ? stmt->as.task.name : "<task>",
+                                               "task", "task", true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
             SemScope sub;
             sub.vars = NULL;
             sub.parent = scope;
             for (size_t i = 0; i < stmt->as.task.param_count; i++) {
                 scope_define(&sub, stmt->as.task.params[i], "any", false);
+                if (vss_explorer_is_active()) {
+                    vss_explorer_record_type_check("param", stmt->as.task.params[i],
+                                                   "any", "any", true,
+                                                   stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
             }
             for (size_t j = 0; j < stmt->as.task.body.count; j++) {
                 if (!check_stmt(stmt->as.task.body.statements[j], &sub)) {
@@ -475,6 +559,32 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
+        case VSS_STMT_UNPACK: {
+            if (stmt->as.unpack.initializer) {
+                VSS_Stmt *temp = vss_stmt_new_expr(stmt->as.unpack.initializer, stmt->line, stmt->column);
+                bool ok = check_stmt(temp, scope);
+                free(temp);
+                if (!ok) return false;
+            }
+            if (stmt->as.unpack.is_declaration) {
+                for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                    scope_define(scope, stmt->as.unpack.names[i], "any", false);
+                }
+            } else {
+                for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                    SemVar *v = scope_lookup(scope, stmt->as.unpack.names[i]);
+                    if (!v) {
+                        sem_error(stmt->line, stmt->column, "Variable '%s' is not defined before assignment.", stmt->as.unpack.names[i]);
+                        return false;
+                    }
+                    if (v->is_const) {
+                        sem_error(stmt->line, stmt->column, "Cannot reassign to constant '%s'.", stmt->as.unpack.names[i]);
+                        return false;
+                    }
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -546,7 +656,8 @@ bool vss_semantic_analyze(VSS_Block program) {
     classes = NULL;
     class_count = 0;
 
-    // 2. Scan and register enums, interfaces, and classes
+    // 2. Scan and register enums, interfaces, and classes (Pass 1)
+    current_sem_stage = VSS_STAGE_SEM_PASS1;
     for (size_t i = 0; i < program.count; i++) {
         VSS_Stmt *stmt = program.statements[i];
         if (stmt->kind == VSS_STMT_CHOICES) {
@@ -562,6 +673,12 @@ bool vss_semantic_analyze(VSS_Block program) {
             curr->member_count = stmt->as.choices_decl.member_count;
             for (size_t j = 0; j < stmt->as.choices_decl.member_count; j++) {
                 curr->members[j] = safe_strdup(stmt->as.choices_decl.members[j]);
+            }
+            if (vss_explorer_is_active()) {
+                char detail[128];
+                snprintf(detail, sizeof(detail), "%zu member(s)", curr->member_count);
+                vss_explorer_record_symbol("choices", curr->name, detail,
+                                           stmt->id, stmt->token_id, stmt->line, stmt->column);
             }
         } else if (stmt->kind == VSS_STMT_INTERFACE) {
             SemInterface *iface = find_interface(stmt->as.interface_decl.name);
@@ -582,6 +699,12 @@ bool vss_semantic_analyze(VSS_Block program) {
                 for (size_t k = 0; k < t->as.task.param_count; k++) {
                     curr->tasks[j].params[k] = safe_strdup(t->as.task.params[k]);
                 }
+            }
+            if (vss_explorer_is_active()) {
+                char detail[128];
+                snprintf(detail, sizeof(detail), "%zu task signature(s)", curr->task_count);
+                vss_explorer_record_symbol("interface", curr->name, detail,
+                                           stmt->id, stmt->token_id, stmt->line, stmt->column);
             }
         } else if (stmt->kind == VSS_STMT_OBJECT) {
             SemClass *cls = find_class(stmt->as.object_decl.name);
@@ -621,6 +744,15 @@ bool vss_semantic_analyze(VSS_Block program) {
                     }
                 }
             }
+            if (vss_explorer_is_active()) {
+                char detail[256];
+                snprintf(detail, sizeof(detail), "%zu field(s), %zu method(s)%s%s",
+                         curr->field_count, curr->method_count,
+                         curr->parent_name ? ", parent=" : "",
+                         curr->parent_name ? curr->parent_name : "");
+                vss_explorer_record_symbol("object", curr->name, detail,
+                                           stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
         } else if (stmt->kind == VSS_STMT_SHAPE) {
             SemClass *cls = find_class(stmt->as.shape_decl.name);
             if (cls) {
@@ -644,15 +776,24 @@ bool vss_semantic_analyze(VSS_Block program) {
                     curr->fields[curr->field_count++] = safe_strdup(m->as.field_decl.name);
                 }
             }
+            if (vss_explorer_is_active()) {
+                char detail[128];
+                snprintf(detail, sizeof(detail), "%zu field(s)", curr->field_count);
+                vss_explorer_record_symbol("shape", curr->name, detail,
+                                           stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
         }
     }
     
-    // 3. Verify class hierarchy and interface requirements
+    // 3. Verify class hierarchy and interface requirements (Pass 2)
+    current_sem_stage = VSS_STAGE_SEM_PASS2;
     for (size_t i = 0; i < class_count; i++) {
         SemClass *cls = &classes[i];
         VSS_Stmt *cls_stmt = find_stmt_for_class(program, cls->name);
         int line = cls_stmt ? cls_stmt->line : 0;
         int col = cls_stmt ? cls_stmt->column : 0;
+        int cls_ast_id = cls_stmt ? cls_stmt->id : -1;
+        int cls_tok_id = cls_stmt ? cls_stmt->token_id : -1;
         if (cls->parent_name) {
             SemClass *parent = find_class(cls->parent_name);
             if (!parent) {
@@ -662,6 +803,11 @@ bool vss_semantic_analyze(VSS_Block program) {
             if (has_inheritance_loop(cls)) {
                 sem_error(line, col, "Circular inheritance loop detected involving class '%s'.", cls->name);
                 return false;
+            }
+            if (vss_explorer_is_active()) {
+                vss_explorer_record_inheritance_check("inheritance", cls->name, cls->parent_name,
+                                                      true, "parent resolved; acyclic",
+                                                      cls_ast_id, cls_tok_id, line, col);
             }
         }
         
@@ -683,11 +829,19 @@ bool vss_semantic_analyze(VSS_Block program) {
                               cls->name, req->name, req->param_count, impl->param_count);
                     return false;
                 }
+                if (vss_explorer_is_active()) {
+                    char target_desc[192];
+                    snprintf(target_desc, sizeof(target_desc), "%s.%s", iface->name, req->name);
+                    vss_explorer_record_inheritance_check("interface_task", cls->name, target_desc,
+                                                          true, "implemented with matching arity",
+                                                          cls_ast_id, cls_tok_id, line, col);
+                }
             }
         }
     }
     
-    // 4. Type check statements
+    // 4. Type check statements (Pass 3)
+    current_sem_stage = VSS_STAGE_SEM_PASS3;
     SemScope global_scope;
     global_scope.vars = NULL;
     global_scope.parent = NULL;

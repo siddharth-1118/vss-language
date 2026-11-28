@@ -1,0 +1,136 @@
+note VSS Statistics & Probability Suite
+note Comprehensive statistical functions and distributions
+
+grab math
+
+task sum needs nums
+    make total becomes 0
+    repeat each x in nums
+        total becomes total + x
+    finish
+    send total
+finish
+
+task mean needs nums
+    make cnt becomes size of nums
+    when cnt same_as 0
+        send 0
+    finish
+    make s becomes sum(nums)
+    send s / cnt
+finish
+
+task min_val needs nums
+    make cnt becomes size of nums
+    when cnt same_as 0
+        send 0
+    finish
+    make m becomes nums item 0
+    repeat each x in nums
+        when x below m
+            m becomes x
+        finish
+    finish
+    send m
+finish
+
+task max_val needs nums
+    make cnt becomes size of nums
+    when cnt same_as 0
+        send 0
+    finish
+    make m becomes nums item 0
+    repeat each x in nums
+        when x above m
+            m becomes x
+        finish
+    finish
+    send m
+finish
+
+task sort needs nums
+    make remaining becomes []
+    repeat each x in nums
+        put x into remaining
+    finish
+    make sorted becomes []
+    make n becomes size of remaining
+    during (size of sorted) below n
+        make min_idx becomes 0
+        make min_val becomes remaining item 0
+        make rem_sz becomes size of remaining
+        make i becomes 1
+        during i below rem_sz
+            make curr becomes remaining item i
+            when curr below min_val
+                min_val becomes curr
+                min_idx becomes i
+            finish
+            i becomes i + 1
+        finish
+        put min_val into sorted
+        make new_rem becomes []
+        make j becomes 0
+        during j below rem_sz
+            when j not_same_as min_idx
+                put remaining item j into new_rem
+            finish
+            j becomes j + 1
+        finish
+        remaining becomes new_rem
+    finish
+    send sorted
+finish
+
+task median needs nums
+    make cnt becomes size of nums
+    when cnt same_as 0
+        send 0
+    finish
+    make sorted becomes sort(nums)
+    make mid becomes math.floor(cnt / 2)
+    when (cnt % 2) same_as 1
+        send sorted item mid
+    otherwise
+        make a becomes sorted item (mid - 1)
+        make b becomes sorted item mid
+        send (a + b) / 2
+    finish
+finish
+
+task variance needs nums
+    make cnt becomes size of nums
+    when cnt below 2
+        send 0
+    finish
+    make m becomes mean(nums)
+    make diff_sq_sum becomes 0
+    repeat each x in nums
+        make diff becomes x - m
+        diff_sq_sum becomes diff_sq_sum + (diff * diff)
+    finish
+    send diff_sq_sum / (cnt - 1)
+finish
+
+task std_dev needs nums
+    make v becomes variance(nums)
+    send math.sqrt(v)
+finish
+
+task z_score needs x, mu, sigma
+    when sigma same_as 0
+        send 0
+    finish
+    send (x - mu) / sigma
+finish
+
+task normal_pdf needs x, mu, sigma
+    when sigma same_as 0
+        send 0
+    finish
+    make pi becomes 3.141592653589793
+    make e becomes 2.718281828459045
+    make exponent becomes (0 - ((x - mu) * (x - mu))) / (2 * sigma * sigma)
+    make coeff becomes 1 / (sigma * math.sqrt(2 * pi))
+    send coeff * math.pow(e, exponent)
+finish

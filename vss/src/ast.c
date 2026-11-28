@@ -2,6 +2,38 @@
 #include <string.h>
 
 #include "ast.h"
+#include "explorer.h"
+
+/* Allocate and zero-initialize an expression node with optional explorer ID */
+static VSS_Expr *alloc_expr(void) {
+    VSS_Expr *expr = calloc(1, sizeof(VSS_Expr));
+    if (expr) {
+        expr->id = vss_explorer_next_ast_id();
+        expr->token_id = -1;
+        expr->token_start_id = -1;
+        expr->token_end_id = -1;
+    }
+    return expr;
+}
+
+/* Allocate and zero-initialize a statement node with optional explorer ID */
+static VSS_Stmt *alloc_stmt(void) {
+    VSS_Stmt *stmt = calloc(1, sizeof(VSS_Stmt));
+    if (stmt) {
+        stmt->id = vss_explorer_next_ast_id();
+        stmt->token_id = -1;
+        stmt->token_start_id = -1;
+        stmt->token_end_id = -1;
+    }
+    return stmt;
+}
+
+static void copy_expr_span(VSS_Expr *dst, int start_id, int end_id) {
+    if (!dst) return;
+    dst->token_id = start_id;
+    dst->token_start_id = start_id;
+    dst->token_end_id = end_id;
+}
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -14,7 +46,7 @@ static char *safe_strdup(const char *s) {
 }
 
 VSS_Expr *vss_expr_new_number(double value, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_NUMBER;
         expr->line = line;
@@ -25,7 +57,7 @@ VSS_Expr *vss_expr_new_number(double value, int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_string(const char *value, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_STRING;
         expr->line = line;
@@ -36,7 +68,7 @@ VSS_Expr *vss_expr_new_string(const char *value, int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_bool(bool value, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_BOOL;
         expr->line = line;
@@ -47,7 +79,7 @@ VSS_Expr *vss_expr_new_bool(bool value, int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_empty(int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_EMPTY;
         expr->line = line;
@@ -57,7 +89,7 @@ VSS_Expr *vss_expr_new_empty(int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_name(const char *name, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_NAME;
         expr->line = line;
@@ -96,16 +128,19 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
                 case VSS_TOKEN_NOT_SAME_AS: comp_res = lval != rval; is_comp = true; break;
                 default: goto no_fold;
             }
+            int span_start = left->token_start_id;
+            int span_end = right->token_end_id;
             vss_expr_free(left);
             vss_expr_free(right);
-            if (is_comp) {
-                return vss_expr_new_bool(comp_res, line, column);
-            } else {
-                return vss_expr_new_number(res, line, column);
-            }
+            VSS_Expr *folded = is_comp ? vss_expr_new_bool(comp_res, line, column)
+                                       : vss_expr_new_number(res, line, column);
+            copy_expr_span(folded, span_start, span_end);
+            return folded;
         }
         
         if (left->kind == VSS_EXPR_STRING && right->kind == VSS_EXPR_STRING && op == VSS_TOKEN_PLUS) {
+            int span_start = left->token_start_id;
+            int span_end = right->token_end_id;
             char *lstr = left->as.string;
             char *rstr = right->as.string;
             char *joined = malloc(strlen(lstr) + strlen(rstr) + 1);
@@ -115,10 +150,13 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
             vss_expr_free(right);
             VSS_Expr *expr = vss_expr_new_string(joined, line, column);
             free(joined);
+            copy_expr_span(expr, span_start, span_end);
             return expr;
         }
         
         if (left->kind == VSS_EXPR_BOOL && right->kind == VSS_EXPR_BOOL) {
+            int span_start = left->token_start_id;
+            int span_end = right->token_end_id;
             bool lval = left->as.boolean;
             bool rval = right->as.boolean;
             bool res = false;
@@ -131,12 +169,14 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
             }
             vss_expr_free(left);
             vss_expr_free(right);
-            return vss_expr_new_bool(res, line, column);
+            VSS_Expr *folded = vss_expr_new_bool(res, line, column);
+            copy_expr_span(folded, span_start, span_end);
+            return folded;
         }
     }
     
 no_fold:;
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_BINARY;
         expr->line = line;
@@ -151,17 +191,25 @@ no_fold:;
 VSS_Expr *vss_expr_new_unary(VSS_TokenType op, VSS_Expr *operand, int line, int column) {
     if (operand) {
         if (op == VSS_TOKEN_MINUS && operand->kind == VSS_EXPR_NUMBER) {
+            int span_start = operand->token_start_id;
+            int span_end = operand->token_end_id;
             double val = -operand->as.number;
             vss_expr_free(operand);
-            return vss_expr_new_number(val, line, column);
+            VSS_Expr *folded = vss_expr_new_number(val, line, column);
+            copy_expr_span(folded, span_start, span_end);
+            return folded;
         }
         if (op == VSS_TOKEN_NOT && operand->kind == VSS_EXPR_BOOL) {
+            int span_start = operand->token_start_id;
+            int span_end = operand->token_end_id;
             bool val = !operand->as.boolean;
             vss_expr_free(operand);
-            return vss_expr_new_bool(val, line, column);
+            VSS_Expr *folded = vss_expr_new_bool(val, line, column);
+            copy_expr_span(folded, span_start, span_end);
+            return folded;
         }
     }
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_UNARY;
         expr->line = line;
@@ -173,7 +221,7 @@ VSS_Expr *vss_expr_new_unary(VSS_TokenType op, VSS_Expr *operand, int line, int 
 }
 
 VSS_Expr *vss_expr_new_list(VSS_Expr **elements, size_t count, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_LIST;
         expr->line = line;
@@ -185,7 +233,7 @@ VSS_Expr *vss_expr_new_list(VSS_Expr **elements, size_t count, int line, int col
 }
 
 VSS_Expr *vss_expr_new_map(char **keys, VSS_Expr **values, size_t count, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_MAP;
         expr->line = line;
@@ -198,7 +246,7 @@ VSS_Expr *vss_expr_new_map(char **keys, VSS_Expr **values, size_t count, int lin
 }
 
 VSS_Expr *vss_expr_new_item_access(VSS_Expr *list, VSS_Expr *index, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_ITEM_ACCESS;
         expr->line = line;
@@ -209,8 +257,34 @@ VSS_Expr *vss_expr_new_item_access(VSS_Expr *list, VSS_Expr *index, int line, in
     return expr;
 }
 
+VSS_Expr *vss_expr_new_portion(VSS_Expr *sequence, VSS_Expr *start, VSS_Expr *stop, bool is_inclusive, int line, int column) {
+    VSS_Expr *expr = alloc_expr();
+    if (expr) {
+        expr->kind = VSS_EXPR_PORTION;
+        expr->line = line;
+        expr->column = column;
+        expr->as.portion.sequence = sequence;
+        expr->as.portion.start = start;
+        expr->as.portion.stop = stop;
+        expr->as.portion.is_inclusive = is_inclusive;
+    }
+    return expr;
+}
+
+VSS_Expr *vss_expr_new_rear_access(VSS_Expr *sequence, VSS_Expr *offset, int line, int column) {
+    VSS_Expr *expr = alloc_expr();
+    if (expr) {
+        expr->kind = VSS_EXPR_REAR_ACCESS;
+        expr->line = line;
+        expr->column = column;
+        expr->as.rear_access.sequence = sequence;
+        expr->as.rear_access.offset = offset;
+    }
+    return expr;
+}
+
 VSS_Expr *vss_expr_new_field_access(VSS_Expr *map, VSS_Expr *field, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_FIELD_ACCESS;
         expr->line = line;
@@ -222,7 +296,7 @@ VSS_Expr *vss_expr_new_field_access(VSS_Expr *map, VSS_Expr *field, int line, in
 }
 
 VSS_Expr *vss_expr_new_call(VSS_Expr *callee, VSS_Expr **args, size_t count, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_CALL;
         expr->line = line;
@@ -235,7 +309,7 @@ VSS_Expr *vss_expr_new_call(VSS_Expr *callee, VSS_Expr **args, size_t count, int
 }
 
 VSS_Expr *vss_expr_new_mine(int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_MINE;
         expr->line = line;
@@ -245,7 +319,7 @@ VSS_Expr *vss_expr_new_mine(int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_parent(int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_PARENT;
         expr->line = line;
@@ -255,7 +329,7 @@ VSS_Expr *vss_expr_new_parent(int line, int column) {
 }
 
 VSS_Expr *vss_expr_new_struct_literal(const char *name, char **keys, VSS_Expr **values, size_t count, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_STRUCT_LITERAL;
         expr->line = line;
@@ -269,7 +343,7 @@ VSS_Expr *vss_expr_new_struct_literal(const char *name, char **keys, VSS_Expr **
 }
 
 VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body, int line, int column) {
-    VSS_Expr *expr = malloc(sizeof(VSS_Expr));
+    VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_CLOSURE;
         expr->line = line;
@@ -277,6 +351,35 @@ VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body
         expr->as.closure.params = params;
         expr->as.closure.param_count = param_count;
         expr->as.closure.body = body;
+    }
+    return expr;
+}
+
+VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+    VSS_Expr *expr = alloc_expr();
+    if (expr) {
+        expr->kind = VSS_EXPR_LIST_COMP;
+        expr->line = line;
+        expr->column = column;
+        expr->as.list_comp.expr = expr_node;
+        expr->as.list_comp.var_name = safe_strdup(var_name);
+        expr->as.list_comp.collection = collection;
+        expr->as.list_comp.condition = condition;
+    }
+    return expr;
+}
+
+VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+    VSS_Expr *expr = alloc_expr();
+    if (expr) {
+        expr->kind = VSS_EXPR_MAP_COMP;
+        expr->line = line;
+        expr->column = column;
+        expr->as.map_comp.key_expr = key_expr;
+        expr->as.map_comp.value_expr = value_expr;
+        expr->as.map_comp.var_name = safe_strdup(var_name);
+        expr->as.map_comp.collection = collection;
+        expr->as.map_comp.condition = condition;
     }
     return expr;
 }
@@ -319,6 +422,17 @@ void vss_expr_free(VSS_Expr *expr) {
             vss_expr_free(expr->as.item_access.list);
             vss_expr_free(expr->as.item_access.index);
             break;
+        case VSS_EXPR_PORTION:
+            vss_expr_free(expr->as.portion.sequence);
+            vss_expr_free(expr->as.portion.start);
+            if (expr->as.portion.stop) {
+                vss_expr_free(expr->as.portion.stop);
+            }
+            break;
+        case VSS_EXPR_REAR_ACCESS:
+            vss_expr_free(expr->as.rear_access.sequence);
+            vss_expr_free(expr->as.rear_access.offset);
+            break;
         case VSS_EXPR_FIELD_ACCESS:
             vss_expr_free(expr->as.field_access.map);
             vss_expr_free(expr->as.field_access.field);
@@ -349,12 +463,25 @@ void vss_expr_free(VSS_Expr *expr) {
             free(expr->as.closure.params);
             vss_block_free(expr->as.closure.body);
             break;
+        case VSS_EXPR_LIST_COMP:
+            vss_expr_free(expr->as.list_comp.expr);
+            free(expr->as.list_comp.var_name);
+            vss_expr_free(expr->as.list_comp.collection);
+            if (expr->as.list_comp.condition) vss_expr_free(expr->as.list_comp.condition);
+            break;
+        case VSS_EXPR_MAP_COMP:
+            vss_expr_free(expr->as.map_comp.key_expr);
+            vss_expr_free(expr->as.map_comp.value_expr);
+            free(expr->as.map_comp.var_name);
+            vss_expr_free(expr->as.map_comp.collection);
+            if (expr->as.map_comp.condition) vss_expr_free(expr->as.map_comp.condition);
+            break;
     }
     free(expr);
 }
 
 VSS_Stmt *vss_stmt_new_make(const char *name, const char *type_name, VSS_Expr *initializer, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_MAKE;
         stmt->line = line;
@@ -367,7 +494,7 @@ VSS_Stmt *vss_stmt_new_make(const char *name, const char *type_name, VSS_Expr *i
 }
 
 VSS_Stmt *vss_stmt_new_keep(const char *name, const char *type_name, VSS_Expr *initializer, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_KEEP;
         stmt->line = line;
@@ -380,7 +507,7 @@ VSS_Stmt *vss_stmt_new_keep(const char *name, const char *type_name, VSS_Expr *i
 }
 
 VSS_Stmt *vss_stmt_new_assign(const char *name, VSS_Expr *value, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_ASSIGN;
         stmt->line = line;
@@ -392,7 +519,7 @@ VSS_Stmt *vss_stmt_new_assign(const char *name, VSS_Expr *value, int line, int c
 }
 
 VSS_Stmt *vss_stmt_new_say(VSS_Expr *expression, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_SAY;
         stmt->line = line;
@@ -403,7 +530,7 @@ VSS_Stmt *vss_stmt_new_say(VSS_Expr *expression, int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_when(VSS_WhenBranch *branches, size_t branch_count, VSS_Block otherwise_branch, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_WHEN;
         stmt->line = line;
@@ -416,7 +543,7 @@ VSS_Stmt *vss_stmt_new_when(VSS_WhenBranch *branches, size_t branch_count, VSS_B
 }
 
 VSS_Stmt *vss_stmt_new_repeat_count(VSS_Expr *count_expr, VSS_Block body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_REPEAT_COUNT;
         stmt->line = line;
@@ -428,7 +555,7 @@ VSS_Stmt *vss_stmt_new_repeat_count(VSS_Expr *count_expr, VSS_Block body, int li
 }
 
 VSS_Stmt *vss_stmt_new_repeat_range(const char *var_name, VSS_Expr *start, VSS_Expr *end, VSS_Block body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_REPEAT_RANGE;
         stmt->line = line;
@@ -442,7 +569,7 @@ VSS_Stmt *vss_stmt_new_repeat_range(const char *var_name, VSS_Expr *start, VSS_E
 }
 
 VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, VSS_Block body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_REPEAT_EACH;
         stmt->line = line;
@@ -455,7 +582,7 @@ VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, V
 }
 
 VSS_Stmt *vss_stmt_new_during(VSS_Expr *condition, VSS_Block body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_DURING;
         stmt->line = line;
@@ -467,7 +594,7 @@ VSS_Stmt *vss_stmt_new_during(VSS_Expr *condition, VSS_Block body, int line, int
 }
 
 VSS_Stmt *vss_stmt_new_leave(int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_LEAVE;
         stmt->line = line;
@@ -477,7 +604,7 @@ VSS_Stmt *vss_stmt_new_leave(int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_skip(int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_SKIP;
         stmt->line = line;
@@ -486,15 +613,18 @@ VSS_Stmt *vss_stmt_new_skip(int line, int column) {
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_task(const char *name, char **params, size_t param_count, VSS_Block body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+VSS_Stmt *vss_stmt_new_task(const char *name, char **params, VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, VSS_Block body, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_TASK;
         stmt->line = line;
         stmt->column = column;
         stmt->as.task.name = safe_strdup(name);
         stmt->as.task.params = params;
+        stmt->as.task.defaults = defaults;
         stmt->as.task.param_count = param_count;
+        stmt->as.task.min_param_count = min_param_count;
+        stmt->as.task.has_gather = has_gather;
         stmt->as.task.body = body;
         stmt->as.task.is_coroutine = false;
         stmt->as.task.is_async = false;
@@ -503,7 +633,7 @@ VSS_Stmt *vss_stmt_new_task(const char *name, char **params, size_t param_count,
 }
 
 VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_SEND;
         stmt->line = line;
@@ -514,7 +644,7 @@ VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_GRAB;
         stmt->line = line;
@@ -525,7 +655,7 @@ VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_ATTEMPT;
         stmt->line = line;
@@ -538,7 +668,7 @@ VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_
 }
 
 VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case_count, VSS_Block otherwise_branch, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_CHOOSE;
         stmt->line = line;
@@ -552,7 +682,7 @@ VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case
 }
 
 VSS_Stmt *vss_stmt_new_put(VSS_Expr *value, VSS_Expr *list, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_PUT;
         stmt->line = line;
@@ -564,7 +694,7 @@ VSS_Stmt *vss_stmt_new_put(VSS_Expr *value, VSS_Expr *list, int line, int column
 }
 
 VSS_Stmt *vss_stmt_new_set_field(VSS_Expr *map, VSS_Expr *field, VSS_Expr *value, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_SET_FIELD;
         stmt->line = line;
@@ -576,8 +706,21 @@ VSS_Stmt *vss_stmt_new_set_field(VSS_Expr *map, VSS_Expr *field, VSS_Expr *value
     return stmt;
 }
 
+VSS_Stmt *vss_stmt_new_set_item(VSS_Expr *list, VSS_Expr *index, VSS_Expr *value, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_SET_ITEM;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.set_item.list = list;
+        stmt->as.set_item.index = index;
+        stmt->as.set_item.value = value;
+    }
+    return stmt;
+}
+
 VSS_Stmt *vss_stmt_new_hi_htmvss(int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_HI_HTMVSS;
         stmt->line = line;
@@ -587,7 +730,7 @@ VSS_Stmt *vss_stmt_new_hi_htmvss(int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_bye_htmvss(int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_BYE_HTMVSS;
         stmt->line = line;
@@ -597,7 +740,7 @@ VSS_Stmt *vss_stmt_new_bye_htmvss(int line, int column) {
 }
 
 VSS_Stmt *vss_stmt_new_expr(VSS_Expr *expression, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_EXPR;
         stmt->line = line;
@@ -670,8 +813,12 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             free(stmt->as.task.name);
             for (size_t i = 0; i < stmt->as.task.param_count; i++) {
                 free(stmt->as.task.params[i]);
+                if (stmt->as.task.defaults && stmt->as.task.defaults[i]) {
+                    vss_expr_free(stmt->as.task.defaults[i]);
+                }
             }
             free(stmt->as.task.params);
+            if (stmt->as.task.defaults) free(stmt->as.task.defaults);
             vss_block_free(stmt->as.task.body);
             break;
         case VSS_STMT_SEND:
@@ -702,6 +849,11 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             vss_expr_free(stmt->as.set_field.map);
             vss_expr_free(stmt->as.set_field.field);
             vss_expr_free(stmt->as.set_field.value);
+            break;
+        case VSS_STMT_SET_ITEM:
+            vss_expr_free(stmt->as.set_item.list);
+            vss_expr_free(stmt->as.set_item.index);
+            vss_expr_free(stmt->as.set_item.value);
             break;
         case VSS_STMT_HI_HTMVSS:
         case VSS_STMT_BYE_HTMVSS:
@@ -760,12 +912,19 @@ void vss_stmt_free(VSS_Stmt *stmt) {
         case VSS_STMT_YIELD:
             if (stmt->as.yield_stmt.expression) vss_expr_free(stmt->as.yield_stmt.expression);
             break;
+        case VSS_STMT_UNPACK:
+            for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                free(stmt->as.unpack.names[i]);
+            }
+            free(stmt->as.unpack.names);
+            vss_expr_free(stmt->as.unpack.initializer);
+            break;
     }
     free(stmt);
 }
 
 VSS_Stmt *vss_stmt_new_object(const char *name, const char *parent_name, char **interfaces, size_t interface_count, VSS_Stmt **members, size_t member_count, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_OBJECT;
         stmt->line = line;
@@ -781,7 +940,7 @@ VSS_Stmt *vss_stmt_new_object(const char *name, const char *parent_name, char **
 }
 
 VSS_Stmt *vss_stmt_new_interface(const char *name, VSS_Stmt **task_decls, size_t task_count, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_INTERFACE;
         stmt->line = line;
@@ -794,7 +953,7 @@ VSS_Stmt *vss_stmt_new_interface(const char *name, VSS_Stmt **task_decls, size_t
 }
 
 VSS_Stmt *vss_stmt_new_choices(const char *name, char **members, size_t member_count, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_CHOICES;
         stmt->line = line;
@@ -807,7 +966,7 @@ VSS_Stmt *vss_stmt_new_choices(const char *name, char **members, size_t member_c
 }
 
 VSS_Stmt *vss_stmt_new_shape(const char *name, VSS_Stmt **members, size_t member_count, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_SHAPE;
         stmt->line = line;
@@ -820,7 +979,7 @@ VSS_Stmt *vss_stmt_new_shape(const char *name, VSS_Stmt **members, size_t member
 }
 
 VSS_Stmt *vss_stmt_new_field(const char *name, const char *type_name, VSS_Expr *default_value, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_FIELD;
         stmt->line = line;
@@ -833,12 +992,26 @@ VSS_Stmt *vss_stmt_new_field(const char *name, const char *type_name, VSS_Expr *
 }
 
 VSS_Stmt *vss_stmt_new_yield(VSS_Expr *expression, int line, int column) {
-    VSS_Stmt *stmt = malloc(sizeof(VSS_Stmt));
+    VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_YIELD;
         stmt->line = line;
         stmt->column = column;
         stmt->as.yield_stmt.expression = expression;
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_unpack(char **names, size_t name_count, VSS_Expr *initializer, bool is_declaration, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_UNPACK;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.unpack.names = names;
+        stmt->as.unpack.name_count = name_count;
+        stmt->as.unpack.initializer = initializer;
+        stmt->as.unpack.is_declaration = is_declaration;
     }
     return stmt;
 }

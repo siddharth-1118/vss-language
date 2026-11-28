@@ -1,0 +1,77 @@
+note Test VSS Native UI & Web Component System
+
+grab ui
+
+say "Testing VSS Native UI Package..."
+
+note 1. Create a page
+make my_page becomes ui.page("My Next-Gen VSS Website", "dark")
+
+note 2. Add Navbar with links
+make nav becomes ui.navbar("VSS Cloud", "https://vss-lang.org")
+nav.add_link("Documentation", "/docs")
+nav.add_link("Showcase", "/showcase")
+nav.add_link("GitHub", "https://github.com/siddharth-1118/vss-language")
+my_page.attach(nav)
+
+note 3. Add Announcement Alert
+make alert_box becomes ui.container()
+alert_box.attach(ui.alert("VSS v2.1 Released: Native Web UI and Styling Engine is now live!", "success"))
+my_page.attach(alert_box)
+
+note 4. Add Hero Section
+make hero_banner becomes ui.hero("Build Native Web & Apps in Pure VSS", "No HTML/CSS strings, no Webpack, no node_modules. Everything is built natively with VSS objects and intuitive styles.", "Get Started Now", "https://github.com/siddharth-1118/vss-language")
+my_page.attach(hero_banner)
+
+note 5. Add Features Grid
+make main_container becomes ui.container()
+make feature_grid becomes ui.grid()
+
+make card1 becomes ui.card("Zero Boilerplate", "Build full-stack responsive web applications using clean VSS tasks and elements.", "Speed")
+feature_grid.attach(card1)
+
+make card2 becomes ui.card("Native Style Engine", "Pre-styled with dark/light themes, typography, and glassmorphism without touching CSS.", "Design")
+feature_grid.attach(card2)
+
+make card3 becomes ui.card("All-In-One Language", "The same code works for server APIs, browser desktop rendering, and website UI.", "Universal")
+feature_grid.attach(card3)
+
+main_container.attach(feature_grid)
+my_page.attach(main_container)
+
+note 6. Add Contact Newsletter Form
+make form_container becomes ui.container()
+form_container.style("max-width", "500px")
+form_container.attach(ui.heading("Subscribe to VSS Updates", 3))
+make contact_form becomes ui.form("/api/subscribe", "POST")
+contact_form.attach(ui.input("email", "Enter your email address...", "email"))
+contact_form.attach(ui.button("Join Newsletter", "#", "primary"))
+form_container.attach(contact_form)
+my_page.attach(form_container)
+
+note 7. Add Custom Styled Element
+make custom_box becomes ui.container()
+custom_box.style("text-align", "center")
+custom_box.style("margin-top", "30px")
+
+make special_btn becomes ui.button("Download Standalone .EXE", "https://vss-lang.org/download", "accent")
+custom_box.attach(special_btn)
+my_page.attach(custom_box)
+
+note 8. Add Footer
+make ft becomes ui.footer("Copyright (c) 2026 Vooka Sai Siddharth • Pure VSS Language")
+my_page.attach(ft)
+
+note 9. Render and verify HTML
+make output_html becomes my_page.render()
+say "Rendered HTML Length: " + (size of output_html) + " characters."
+
+when (size of output_html) below 800
+    say "FAILED: Output HTML too short"
+    __system_exit(1)
+finish
+
+note 10. Save to a test file
+my_page.save("user_data/pages/vss_generated_site.html")
+say "Website successfully compiled and saved to user_data/pages/vss_generated_site.html"
+say "=== VSS UI PACKAGE TEST PASSED ==="

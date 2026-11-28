@@ -1,0 +1,17 @@
+note VSS Process Execution Package
+
+task spawn needs command_str
+    send __process_spawn(command_str)
+finish
+
+task wait needs proc_handle
+    send __process_wait(proc_handle)
+finish
+
+task execute needs command_str
+    make handle becomes __process_spawn(command_str)
+    when handle same_as empty
+        send -1
+    finish
+    send __process_wait(handle)
+finish

@@ -28,7 +28,11 @@ typedef enum {
     VSS_EXPR_MINE,
     VSS_EXPR_PARENT,
     VSS_EXPR_STRUCT_LITERAL,
-    VSS_EXPR_CLOSURE
+    VSS_EXPR_CLOSURE,
+    VSS_EXPR_PORTION,
+    VSS_EXPR_REAR_ACCESS,
+    VSS_EXPR_LIST_COMP,
+    VSS_EXPR_MAP_COMP
 } VSS_ExprKind;
 
 
@@ -37,6 +41,10 @@ struct VSS_Expr {
     VSS_ExprKind kind;
     int line;
     int column;
+    int id;
+    int token_id;
+    int token_start_id;
+    int token_end_id;
     union {
         double number;
         char *string;
@@ -84,6 +92,29 @@ struct VSS_Expr {
             size_t param_count;
             VSS_Block body;
         } closure;
+        struct {
+            VSS_Expr *sequence;
+            VSS_Expr *start;
+            VSS_Expr *stop;
+            bool is_inclusive;
+        } portion;
+        struct {
+            VSS_Expr *sequence;
+            VSS_Expr *offset;
+        } rear_access;
+        struct {
+            VSS_Expr *expr;
+            char *var_name;
+            VSS_Expr *collection;
+            VSS_Expr *condition;
+        } list_comp;
+        struct {
+            VSS_Expr *key_expr;
+            VSS_Expr *value_expr;
+            char *var_name;
+            VSS_Expr *collection;
+            VSS_Expr *condition;
+        } map_comp;
     } as;
 };
 
@@ -106,6 +137,7 @@ typedef enum {
     VSS_STMT_CHOOSE,
     VSS_STMT_PUT,
     VSS_STMT_SET_FIELD,
+    VSS_STMT_SET_ITEM,
     VSS_STMT_HI_HTMVSS,
     VSS_STMT_BYE_HTMVSS,
     VSS_STMT_EXPR,
@@ -114,7 +146,8 @@ typedef enum {
     VSS_STMT_CHOICES,
     VSS_STMT_SHAPE,
     VSS_STMT_FIELD,
-    VSS_STMT_YIELD
+    VSS_STMT_YIELD,
+    VSS_STMT_UNPACK
 } VSS_StmtKind;
 
 
@@ -133,6 +166,10 @@ struct VSS_Stmt {
     VSS_StmtKind kind;
     int line;
     int column;
+    int id;
+    int token_id;
+    int token_start_id;
+    int token_end_id;
     union {
         struct {
             char *name;
@@ -178,7 +215,10 @@ struct VSS_Stmt {
         struct {
             char *name;
             char **params;
+            VSS_Expr **defaults;
             size_t param_count;
+            size_t min_param_count;
+            bool has_gather;
             VSS_Block body;
             bool is_coroutine;
             bool is_async;
@@ -209,6 +249,11 @@ struct VSS_Stmt {
             VSS_Expr *field;
             VSS_Expr *value;
         } set_field;
+        struct {
+            VSS_Expr *list;
+            VSS_Expr *index;
+            VSS_Expr *value;
+        } set_item;
         struct {
             VSS_Expr *expression;
         } expr_stmt;
@@ -243,6 +288,12 @@ struct VSS_Stmt {
         struct {
             VSS_Expr *expression;
         } yield_stmt;
+        struct {
+            char **names;
+            size_t name_count;
+            VSS_Expr *initializer;
+            bool is_declaration;
+        } unpack;
     } as;
 };
 
@@ -257,12 +308,16 @@ VSS_Expr *vss_expr_new_unary(VSS_TokenType op, VSS_Expr *operand, int line, int 
 VSS_Expr *vss_expr_new_list(VSS_Expr **elements, size_t count, int line, int column);
 VSS_Expr *vss_expr_new_map(char **keys, VSS_Expr **values, size_t count, int line, int column);
 VSS_Expr *vss_expr_new_item_access(VSS_Expr *list, VSS_Expr *index, int line, int column);
+VSS_Expr *vss_expr_new_portion(VSS_Expr *sequence, VSS_Expr *start, VSS_Expr *stop, bool is_inclusive, int line, int column);
+VSS_Expr *vss_expr_new_rear_access(VSS_Expr *sequence, VSS_Expr *offset, int line, int column);
 VSS_Expr *vss_expr_new_field_access(VSS_Expr *map, VSS_Expr *field, int line, int column);
 VSS_Expr *vss_expr_new_call(VSS_Expr *callee, VSS_Expr **args, size_t count, int line, int column);
 VSS_Expr *vss_expr_new_mine(int line, int column);
 VSS_Expr *vss_expr_new_parent(int line, int column);
 VSS_Expr *vss_expr_new_struct_literal(const char *name, char **keys, VSS_Expr **values, size_t count, int line, int column);
 VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body, int line, int column);
+VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
+VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
 
 void vss_expr_free(VSS_Expr *expr);
 
@@ -278,13 +333,14 @@ VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, V
 VSS_Stmt *vss_stmt_new_during(VSS_Expr *condition, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_leave(int line, int column);
 VSS_Stmt *vss_stmt_new_skip(int line, int column);
-VSS_Stmt *vss_stmt_new_task(const char *name, char **params, size_t param_count, VSS_Block body, int line, int column);
+VSS_Stmt *vss_stmt_new_task(const char *name, char **params, VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column);
 VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column);
 VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case_count, VSS_Block otherwise_branch, int line, int column);
 VSS_Stmt *vss_stmt_new_put(VSS_Expr *value, VSS_Expr *list, int line, int column);
 VSS_Stmt *vss_stmt_new_set_field(VSS_Expr *map, VSS_Expr *field, VSS_Expr *value, int line, int column);
+VSS_Stmt *vss_stmt_new_set_item(VSS_Expr *list, VSS_Expr *index, VSS_Expr *value, int line, int column);
 VSS_Stmt *vss_stmt_new_hi_htmvss(int line, int column);
 VSS_Stmt *vss_stmt_new_bye_htmvss(int line, int column);
 VSS_Stmt *vss_stmt_new_expr(VSS_Expr *expression, int line, int column);
@@ -294,6 +350,7 @@ VSS_Stmt *vss_stmt_new_choices(const char *name, char **members, size_t member_c
 VSS_Stmt *vss_stmt_new_shape(const char *name, VSS_Stmt **members, size_t member_count, int line, int column);
 VSS_Stmt *vss_stmt_new_field(const char *name, const char *type_name, VSS_Expr *default_value, int line, int column);
 VSS_Stmt *vss_stmt_new_yield(VSS_Expr *expression, int line, int column);
+VSS_Stmt *vss_stmt_new_unpack(char **names, size_t name_count, VSS_Expr *initializer, bool is_declaration, int line, int column);
 
 void vss_stmt_free(VSS_Stmt *stmt);
 void vss_block_free(VSS_Block block);

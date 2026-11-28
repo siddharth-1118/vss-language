@@ -1,0 +1,36 @@
+note Test for Embeddings package
+grab embeddings
+grab cli
+
+make store becomes embeddings.create_store()
+
+note Document 1: Science & Math
+embeddings.add_document(store, "doc1", "Linear algebra and tensors in VSS", [1.0, 0.0, 0.0])
+
+note Document 2: Web & Backend
+embeddings.add_document(store, "doc2", "HTTP server and API routing in VSS", [0.0, 1.0, 0.0])
+
+note Document 3: AI & Neural Nets
+embeddings.add_document(store, "doc3", "Machine learning autograd in VSS", [0.9, 0.1, 0.0])
+
+note Query vector close to AI & Math
+make query becomes [0.95, 0.05, 0.0]
+make results becomes embeddings.search(store, query, 2)
+
+when (size of results) not_same_as 2
+    cli.error("Embeddings top_k count failed")
+    __system_exit(1)
+finish
+
+make top1 becomes results item 0
+when (top1 field "id") not_same_as "doc1"
+    cli.error("Embeddings top match expected doc1, got: " + (top1 field "id"))
+    __system_exit(1)
+finish
+
+when (top1 field "score") below 0.99
+    cli.error("Embeddings cosine similarity score too low: " + (top1 field "score"))
+    __system_exit(1)
+finish
+
+cli.success("Embeddings & vector search verified successfully!")

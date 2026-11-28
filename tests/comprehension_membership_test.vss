@@ -1,0 +1,149 @@
+note ===============================================
+note VSS Comprehension, Membership & Item Mutation Tests
+note ===============================================
+
+task fail_test needs msg
+    say "FAIL: " + msg
+    __system_exit(1)
+finish
+
+say "[1/6] Testing List Comprehensions..."
+make nums becomes [1, 2, 3, 4, 5, 6]
+make squares becomes [ x * x each x in nums ]
+when (size of squares) not_same_as 6 or (squares item 0) not_same_as 1 or (squares item 5) not_same_as 36
+    fail_test("basic list comprehension")
+finish
+
+make even_doubled becomes [ x * 2 each x in nums when (x % 2) same_as 0 ]
+when (size of even_doubled) not_same_as 3 or (even_doubled item 0) not_same_as 4 or (even_doubled item 2) not_same_as 12
+    fail_test("filtered list comprehension")
+finish
+
+make upper_chars becomes [ c + "!" each c in "vss" ]
+when (size of upper_chars) not_same_as 3 or (upper_chars item 0) not_same_as "v!" or (upper_chars item 2) not_same_as "s!"
+    fail_test("string list comprehension")
+finish
+
+make empty_comp becomes [ x * 10 each x in [] ]
+when (size of empty_comp) not_same_as 0
+    fail_test("empty list comprehension")
+finish
+
+make multiline_comp becomes [
+    n + 100
+    each n in [1, 2, 3]
+    when n above 1
+]
+when (size of multiline_comp) not_same_as 2 or (multiline_comp item 0) not_same_as 102 or (multiline_comp item 1) not_same_as 103
+    fail_test("multiline list comprehension")
+finish
+
+make grid becomes [ [ r * 10 + c each c in [1, 2] ] each r in [1, 2] ]
+when (size of grid) not_same_as 2 or ((grid item 0) item 1) not_same_as 12 or ((grid item 1) item 0) not_same_as 21
+    fail_test("nested list comprehension")
+finish
+say "  list comprehensions verified."
+
+say "[2/6] Testing Map Comprehensions..."
+make words becomes ["alpha", "hi", "omega"]
+make word_lengths becomes map [ w : size of w each w in words ]
+when (size of word_lengths) not_same_as 3 or (word_lengths field "alpha") not_same_as 5 or (word_lengths field "hi") not_same_as 2
+    fail_test("basic map comprehension")
+finish
+
+make long_words becomes map [ w : w + "!" each w in words when (size of w) above 2 ]
+when (size of long_words) not_same_as 2 or ("hi" in long_words) same_as yes or (long_words field "omega") not_same_as "omega!"
+    fail_test("filtered map comprehension")
+finish
+
+make num_map becomes map [ "k{n}" : n * n each n in [2, 3, 4] ]
+when (num_map field "k2") not_same_as 4 or (num_map field "k4") not_same_as 16
+    fail_test("interpolated key map comprehension")
+finish
+say "  map comprehensions verified."
+
+say "[3/6] Testing Membership Operators (in / not in)..."
+make tags becomes ["c99", "vm", "wasm"]
+when ("vm" in tags) not_same_as yes or ("rust" in tags) not_same_as no
+    fail_test("list 'in' check")
+finish
+when ("rust" not in tags) not_same_as yes or ("c99" not in tags) not_same_as no
+    fail_test("list 'not in' check")
+finish
+
+make profile becomes map [ "name": "VSS", "version": 3.4 ]
+when ("name" in profile) not_same_as yes or ("missing" in profile) not_same_as no or (42 in profile) not_same_as no
+    fail_test("map 'in' check")
+finish
+when ("missing" not in profile) not_same_as yes
+    fail_test("map 'not in' check")
+finish
+
+when ("Lang" in "VSS Language") not_same_as yes or ("Rust" not in "VSS Language") not_same_as yes
+    fail_test("string 'in' / 'not in' check")
+finish
+
+make allowed becomes [2, 4, 6]
+make picked becomes [ x each x in [1, 2, 3, 4, 5] when x in allowed ]
+when (size of picked) not_same_as 2 or (picked item 0) not_same_as 2 or (picked item 1) not_same_as 4
+    fail_test("comprehension combined with 'in'")
+finish
+say "  'in' and 'not in' verified."
+
+say "[4/6] Testing Local Scope Comprehensions inside Task..."
+task build_scaled needs items, factor
+    make res becomes [ x * factor each x in items when x not in [0] ]
+    make keyed becomes map [ "v{x}" : x * factor each x in items when x above 1 ]
+    send res, keyed
+finish
+
+make s_list, s_map becomes build_scaled([0, 1, 2, 3], 10)
+when (size of s_list) not_same_as 3 or (s_list item 2) not_same_as 30 or (s_map field "v3") not_same_as 30
+    fail_test("local task scope comprehension")
+finish
+say "  local task scope comprehensions verified."
+
+say "[5/6] Testing Indexed Item Assignment..."
+make mutable becomes [10, 20, 30, 40]
+mutable item 1 becomes 200
+mutable item -1 becomes 400
+set mutable item 0 becomes 100
+when (mutable item 0) not_same_as 100 or (mutable item 1) not_same_as 200 or (mutable item 3) not_same_as 400
+    fail_test("list item assignment")
+finish
+
+make matrix becomes [[1, 2], [3, 4]]
+(matrix item 1) item 0 becomes 99
+when ((matrix item 1) item 0) not_same_as 99
+    fail_test("nested list item assignment")
+finish
+
+make caught_oob becomes no
+attempt
+    mutable item 99 becomes 1
+rescue err
+    caught_oob becomes yes
+finish
+when caught_oob not_same_as yes
+    fail_test("out-of-bounds item assignment should raise error")
+finish
+say "  indexed list item assignment verified."
+
+say "[6/6] Testing Buffer Comprehension, Membership & Mutation..."
+make buf becomes __buffer_from_string("ABC")
+when (66 in buf) not_same_as yes or (90 not in buf) not_same_as yes
+    fail_test("buffer 'in' / 'not in'")
+finish
+buf item 1 becomes 90
+when (90 in buf) not_same_as yes or (__buffer_to_string(buf) not_same_as "AZC")
+    fail_test("buffer item assignment")
+finish
+make bytes becomes [ b + 1 each b in buf ]
+when (bytes item 0) not_same_as 66 or (bytes item 1) not_same_as 91
+    fail_test("buffer list comprehension")
+finish
+say "  buffer operations verified."
+
+say "==============================================="
+say "SUCCESS: All Comprehension, Membership & Item Mutation Tests Passed!"
+say "==============================================="

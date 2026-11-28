@@ -1,0 +1,40 @@
+# NMAKE Makefile for Very Simple Syntax (VSS) Programming Language (MSVC)
+# Usage: nmake /f Makefile.win
+
+CC = cl.exe
+CFLAGS = /nologo /O2 /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS
+LDFLAGS = ws2_32.lib shell32.lib
+TARGET = vss.exe
+
+OBJS = src\ast.obj \
+       src\builtins.obj \
+       src\chunk.obj \
+       src\cli.obj \
+       src\compiler.obj \
+       src\env.obj \
+       src\explorer.obj \
+       src\interpreter.obj \
+       src\json.obj \
+       src\lexer.obj \
+       src\main.obj \
+       src\object.obj \
+       src\parser.obj \
+       src\platform.obj \
+       src\semantic.obj \
+       src\token.obj \
+       src\value.obj \
+       src\vm.obj
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CC) $(CFLAGS) /Fe:$@ $(OBJS) /link $(LDFLAGS)
+
+.c.obj:
+	$(CC) $(CFLAGS) /c $< /Fo:$@
+
+clean:
+	-del /f /q src\*.obj $(TARGET) 2>NUL
+
+test: $(TARGET)
+	$(TARGET) test

@@ -10,6 +10,7 @@
 #include "vm.h"
 #include "interpreter.h" // for vss_register_builtins
 #include "semantic.h"
+#include "explorer.h"
 
 // Levenshtein distance helper
 static int min3(int a, int b, int c) {
@@ -301,27 +302,178 @@ static int create_project(const char *name) {
         fprintf(stderr, "\033[1;31mError:\033[0m Could not create directory '%s'.\n", name);
         return 1;
     }
-    
+
+    char path_public[512];
+    snprintf(path_public, sizeof(path_public), "%s/public", name);
+    if (!vss_make_dir(path_public)) {
+        fprintf(stderr, "\033[1;31mError:\033[0m Could not create directory '%s'.\n", path_public);
+        return 1;
+    }
+
     char path_json[512];
     snprintf(path_json, sizeof(path_json), "%s/vss.json", name);
-    FILE *f_json = fopen(path_json, "w");
-    if (f_json) {
-        fprintf(f_json, "{\n  \"name\": \"%s\",\n  \"version\": \"0.1.0\",\n  \"description\": \"A new VSS project\"\n}\n", name);
-        fclose(f_json);
+    {
+        FILE *f_json = fopen(path_json, "w");
+        if (f_json) {
+            fprintf(f_json, "{\n  \"name\": \"%s\",\n  \"version\": \"0.1.0\",\n  \"description\": \"A new VSS project\"\n}\n", name);
+            fclose(f_json);
+        }
     }
-    
+
+    char bare[512];
+    {
+        const char *slash = strrchr(name, '/');
+        if (slash) {
+            snprintf(bare, sizeof(bare), "%s", slash + 1);
+        } else {
+            snprintf(bare, sizeof(bare), "%s", name);
+        }
+    }
+
     char path_vss[512];
     snprintf(path_vss, sizeof(path_vss), "%s/main.vss", name);
-    FILE *f_vss = fopen(path_vss, "w");
-    if (f_vss) {
-        fprintf(f_vss, "note Main entry point for %s\nsay \"Hello from VSS project!\"\n", name);
-        fclose(f_vss);
+    {
+        FILE *f_vss = fopen(path_vss, "w");
+        if (f_vss) {
+            fprintf(f_vss, "note Main entry point for %s\nsay \"Hello from VSS project!\"\n", bare);
+            fclose(f_vss);
+        }
     }
-    
-    printf("\033[1;32mProject Created:\033[0m Welcome to VSS! Created '%s' template.\n", name);
+
+    char path_server[512];
+    snprintf(path_server, sizeof(path_server), "%s/server.vss", name);
+    {
+        FILE *f_server = fopen(path_server, "w");
+        if (f_server) {
+            fprintf(f_server,
+                "grab web\n"
+                "grab filesystem\n"
+                "\n"
+                "web.route(\"/\", { req ->\n"
+                "    say \"Serving home page\"\n"
+                "    send filesystem.read_file(\"public/index.html\")\n"
+                "})\n"
+                "\n"
+                "say \"VSS server is live at http://localhost:8080\"\n"
+                "web.serve(8080)\n"
+            );
+            fclose(f_server);
+        }
+    }
+
+    char path_api[512];
+    snprintf(path_api, sizeof(path_api), "%s/public/api.vss", name);
+    {
+        FILE *f_api = fopen(path_api, "w");
+        if (f_api) {
+            fprintf(f_api,
+                "note Public API entry point\r\n"
+                "grab web\r\n"
+                "\r\n"
+                "web.route(\"/api/health\", { req ->\r\n"
+                "    send web.ok(\"{\\\"status\\\": \\\"ok\\\"}\")\r\n"
+                "})\r\n"
+                "\r\n"
+                "say \"API ready at /api/health\"\r\n"
+            );
+            fclose(f_api);
+        }
+    }
+
+    char path_html[512];
+    snprintf(path_html, sizeof(path_html), "%s/public/index.html", name);
+    {
+        FILE *f_html = fopen(path_html, "w");
+        if (f_html) {
+            fprintf(f_html,
+                "<!DOCTYPE html>\n"
+                "<html>\n"
+                "<head>\n"
+                "    <title>My VSS Website</title>\n"
+                "    <script src=\"https://cdn.tailwindcss.com\"></script>\n"
+                "    <style>\r\n"
+                "        html { background: #0b1220; }\r\n"
+                "        body { color: #e6edf3; }\r\n"
+                "    </style>\r\n"
+                "</head>\n"
+                "<body>\n"
+                "    <header class=\"border-b border-slate-800 p-6\">\n"
+                "        <div class=\"max-w-6xl mx-auto flex justify-between items-center\">\n"
+                "            <span class=\"text-2xl font-bold text-sky-400\">VSS App</span>\n"
+                "            <nav class=\"space-x-6\">\n"
+                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">Home</a>\n"
+                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">About</a>\n"
+                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">Contact</a>\n"
+                "            </nav>\n"
+                "        </div>\n"
+                "    </header>\n"
+                "    <main class=\"max-w-4xl mx-auto text-center px-6 py-20\">\n"
+                "        <h1 class=\"text-5xl font-extrabold mb-6 bg-gradient-to-r from-sky-400 to-emerald-400 bg-clip-text text-transparent\">\n"
+                "            Your VSS Website is Live!\n"
+                "        </h1>\n"
+                "        <p class=\"text-lg text-slate-400 mb-8 max-w-2xl mx-auto\">\n"
+                "            This template was scaffolded using the VSS Software Creator. It features native HTTP routing and database integrations.\n"
+                "        </p>\n"
+                "        <div class=\"flex justify-center gap-4\">\n"
+                "            <a href=\"https://github.com/siddharth-1118/vss-language\" class=\"bg-sky-600 hover:bg-sky-500 text-white font-semibold px-6 py-3 rounded-lg shadow-lg transition\">\n"
+                "                VSS GitHub\n"
+                "            </a>\n"
+                "        </div>\n"
+                "    </main>\n"
+                "    <footer class=\"border-t border-slate-900 py-6 text-center text-slate-500 text-sm\">\n"
+                "        Powered by the VSS Programming Language\n"
+                "    </footer>\n"
+                "</body>\n"
+                "</html>\n"
+            );
+            fclose(f_html);
+        }
+    }
+
+    char path_readme[512];
+    snprintf(path_readme, sizeof(path_readme), "%s/README.md", name);
+    {
+        FILE *f_readme = fopen(path_readme, "w");
+        if (f_readme) {
+            fprintf(f_readme,
+                "# %s\r\n"
+                "\r\n"
+                "A VSS project scaffolded with `vss new %s`.\r\n"
+                "\r\n"
+                "This starter includes a web server and a static site.\r\n"
+                "\r\n"
+                "## Run\r\n"
+                "\r\n"
+                "```\r\n"
+                "cd %s\r\n"
+                "vss run main.vss\r\n"
+                "vss run server.vss\r\n"
+                "```\r\n"
+                "\r\n"
+                "## Structure\r\n"
+                "\r\n"
+                "- `main.vss` – entry point\r\n"
+                "- `server.vss` – web server using the `web` package\r\n"
+                "- `public/index.html` – default served page\r\n"
+                "- `public/api.vss` – sample API route\r\n"
+                "- `vss.json` – project metadata\r\n"
+                "- `README.md` – this file\r\n"
+                "\r\n"
+                "## Extend it\r\n"
+                "\r\n"
+                "Install more packages with `vss package install <name>`,\r\n"
+                "add routes in `server.vss`, and edit `public/index.html`.\r\n"
+                "\r\n"
+                "Happy building.\r\n"
+                "\n"
+            , bare, bare, bare);
+            fclose(f_readme);
+        }
+    }
+
+    printf("\033[1;32mProject Created:\033[0m Welcome to VSS! Created '%s' template.\n", bare);
     return 0;
 }
-
 static int init_project(void) {
     FILE *f_json = fopen("vss.json", "w");
     if (f_json) {
@@ -492,7 +644,6 @@ static void print_help(void) {
     printf("  vss <file.vss>             Run a VSS source or bytecode file\n");
     printf("  vss run <file.vss>         Explicitly run a VSS file\n");
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
-    printf("  vss install <name>         Install a VSS software/package\n");
     printf("  vss new <ProjectName>      Create a new VSS template project folder\n");
     printf("  vss init                   Initialize VSS in the current directory\n");
     printf("  vss test                   Run test suites in the current directory\n");
@@ -574,24 +725,32 @@ int vss_run_cli(int argc, char **argv) {
         return run_file(cmd);
     }
 
-    // Also dispatch if the argument is an existing file with any extension
-    // (e.g., a compiled .vssc passed without explicit extension check above)
+    // Also dispatch if the argument is an existing file without a .vss/.vssc
+    // extension, but never treat bare command words as files.
     if (vss_file_exists(cmd) && !has_extension(cmd, ".vss") && !has_extension(cmd, ".vssc")) {
-        // Only do this for paths that contain a directory separator or a dot
-        // so bare command words are not accidentally dispatched as files.
-        const char *p = cmd;
-        int has_sep = 0, has_dot = 0;
-        while (*p) {
-            if (*p == '/' || *p == '\\') { has_sep = 1; break; }
-            if (*p == '.') has_dot = 1;
-            p++;
+        int has_sep = 0, is_abs = 0;
+        for (const char *p = cmd; *p; p++) {
+            char c = *p;
+            if (c == '/' || c == '\\') { has_sep = 1; break; }
+            // Plain command names are [A-Za-z0-9_-] only.
+            // Anything else (dot, space, backslash, etc.) is likely a file token.
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                continue;
+            }
+            if (c == '.' || c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                is_abs = 1;
+                break;
+            }
+            // If we reach here, the char is not a plain identifier char and not
+            // a common whitespace/dot char; treat it as a probable path character.
+            is_abs = 1;
+            break;
         }
-        if (has_sep || has_dot) {
+        if (has_sep || is_abs) {
             return run_file(cmd);
         }
     }
-
-    // ── Priority 2: Named commands ────────────────────────────────────────────
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0) {
         print_help();
         return 0;
@@ -602,36 +761,33 @@ int vss_run_cli(int argc, char **argv) {
         return 0;
     }
 
-    if (strcmp(cmd, "run") == 0) {
+    if (strcmp(cmd, "--explore-json") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "\033[1;31mError:\033[0m Missing file/package argument. Usage: vss run <file.vss | package_name>\n");
+            fprintf(stderr, "Missing file argument. Usage: vss --explore-json <file.vss> [step_limit]\n");
             return 1;
         }
-        char resolved_path[512];
-        strncpy(resolved_path, argv[2], sizeof(resolved_path));
-        resolved_path[sizeof(resolved_path) - 1] = '\0';
-        if (!vss_file_exists(resolved_path)) {
-            snprintf(resolved_path, sizeof(resolved_path), "%s.vss", argv[2]);
-            if (!vss_file_exists(resolved_path)) {
-                snprintf(resolved_path, sizeof(resolved_path), "packages/%s", argv[2]);
-                if (!vss_file_exists(resolved_path)) {
-                    snprintf(resolved_path, sizeof(resolved_path), "packages/%s.vss", argv[2]);
-                    if (!vss_file_exists(resolved_path)) {
-                        fprintf(stderr, "\033[1;31mError:\033[0m File or package not found: '%s'\n", argv[2]);
-                        return 1;
-                    }
-                }
-            }
+        char *source = read_file_text(argv[2]);
+        if (!source) {
+            fprintf(stderr, "Could not open file '%s'.\n", argv[2]);
+            return 1;
         }
-        return run_file(resolved_path);
+        int step_limit = VSS_EXPLORER_DEFAULT_STEP_LIMIT;
+        if (argc >= 4) {
+            step_limit = atoi(argv[3]);
+        }
+        const char *json = vss_explore_source_json(source, step_limit);
+        printf("%s", json);
+        vss_explorer_free_json();
+        free(source);
+        return 0;
     }
 
-    if (strcmp(cmd, "install") == 0) {
+    if (strcmp(cmd, "run") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "\033[1;31mError:\033[0m Missing software/package name. Usage: vss install <name>\n");
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss run <file.vss>\n");
             return 1;
         }
-        return install_package(argv[2]);
+        return run_file(argv[2]);
     }
 
     if (strcmp(cmd, "build") == 0) {
@@ -739,13 +895,6 @@ int vss_run_cli(int argc, char **argv) {
         printf("\033[1;36mChecking for updates...\033[0m\n");
         printf("VSS is up to date. Current version: %s\n", VSS_VERSION_STRING);
         return 0;
-    }
-
-    // Check if it's an installed package/software name that we can execute directly
-    char pkg_path[512];
-    snprintf(pkg_path, sizeof(pkg_path), "packages/%s.vss", cmd);
-    if (vss_file_exists(pkg_path)) {
-        return run_file(pkg_path);
     }
 
     // ── Priority 3: Unknown command with typo suggestions ────────────────────

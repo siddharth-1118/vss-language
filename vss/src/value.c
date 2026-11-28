@@ -6,6 +6,7 @@
 #include "env.h"
 #include "ast.h"
 #include "object.h"
+#include "explorer.h"
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -68,16 +69,40 @@ VSS_Value vss_value_new_map(void) {
     return v;
 }
 
-VSS_Value vss_value_new_task(char **params, size_t param_count, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure) {
+VSS_Value vss_value_new_buffer(size_t size) {
+    VSS_Value v;
+    v.type = VSS_VAL_BUFFER;
+    v.as.buffer = malloc(sizeof(VSS_ValBuffer));
+    v.as.buffer->ref_count = 1;
+    v.as.buffer->size = size;
+    v.as.buffer->capacity = size < 16 ? 16 : size;
+    v.as.buffer->data = calloc(v.as.buffer->capacity, 1);
+    return v;
+}
+
+VSS_Value vss_value_new_buffer_from_data(const uint8_t *data, size_t size) {
+    VSS_Value v = vss_value_new_buffer(size);
+    if (data && size > 0 && v.as.buffer->data) {
+        memcpy(v.as.buffer->data, data, size);
+    }
+    return v;
+}
+
+VSS_Value vss_value_new_task(char **params, struct VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure) {
     VSS_Value v;
     v.type = VSS_VAL_TASK;
     v.as.task = malloc(sizeof(VSS_ValTask));
     v.as.task->ref_count = 1;
-    
     v.as.task->param_count = param_count;
+    v.as.task->min_param_count = min_param_count;
+    v.as.task->has_gather = has_gather;
     v.as.task->params = malloc(sizeof(char*) * param_count);
+    v.as.task->defaults = defaults ? malloc(sizeof(struct VSS_Expr*) * param_count) : NULL;
     for (size_t i = 0; i < param_count; i++) {
         v.as.task->params[i] = safe_strdup(params[i]);
+        if (v.as.task->defaults) {
+            v.as.task->defaults[i] = defaults ? defaults[i] : NULL;
+        }
     }
     
     v.as.task->body_count = body_count;
@@ -212,6 +237,9 @@ void vss_value_retain(VSS_Value v) {
         case VSS_VAL_ENUM_VAL:
             v.as.enm_val->ref_count++;
             break;
+        case VSS_VAL_BUFFER:
+            v.as.buffer->ref_count++;
+            break;
         default:
             break;
     }
@@ -254,6 +282,7 @@ void vss_value_release(VSS_Value v) {
                     free(v.as.task->params[i]);
                 }
                 free(v.as.task->params);
+                if (v.as.task->defaults) free(v.as.task->defaults);
                 free(v.as.task->body);
                 if (v.as.task->closure) {
                     vss_env_release(v.as.task->closure);
@@ -325,6 +354,13 @@ void vss_value_release(VSS_Value v) {
                 free(v.as.enm_val);
             }
             break;
+        case VSS_VAL_BUFFER:
+            v.as.buffer->ref_count--;
+            if (v.as.buffer->ref_count == 0) {
+                if (v.as.buffer->data) free(v.as.buffer->data);
+                free(v.as.buffer);
+            }
+            break;
         default:
             break;
     }
@@ -383,6 +419,10 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
         case VSS_VAL_ENUM_VAL:
             return (strcmp(a.as.enm_val->enum_name, b.as.enm_val->enum_name) == 0 &&
                     strcmp(a.as.enm_val->member_name, b.as.enm_val->member_name) == 0);
+        case VSS_VAL_BUFFER:
+            if (a.as.buffer == b.as.buffer) return true;
+            if (a.as.buffer->size != b.as.buffer->size) return false;
+            return memcmp(a.as.buffer->data, b.as.buffer->data, a.as.buffer->size) == 0;
     }
     return false;
 }
@@ -399,6 +439,8 @@ bool vss_value_truthy(VSS_Value v) {
             return strlen(v.as.string->chars) > 0;
         case VSS_VAL_LIST:
             return v.as.list->count > 0;
+        case VSS_VAL_BUFFER:
+            return v.as.buffer->size > 0;
         default:
             return true;
     }
@@ -487,18 +529,40 @@ char *vss_value_to_string(VSS_Value v) {
             snprintf(buf, sizeof(buf), "%s.%s", v.as.enm_val->enum_name, v.as.enm_val->member_name);
             return safe_strdup(buf);
         }
+        case VSS_VAL_BUFFER: {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "<buffer %zu bytes>", v.as.buffer->size);
+            return safe_strdup(buf);
+        }
     }
     return safe_strdup("<unknown>");
+}
+
+void vss_val_list_append(VSS_ValList *list, VSS_Value item) {
+    if (!list) return;
+    if (list->count >= list->capacity) {
+        list->capacity = list->capacity == 0 ? 8 : list->capacity * 2;
+        list->items = realloc(list->items, sizeof(VSS_Value) * list->capacity);
+    }
+    list->items[list->count++] = item;
 }
 
 void vss_value_say(VSS_Value v) {
     if (v.type == VSS_VAL_STRING) {
         // Spec 10: "say prints a readable text form of the value followed by a newline."
         // For string, this is its raw characters.
-        printf("%s\n", v.as.string->chars);
+        if (vss_explorer_is_active()) {
+            vss_explorer_append_output(v.as.string->chars, true);
+        } else {
+            printf("%s\n", v.as.string->chars);
+        }
     } else {
         char *s = vss_value_to_string(v);
-        printf("%s\n", s);
+        if (vss_explorer_is_active()) {
+            vss_explorer_append_output(s, true);
+        } else {
+            printf("%s\n", s);
+        }
         free(s);
     }
 }

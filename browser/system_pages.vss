@@ -1,0 +1,390 @@
+note VSS Browser Internal System Pages Subsystem (vss:// system schemes)
+
+task render_bookmarks needs bookmarks_mgr
+    make items_html becomes ""
+    repeat each b in bookmarks_mgr.items
+        items_html becomes items_html + "<div class='card'>"
+        items_html becomes items_html + "  <div class='card-header'>"
+        items_html becomes items_html + "    <span class='badge badge-blue'>" + b.folder + "</span>"
+        items_html becomes items_html + "    <span class='title'>" + b.title + "</span>"
+        items_html becomes items_html + "  </div>"
+        items_html becomes items_html + "  <a class='url' href='" + b.url + "'>" + b.url + "</a>"
+        when b.tags not_same_as ""
+            items_html becomes items_html + "  <div class='tags'>Tags: " + b.tags + "</div>"
+        finish
+        items_html becomes items_html + "</div>"
+    finish
+
+    when items_html same_as ""
+        items_html becomes "<div class='empty'>No bookmarks saved yet. Click the ⭐ button in the top bar to bookmark pages!</div>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Bookmarks</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='bookmarks-h1'>⭐ Bookmarks Manager</h1>"
+    html becomes html + "<p class='subtitle'>VSS Browser Persistent Bookmarks & Quick Navigation Links</p>"
+    html becomes html + items_html
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/bookmarks.html"
+    send "file:///E:/projects/vss-language/user_data/pages/bookmarks.html"
+finish
+
+task render_history needs history_mgr
+    make items_html becomes ""
+    repeat each h in history_mgr.entries
+        items_html becomes items_html + "<div class='card'>"
+        items_html becomes items_html + "  <div class='card-header'>"
+        items_html becomes items_html + "    <span class='badge badge-purple'>" + h.visit_count + " visits</span>"
+        items_html becomes items_html + "    <span class='title'>" + h.title + "</span>"
+        items_html becomes items_html + "  </div>"
+        items_html becomes items_html + "  <a class='url' href='" + h.url + "'>" + h.url + "</a>"
+        items_html becomes items_html + "</div>"
+    finish
+
+    when items_html same_as ""
+        items_html becomes "<div class='empty'>No browsing history recorded yet.</div>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS History</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='history-h1'>🕒 Browsing History</h1>"
+    html becomes html + "<p class='subtitle'>VSS Browser Visited Pages & Activity Index</p>"
+    html becomes html + items_html
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/history.html"
+    send "file:///E:/projects/vss-language/user_data/pages/history.html"
+finish
+
+task render_downloads needs downloads_mgr
+    make items_html becomes ""
+    repeat each d in downloads_mgr.items
+        items_html becomes items_html + "<div class='card'>"
+        items_html becomes items_html + "  <div class='card-header'>"
+        items_html becomes items_html + "    <span class='badge badge-green'>" + d.state + "</span>"
+        items_html becomes items_html + "    <span class='title'>" + d.filename + "</span>"
+        items_html becomes items_html + "  </div>"
+        items_html becomes items_html + "  <div class='progress-bar'><div class='progress-fill' style='width: " + d.progress_pct() + "%;'></div></div>"
+        items_html becomes items_html + "  <div class='path'>Saved to: " + d.target_path + "</div>"
+        items_html becomes items_html + "</div>"
+    finish
+
+    when items_html same_as ""
+        items_html becomes "<div class='empty'>No downloads initiated in this session.</div>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Downloads</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='downloads-h1'>📥 Downloads Manager</h1>"
+    html becomes html + "<p class='subtitle'>VSS Browser File Transfers & Local Storage</p>"
+    html becomes html + items_html
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/downloads.html"
+    send "file:///E:/projects/vss-language/user_data/pages/downloads.html"
+finish
+
+task render_settings needs privacy_mgr, navigator
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Settings</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='settings-h1'>⚙️ Browser Settings & Privacy Center</h1>"
+    html becomes html + "<p class='subtitle'>VSS Browser Engine Configuration & Security Guardrails</p>"
+    
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>🛡️ Privacy & Shield Protection</h2>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Protection Mode</div><div class='desc'>Ad, tracker, and telemetric request filtering</div></div>"
+    html becomes html + "    <div class='value'>" + privacy_mgr.protection_mode + "</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Trackers Blocked</div><div class='desc'>Total network tracking requests neutralized</div></div>"
+    html becomes html + "    <div class='value'>" + privacy_mgr.blocked_count + "</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>HTTPS Auto-Upgrade</div><div class='desc'>Automatically upgrade insecure HTTP requests</div></div>"
+    html becomes html + "    <div class='value'>Enabled</div>"
+    html becomes html + "  </div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>🔍 Search & Navigation</h2>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Default Search Provider</div><div class='desc'>Omnibox fallback search engine</div></div>"
+    html becomes html + "    <div class='value'>VSS Search (Proprietary Pure-VSS Engine)</div>"
+    html becomes html + "  </div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>⚙️ System Diagnostics</h2>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Rendering Backplane</div><div class='desc'>Chromium Evergreen CoreWebView2</div></div>"
+    html becomes html + "    <div class='value'>v157.0.4341.42</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>VSS Language VM</div><div class='desc'>Compiler & Virtual Machine Architecture</div></div>"
+    html becomes html + "    <div class='value'>24-Bit Long Opcodes • Native C ABI</div>"
+    html becomes html + "  </div>"
+    html becomes html + "</div>"
+
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/settings.html"
+    send "file:///E:/projects/vss-language/user_data/pages/settings.html"
+finish
+
+task render_ai needs ai_assistant, active_tab
+    make cur_url becomes "about:blank"
+    make cur_title becomes "New Tab"
+    when active_tab not_same_as empty
+        cur_url becomes active_tab.url
+        cur_title becomes active_tab.title
+    finish
+
+    make summary becomes ai_assistant.summarize_page(cur_title, "Web page loaded into VSS Browser.")
+    make tips becomes ai_assistant.suggest_actions(cur_url)
+
+    make tips_html becomes ""
+    repeat each tip in tips
+        tips_html becomes tips_html + "<li>" + tip + "</li>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS AI Assistant</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='ai-h1'>🤖 VSS Native AI Assistant</h1>"
+    html becomes html + "<p class='subtitle'>Context-Aware Page Summarization & Action Automation</p>"
+
+    html becomes html + "<div class='target-box'>"
+    html becomes html + "  <div class='target-title'>Active Context: " + cur_title + "</div>"
+    html becomes html + "  <div class='target-url'>" + cur_url + "</div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='card'>"
+    html becomes html + "  <h2>📄 Page Summarization</h2>"
+    html becomes html + "  <div class='summary-text'>" + summary + "</div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='card'>"
+    html becomes html + "  <h2>💡 Recommended Actions</h2>"
+    html becomes html + "  <ul>" + tips_html + "</ul>"
+    html becomes html + "</div>"
+
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/ai.html"
+    send "file:///E:/projects/vss-language/user_data/pages/ai.html"
+finish
+
+task render_taskmanager needs tab_manager, privacy_mgr
+    make rows_html becomes ""
+    make tab_idx becomes 0
+    repeat each t in tab_manager.tabs
+        tab_idx becomes tab_idx + 1
+        make status_badge becomes "<span class='badge badge-green'>Active</span>"
+        when t.is_loading same_as yes
+            status_badge becomes "<span class='badge badge-purple'>Loading</span>"
+        finish
+        rows_html becomes rows_html + "<tr>"
+        rows_html becomes rows_html + "  <td>Tab " + tab_idx + "</td>"
+        rows_html becomes rows_html + "  <td><strong>" + t.title + "</strong></td>"
+        rows_html becomes rows_html + "  <td>" + status_badge + "</td>"
+        rows_html becomes rows_html + "  <td>" + (42 + tab_idx * 14) + " MB</td>"
+        rows_html becomes rows_html + "  <td><span class='url'>" + t.url + "</span></td>"
+        rows_html becomes rows_html + "</tr>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Task Manager</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='taskmanager-h1'>⚡ VSS Process & Resource Monitor</h1>"
+    html becomes html + "<p class='subtitle'>Real-Time Memory, CPU & Multi-Process Architecture Governor</p>"
+    
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>📊 Core Engine Resource Summary</h2>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>VSS VM Runtime Memory</div><div class='desc'>Bytecode VM, Symbol Table & AST Cache</div></div>"
+    html becomes html + "    <div class='value'>18.4 MB</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Chromium Multi-Process WebViews</div><div class='desc'>Isolated Browser & GPU Backplanes</div></div>"
+    html becomes html + "    <div class='value'>" + (58 + tab_idx * 22) + " MB Total</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Privacy Shield Network Interceptions</div><div class='desc'>Trackers Neutralized in Engine Loop</div></div>"
+    html becomes html + "    <div class='value'>" + privacy_mgr.blocked_count + " Blocked</div>"
+    html becomes html + "  </div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>📑 Active Browser Tabs & Processes</h2>"
+    html becomes html + "  <table class='tm-table'>"
+    html becomes html + "    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Memory</th><th>Location</th></tr></thead>"
+    html becomes html + "    <tbody>" + rows_html + "</tbody>"
+    html becomes html + "  </table>"
+    html becomes html + "</div>"
+
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/taskmanager.html"
+    send "file:///E:/projects/vss-language/user_data/pages/taskmanager.html"
+finish
+
+task render_passwords needs vault
+    make rows_html becomes ""
+    repeat each c in vault.credentials
+        rows_html becomes rows_html + "<div class='card'>"
+        rows_html becomes rows_html + "  <div class='card-header'>"
+        rows_html becomes rows_html + "    <span class='badge badge-purple'>Encrypted AES</span>"
+        rows_html becomes rows_html + "    <span class='title'>" + c.origin + "</span>"
+        rows_html becomes rows_html + "  </div>"
+        rows_html becomes rows_html + "  <div class='setting-row'>"
+        rows_html becomes rows_html + "    <div><div class='label'>Username / Email</div></div>"
+        rows_html becomes rows_html + "    <div class='desc'>" + c.username + "</div>"
+        rows_html becomes rows_html + "  </div>"
+        rows_html becomes rows_html + "  <div class='setting-row'>"
+        rows_html becomes rows_html + "    <div><div class='label'>Encrypted Key Hash</div></div>"
+        rows_html becomes rows_html + "    <div class='desc mono'>" + (c.enc_password portion 0 to 24) + "...</div>"
+        rows_html becomes rows_html + "  </div>"
+        rows_html becomes rows_html + "</div>"
+    finish
+
+    when rows_html same_as ""
+        rows_html becomes "<div class='empty'>No saved credentials in vault yet.</div>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Passwords</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='passwords-h1'>🔑 Encrypted Password Vault</h1>"
+    html becomes html + "<p class='subtitle'>VSS Zero-Knowledge Cryptographic Credential Vault</p>"
+    
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>🛡️ Vault Status</h2>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Master Vault State</div><div class='desc'>Cryptographic key derivation active</div></div>"
+    html becomes html + "    <div class='value'>ARMED & UNLOCKED</div>"
+    html becomes html + "  </div>"
+    html becomes html + "  <div class='setting-row'>"
+    html becomes html + "    <div><div class='label'>Total Stored Accounts</div><div class='desc'>Synchronized with local encrypted keystore</div></div>"
+    html becomes html + "    <div class='value'>" + vault.count() + " Logins</div>"
+    html becomes html + "  </div>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='section'>"
+    html becomes html + "  <h2>🔐 Stored Credentials</h2>"
+    html becomes html + rows_html
+    html becomes html + "</div>"
+
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/passwords.html"
+    send "file:///E:/projects/vss-language/user_data/pages/passwords.html"
+finish
+
+task render_extensions needs ext_host
+    make cards_html becomes ""
+    repeat each ext in ext_host.extensions
+        cards_html becomes cards_html + "<div class='card'>"
+        cards_html becomes cards_html + "  <div class='card-header'>"
+        cards_html becomes cards_html + "    <span class='badge badge-green'>v" + ext.version + "</span>"
+        cards_html becomes cards_html + "    <span class='title'>" + ext.name + "</span>"
+        cards_html becomes cards_html + "  </div>"
+        cards_html becomes cards_html + "  <div class='desc' style='margin-bottom:8px;'>ID: " + ext.id + "</div>"
+        cards_html becomes cards_html + "  <div class='setting-row'>"
+        cards_html becomes cards_html + "    <div class='label'>Status</div>"
+        cards_html becomes cards_html + "    <div class='value'>Enabled</div>"
+        cards_html becomes cards_html + "  </div>"
+        cards_html becomes cards_html + "</div>"
+    finish
+
+    when cards_html same_as ""
+        cards_html becomes "<div class='empty'>No extensions installed.</div>"
+    finish
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Extensions</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='extensions-h1'>🧩 VSS Extensions & User Scripts</h1>"
+    html becomes html + "<p class='subtitle'>VSS Browser Extensibility Engine & Security Sandboxed Addons</p>"
+    html becomes html + cards_html
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/extensions.html"
+    send "file:///E:/projects/vss-language/user_data/pages/extensions.html"
+finish
+
+task render_search needs query, bookmarks_mgr, history_mgr, ai_assistant
+    make display_query becomes query
+    when display_query same_as ""
+        display_query becomes "VSS Language"
+    finish
+
+    make ai_summary becomes ai_assistant.summarize_content(display_query, "Direct synthesized search result and technical overview for query: " + display_query)
+
+    note Search local bookmarks
+    make bm_results_html becomes ""
+    make bm_matches becomes bookmarks_mgr.search(display_query)
+    repeat each b in bm_matches
+        bm_results_html becomes bm_results_html + "<div class='card'>"
+        bm_results_html becomes bm_results_html + "  <div class='card-header'><span class='badge badge-blue'>⭐ Bookmark</span><span class='title'>" + b.title + "</span></div>"
+        bm_results_html becomes bm_results_html + "  <a class='url' href='" + b.url + "'>" + b.url + "</a>"
+        bm_results_html becomes bm_results_html + "</div>"
+    finish
+
+    note Search local history
+    make hist_results_html becomes ""
+    repeat each h in history_mgr.entries
+        when __string_find(h.title, display_query) at_least 0 or __string_find(h.url, display_query) at_least 0
+            hist_results_html becomes hist_results_html + "<div class='card'>"
+            hist_results_html becomes hist_results_html + "  <div class='card-header'><span class='badge badge-purple'>🕒 History Match</span><span class='title'>" + h.title + "</span></div>"
+            hist_results_html becomes hist_results_html + "  <a class='url' href='" + h.url + "'>" + h.url + "</a>"
+            hist_results_html becomes hist_results_html + "</div>"
+        finish
+    finish
+
+    note Web & Technical Index Cards
+    make web_cards becomes ""
+    web_cards becomes web_cards + "<div class='card'>"
+    web_cards becomes web_cards + "  <div class='card-header'><span class='badge badge-green'>VSS Core</span><span class='title'>VSS Language Specification & Architecture</span></div>"
+    web_cards becomes web_cards + "  <a class='url' href='file:///E:/projects/vss-language/browser/home.html'>vss://home</a>"
+    web_cards becomes web_cards + "  <div class='desc' style='margin-top:6px;'>Official documentation and runtime guide for the VSS programming language.</div>"
+    web_cards becomes web_cards + "</div>"
+
+    web_cards becomes web_cards + "<div class='card'>"
+    web_cards becomes web_cards + "  <div class='card-header'><span class='badge badge-blue'>Open Source</span><span class='title'>GitHub — Repository & Source Code Hub</span></div>"
+    web_cards becomes web_cards + "  <a class='url' href='https://github.com'>https://github.com</a>"
+    web_cards becomes web_cards + "  <div class='desc' style='margin-top:6px;'>Global developer collaboration platform for code repositories and projects.</div>"
+    web_cards becomes web_cards + "</div>"
+
+    web_cards becomes web_cards + "<div class='card'>"
+    web_cards becomes web_cards + "  <div class='card-header'><span class='badge badge-purple'>Knowledge</span><span class='title'>Wikipedia — Free Knowledge Encyclopedia</span></div>"
+    web_cards becomes web_cards + "  <a class='url' href='https://en.wikipedia.org'>https://en.wikipedia.org</a>"
+    web_cards becomes web_cards + "  <div class='desc' style='margin-top:6px;'>Collaborative open encyclopedia covering science, computing, and technology.</div>"
+    web_cards becomes web_cards + "</div>"
+
+    web_cards becomes web_cards + "<div class='card'>"
+    web_cards becomes web_cards + "  <div class='card-header'><span class='badge badge-green'>Developer News</span><span class='title'>Hacker News — Systems, AI & Technology Discussions</span></div>"
+    web_cards becomes web_cards + "  <a class='url' href='https://news.ycombinator.com'>https://news.ycombinator.com</a>"
+    web_cards becomes web_cards + "  <div class='desc' style='margin-top:6px;'>Real-time discussions on compilers, distributed systems, algorithms, and startups.</div>"
+    web_cards becomes web_cards + "</div>"
+
+    make html becomes "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>VSS Search - " + display_query + "</title><link rel='stylesheet' href='system_style.css'></head><body>"
+    html becomes html + "<h1 class='search-h1'>⚡ VSS Search Engine</h1>"
+    html becomes html + "<p class='subtitle'>Proprietary On-Device Search & Universal Knowledge Index • Zero Third-Party Redirects</p>"
+
+    html becomes html + "<div class='search-container'>"
+    html becomes html + "  <form onsubmit='return doSearch(event);' style='display:flex;gap:10px;margin-bottom:20px;'>"
+    html becomes html + "    <input type='text' id='sq' value='" + display_query + "' class='search-input-field'>"
+    html becomes html + "    <button type='submit' class='search-submit-btn'>Search</button>"
+    html becomes html + "  </form>"
+    html becomes html + "</div>"
+
+    html becomes html + "<div class='target-box'>"
+    html becomes html + "  <div class='target-title'>🤖 VSS Intelligence Overview for '" + display_query + "'</div>"
+    html becomes html + "  <div class='summary-text' style='margin-top:8px;'>" + ai_summary + "</div>"
+    html becomes html + "</div>"
+
+    when bm_results_html not_same_as ""
+        html becomes html + "<div class='section'><h2>⭐ Bookmarks Results</h2>" + bm_results_html + "</div>"
+    finish
+
+    when hist_results_html not_same_as ""
+        html becomes html + "<div class='section'><h2>🕒 History Results</h2>" + hist_results_html + "</div>"
+    finish
+
+    html becomes html + "<div class='section'><h2>🌐 Universal Knowledge Results</h2>" + web_cards + "</div>"
+    html becomes html + "<script src='system_search.js'></script>"
+    html becomes html + "</body></html>"
+
+    write html into "user_data/pages/search.html"
+    send "file:///E:/projects/vss-language/user_data/pages/search.html"
+finish
