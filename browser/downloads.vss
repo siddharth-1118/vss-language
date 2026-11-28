@@ -1,0 +1,87 @@
+note VSS Browser Downloads Management Subsystem
+
+object DownloadItem
+    field id
+    field url
+    field file_name
+    field target_path
+    field total_bytes
+    field received_bytes
+    field state
+    field start_time
+
+    task create needs d_id, d_url, d_file_name, d_path, d_total becomes 0
+        mine.id becomes d_id
+        mine.url becomes d_url
+        mine.file_name becomes d_file_name
+        mine.target_path becomes d_path
+        mine.total_bytes becomes d_total
+        mine.received_bytes becomes 0
+        mine.state becomes "downloading"
+        mine.start_time becomes __time_now()
+    finish
+
+    task progress_percent
+        when mine.total_bytes at_most 0
+            send 0
+        finish
+        send (mine.received_bytes * 100) / mine.total_bytes
+    finish
+finish
+
+object DownloadManager
+    field downloads
+    field download_dir
+    field next_id
+
+    task create needs default_dir becomes "downloads"
+        mine.downloads becomes []
+        mine.download_dir becomes default_dir
+        mine.next_id becomes 1
+    finish
+
+    task register_download needs url, file_name, total_bytes becomes 0
+        make path becomes mine.download_dir + "/" + file_name
+        make dl_item becomes DownloadItem(mine.next_id, url, file_name, path, total_bytes)
+        mine.next_id becomes mine.next_id + 1
+        put dl_item into mine.downloads
+        send dl_item
+    finish
+
+    task update_progress needs download_id, bytes_received
+        repeat each d in mine.downloads
+            when d.id same_as download_id
+                d.received_bytes becomes bytes_received
+                when d.total_bytes above 0 and d.received_bytes at_least d.total_bytes
+                    d.state becomes "completed"
+                finish
+                send yes
+            finish
+        finish
+        send no
+    finish
+
+    task complete needs download_id
+        repeat each d in mine.downloads
+            when d.id same_as download_id
+                d.state becomes "completed"
+                send yes
+            finish
+        finish
+        send no
+    finish
+
+    task cancel needs download_id
+        repeat each d in mine.downloads
+            when d.id same_as download_id
+                d.state becomes "cancelled"
+                send yes
+            finish
+        finish
+        send no
+    finish
+
+    task count
+        send size of mine.downloads
+    finish
+finish

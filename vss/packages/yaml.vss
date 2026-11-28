@@ -1,0 +1,46 @@
+note VSS YAML Package
+
+task parse needs content
+    grab string
+    make lines becomes string.split(content, "\n")
+    make num_lines becomes __size(lines)
+    make result_map becomes map []
+    make i becomes 0
+    
+    during i below num_lines
+        make line becomes string.trim(lines item i)
+        make line_len becomes string.length(line)
+        make is_comment becomes no
+        
+        when line_len below 1
+            make is_comment becomes yes
+        finish
+        
+        make first_char becomes ""
+        when line_len at_least 1
+            make first_char becomes string.substring(line, 0, 1)
+        finish
+        
+        when first_char same_as "#"
+            make is_comment becomes yes
+        finish
+        
+        when is_comment same_as no
+            make parts becomes string.split(line, ":")
+            make parts_len becomes __size(parts)
+            when parts_len at_least 2
+                make key becomes string.trim(parts item 0)
+                make val becomes string.trim(parts item 1)
+                set result_map field key becomes val
+            finish
+        finish
+        i becomes i + 1
+    finish
+    send result_map
+finish
+
+task stringify needs data_map
+    grab json
+    make jstr becomes json.stringify(data_map)
+    send jstr
+finish

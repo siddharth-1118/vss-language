@@ -1,0 +1,32 @@
+note VSS Go-Style Features Unit Test
+
+grab channel
+grab flags
+grab cli
+
+cli.info("Testing Go-like features in VSS...")
+
+make ch becomes channel.create()
+channel.push(ch, "Task 1")
+channel.push(ch, "Task 2")
+channel.push(ch, "Task 3")
+
+make count_val becomes channel.count(ch)
+when count_val not_same_as 3
+    cli.error("Channel count expected 3")
+    __system_exit(1)
+finish
+
+make item1 becomes channel.pop(ch)
+when item1 not_same_as "Task 1"
+    cli.error("Channel pop item 1 expected 'Task 1'")
+    __system_exit(1)
+finish
+
+make port_val becomes flags.get("port", "8080")
+when port_val not_same_as "8080"
+    cli.error("Flags get default port expected '8080'")
+    __system_exit(1)
+finish
+
+cli.success("Go-like concurrency channel & flag parsing features verified!")

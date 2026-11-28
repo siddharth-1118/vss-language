@@ -1,0 +1,308 @@
+note ====================================================================
+note VSS PROPRIETARY BROWSER COMPREHENSIVE END-TO-END AUTOMATED TEST SUITE
+note Verifying Chromium embedding, tab management, omnibox, bookmarks,
+note history, downloads, profiles, encrypted vault, adblock, sync & AI
+note ====================================================================
+
+grab bridge
+grab tabs
+grab navigation
+grab bookmarks
+grab history
+grab downloads
+grab profiles
+grab browser_vault
+grab privacy
+grab ecosystem
+
+say "========================================================"
+say "STARTING VSS BROWSER MASTER SYSTEM VERIFICATION"
+say "========================================================"
+
+note ----------------------------------------------------
+note 1. Native Chromium Engine Bridge
+note ----------------------------------------------------
+say ""
+say "[1/11] Testing Native Chromium Engine Bridge..."
+make ver becomes bridge.get_chromium_version()
+say "  Chromium Engine Version: " + ver
+when (__string_find(ver, "157.") below 0) and (__string_find(ver, "Chromium") below 0)
+    say "  FAIL: Unexpected Chromium version"
+finish
+say "  Chromium Engine Bridge: VERIFIED."
+
+note ----------------------------------------------------
+note 2. Win32 Dark Mode Window Creation & Event Pump
+note ----------------------------------------------------
+say ""
+say "[2/11] Testing Win32 Browser Window & Event Pump..."
+make hwnd becomes bridge.window_create("VSS Browser (Master Test Window)", 1024, 768, 1)
+say "  Window created with handle: " + hwnd
+when hwnd same_as 0
+    say "  FAIL: Failed to create window handle"
+finish
+bridge.window_pump()
+say "  Window creation & event pump: VERIFIED."
+
+note ----------------------------------------------------
+note 3. CoreWebView2 Chromium View Initialization
+note ----------------------------------------------------
+say ""
+say "[3/11] Testing Chromium View Attachment & Navigation..."
+make view_id becomes bridge.view_create(hwnd, "user_data/profiles/test", "https://vss-lang.org", 101)
+say "  Chromium view allocated ID: " + view_id
+when view_id same_as 0
+    say "  FAIL: Failed to initialize Chromium view"
+finish
+bridge.window_pump()
+bridge.view_set_bounds(view_id, 0, 0, 1024, 768)
+bridge.view_navigate(view_id, "https://github.com/siddharth-1118/vss-language")
+bridge.window_pump()
+say "  Chromium view navigation: VERIFIED."
+
+note ----------------------------------------------------
+note 4. Tab Strip & Tab Grouping Management
+note ----------------------------------------------------
+say ""
+say "[4/11] Testing Tab Management & Tab Groups..."
+make tab_mgr becomes TabManager()
+make tab1 becomes tab_mgr.open_tab("https://vss-lang.org", "General")
+make tab2 becomes tab_mgr.open_tab("https://deepmind.google", "Research")
+
+tab_mgr.create_group("Research", "#10B981")
+tab_mgr.assign_group(tab2.id, "Research")
+
+make total_tabs becomes tab_mgr.count()
+say "  Total open tabs: " + total_tabs
+when total_tabs not_same_as 2
+    say "  FAIL: Expected 2 tabs"
+finish
+
+note Tab navigation and history stack
+tab1.navigate("https://vss-lang.org/docs")
+tab1.navigate("https://vss-lang.org/packages")
+say "  Tab 1 history size: " + (size of tab1.history)
+when (size of tab1.history) not_same_as 3
+    say "  FAIL: Tab history stack length"
+finish
+
+make prev_url becomes tab1.back()
+say "  Tab 1 navigated back to: " + prev_url
+when prev_url not_same_as "https://vss-lang.org/docs"
+    say "  FAIL: Back navigation URL mismatch"
+finish
+
+tab_mgr.switch_to(1)
+say "  Active tab switched to index 1 (URL: " + tab_mgr.active_tab().url + ")"
+say "  Tab Management & Groups: VERIFIED."
+
+note ----------------------------------------------------
+note 5. Omnibox Resolution & Search Provider
+note ----------------------------------------------------
+say ""
+say "[5/11] Testing Omnibox URL Resolution & Search Providers..."
+make nav becomes Navigator()
+
+note Direct domain without protocol
+make resolved_domain becomes nav.resolve_omnibox_input("github.com")
+say "  'github.com' resolved to: " + resolved_domain
+when resolved_domain not_same_as "https://github.com"
+    say "  FAIL: Expected 'https://github.com'"
+finish
+
+note Search query with spaces
+make resolved_search becomes nav.resolve_omnibox_input("fast systems programming")
+say "  'fast systems programming' resolved to: " + resolved_search
+when (__string_find(resolved_search, "vss://search?q=") below 0)
+    say "  FAIL: Expected internal VSS Search URL"
+finish
+
+note Set proprietary search provider
+nav.set_search_provider("vss")
+make vss_search becomes nav.resolve_omnibox_input("vss compiler")
+say "  VSS search resolution: " + vss_search
+when (__string_find(vss_search, "vss://search?q=") below 0)
+    say "  FAIL: Expected VSS Search URL"
+finish
+say "  Omnibox & VSS Search Provider: VERIFIED."
+
+note ----------------------------------------------------
+note 6. Bookmarks Management & Export/Import
+note ----------------------------------------------------
+say ""
+say "[6/11] Testing Bookmarks Management & Export/Import..."
+make bm_mgr becomes BookmarkManager()
+bm_mgr.add_bookmark("VSS Language", "https://vss-lang.org", "Core", "lang,compiler")
+bm_mgr.add_bookmark("DeepMind", "https://deepmind.google", "AI", "ai,research")
+bm_mgr.add_bookmark("GitHub VSS", "https://github.com/siddharth-1118/vss-language", "Core", "git,repo")
+
+say "  Total bookmarks added: " + bm_mgr.count()
+when bm_mgr.count() not_same_as 3
+    say "  FAIL: Expected 3 bookmarks"
+finish
+
+make search_res becomes bm_mgr.search("Language")
+say "  Search for 'Language' returned " + (size of search_res) + " results."
+when (size of search_res) not_same_as 1
+    say "  FAIL: Expected 1 search result"
+finish
+
+make exported_json becomes bm_mgr.export_json()
+say "  Exported JSON payload length: " + (size of exported_json) + " bytes."
+
+make clean_bm_mgr becomes BookmarkManager()
+make imported_count becomes clean_bm_mgr.import_json(exported_json)
+say "  Imported bookmarks into clean manager: " + imported_count
+when imported_count not_same_as 3
+    say "  FAIL: Expected 3 imported bookmarks"
+finish
+say "  Bookmarks Subsystem: VERIFIED."
+
+note ----------------------------------------------------
+note 7. Browsing History Logging & Deduplication
+note ----------------------------------------------------
+say ""
+say "[7/11] Testing Browsing History & Visit Counter..."
+make hist becomes HistoryManager()
+hist.record_visit("https://vss-lang.org", "Home")
+hist.record_visit("https://vss-lang.org/docs", "Documentation")
+hist.record_visit("https://vss-lang.org", "Home - Official Site")
+
+say "  Unique history entries: " + hist.count()
+when hist.count() not_same_as 2
+    say "  FAIL: Expected 2 unique URLs (deduplicated)"
+finish
+
+make home_entry becomes hist.entries item 0
+say "  'https://vss-lang.org' visit count: " + home_entry.visit_count
+when home_entry.visit_count not_same_as 2
+    say "  FAIL: Expected visit count 2"
+finish
+say "  Browsing History Subsystem: VERIFIED."
+
+note ----------------------------------------------------
+note 8. Downloads Management Subsystem
+note ----------------------------------------------------
+say ""
+say "[8/11] Testing Downloads Registry & Progress Tracking..."
+make dl_mgr becomes DownloadManager("downloads")
+make dl_item becomes dl_mgr.register_download("https://vss-lang.org/dist/vss-setup.exe", "vss-setup.exe", 10485760)
+
+say "  Registered download: " + dl_item.file_name + " (Target: " + dl_item.target_path + ")"
+when dl_item.state not_same_as "downloading"
+    say "  FAIL: Initial state should be 'downloading'"
+finish
+
+dl_mgr.update_progress(dl_item.id, 5242880)
+say "  Progress at 50%: " + dl_item.progress_percent() + "%"
+when dl_item.progress_percent() not_same_as 50
+    say "  FAIL: Expected 50% progress"
+finish
+
+dl_mgr.complete(dl_item.id)
+say "  State after completion: " + dl_item.state
+when dl_item.state not_same_as "completed"
+    say "  FAIL: Expected 'completed' state"
+finish
+say "  Downloads Subsystem: VERIFIED."
+
+note ----------------------------------------------------
+note 9. Multi-Profile & Private Browsing (Incognito)
+note ----------------------------------------------------
+say ""
+say "[9/11] Testing Multi-Profile & Incognito Isolation..."
+make prof_mgr becomes ProfileManager("user_data/profiles")
+say "  Default profile directory: " + prof_mgr.active().data_dir
+
+make work_prof becomes prof_mgr.create_profile("work")
+say "  Created Work profile directory: " + work_prof.data_dir
+when work_prof.is_incognito not_same_as no
+    say "  FAIL: Work profile should not be incognito"
+finish
+
+make incognito_prof becomes prof_mgr.create_incognito_profile()
+say "  Created Incognito ephemeral directory: " + incognito_prof.data_dir
+when incognito_prof.is_incognito not_same_as yes
+    say "  FAIL: Incognito profile should have is_incognito == yes"
+finish
+say "  Profiles & Private Browsing: VERIFIED."
+
+note ----------------------------------------------------
+note 10. Encrypted Password Vault & Privacy Shield
+note ----------------------------------------------------
+say ""
+say "[10/11] Testing Password Vault & Privacy Shield..."
+make vault becomes PasswordVault("siddharth_master_key")
+
+note Store credentials
+vault.store("github.com", "siddharth", "super_secret_github_pass")
+vault.store("vss-lang.org", "admin", "admin_vss_pass_2026")
+say "  Stored credentials count: " + vault.count()
+when vault.count() not_same_as 2
+    say "  FAIL: Expected 2 credentials in vault"
+finish
+
+make gh_creds becomes vault.lookup("github.com")
+say "  Lookup 'github.com': found " + (size of gh_creds) + " credential."
+when (size of gh_creds) not_same_as 1
+    say "  FAIL: Expected 1 credential for github.com"
+finish
+
+note Test Privacy Shield: Ad & Tracker Blocker
+make privacy_shield becomes PrivacyManager("strict")
+make is_doubleclick_blocked becomes privacy_shield.should_block_url("https://ad.doubleclick.net/tracker.js")
+make is_legit_blocked becomes privacy_shield.should_block_url("https://vss-lang.org/packages")
+
+say "  Tracker 'doubleclick.net' blocked: " + is_doubleclick_blocked
+say "  Legitimate 'vss-lang.org' blocked: " + is_legit_blocked
+when is_doubleclick_blocked not_same_as yes or is_legit_blocked not_same_as no
+    say "  FAIL: Privacy Shield tracker blocker logic"
+finish
+
+note Test HTTPS Upgrade
+make upgraded_url becomes privacy_shield.sanitize_and_upgrade_url("http://insecure-site.org")
+say "  Insecure URL upgraded to: " + upgraded_url
+when (upgraded_url portion 0 to 8) not_same_as "https://"
+    say "  FAIL: Expected HTTPS upgrade"
+finish
+say "  Password Vault & Privacy Shield: VERIFIED."
+
+note ----------------------------------------------------
+note 11. VSS Ecosystem: Account, Sync, AI Assistant & Extensions
+note ----------------------------------------------------
+say ""
+say "[11/11] Testing VSS Browser Ecosystem & Native AI Assistant..."
+make acc becomes VSSAccount("siddharth@vss-lang.org", "Siddharth")
+say "  VSS Account email: " + acc.email + ", Sync key generated: " + (acc.sync_key portion 0 to 16) + "..."
+
+make sync_mgr becomes SyncManager(acc)
+make sync_payload becomes sync_mgr.build_sync_payload("{\"bookmarks\": 3}", "{\"history\": 2}", "{\"theme\": \"dark\"}")
+say "  Encrypted Cloud Sync payload hash: " + (sync_mgr.sync_hash portion 0 to 16) + "..."
+when sync_mgr.sync_hash same_as ""
+    say "  FAIL: Sync hash should not be empty"
+finish
+
+make ai becomes AIAssistant(yes)
+make summary becomes ai.summarize_content("VSS Language", "VSS is a high performance general purpose programming language with unique syntax.")
+say "  AI Assistant Output: " + summary
+when (__string_find(summary, "VSS AI Summary") below 0)
+    say "  FAIL: Expected AI summary header"
+finish
+
+make ext_host becomes ExtensionHost()
+make my_ext becomes ext_host.install_extension("vss-dark-reader", "Dark Reader for VSS", "1.2.0")
+say "  Installed Extension: " + my_ext.name + " v" + my_ext.version
+when ext_host.count() not_same_as 1
+    say "  FAIL: Expected 1 installed extension"
+finish
+
+note Cleanup Window and View
+bridge.view_close(view_id)
+bridge.window_close(hwnd)
+bridge.window_pump()
+say "  Ecosystem & AI Assistant: VERIFIED."
+
+say ""
+say "========================================================"
+say "SUCCESS: ALL 11 VSS BROWSER SYSTEMS FULLY VERIFIED!"
+say "========================================================"

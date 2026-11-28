@@ -1,0 +1,99 @@
+note VSS Browser Bookmarks Subsystem (Storage, Search, and HTML/JSON Import-Export)
+
+grab json
+
+object Bookmark
+    field id
+    field title
+    field url
+    field folder
+    field tags
+    field timestamp
+
+    task create needs bm_id, bm_title, bm_url, bm_folder becomes "Favorites", bm_tags becomes ""
+        mine.id becomes bm_id
+        mine.title becomes bm_title
+        mine.url becomes bm_url
+        mine.folder becomes bm_folder
+        mine.tags becomes bm_tags
+        mine.timestamp becomes __time_now()
+    finish
+finish
+
+object BookmarkManager
+    field items
+    field next_id
+
+    task create
+        mine.items becomes []
+        mine.next_id becomes 1
+    finish
+
+    task add_bookmark needs title, url, folder becomes "Favorites", tags becomes ""
+        make bm becomes Bookmark(mine.next_id, title, url, folder, tags)
+        mine.next_id becomes mine.next_id + 1
+        put bm into mine.items
+        send bm
+    finish
+
+    task remove needs bm_id
+        make new_items becomes []
+        make removed becomes no
+        repeat each b in mine.items
+            when b.id same_as bm_id
+                removed becomes yes
+            finish
+            when b.id not_same_as bm_id
+                put b into new_items
+            finish
+        finish
+        mine.items becomes new_items
+        send removed
+    finish
+
+    task search needs query
+        make results becomes []
+        repeat each b in mine.items
+            when (__string_find(b.title, query) at_least 0) or (__string_find(b.url, query) at_least 0)
+                put b into results
+            finish
+        finish
+        send results
+    finish
+
+    task count
+        send size of mine.items
+    finish
+
+    task export_json
+        make list_data becomes []
+        repeat each b in mine.items
+            make entry becomes map []
+            set entry field "id" becomes b.id
+            set entry field "title" becomes b.title
+            set entry field "url" becomes b.url
+            set entry field "folder" becomes b.folder
+            set entry field "tags" becomes b.tags
+            set entry field "timestamp" becomes b.timestamp
+            put entry into list_data
+        finish
+        send json.stringify(list_data)
+    finish
+
+    task import_json needs json_text
+        make list_data becomes json.parse(json_text)
+        when list_data same_as empty
+            send 0
+        finish
+        make imported becomes 0
+        repeat each bm_dict in list_data
+            make t becomes bm_dict field "title"
+            make u becomes bm_dict field "url"
+            make f becomes bm_dict field "folder"
+            make tg becomes bm_dict field "tags"
+            mine.add_bookmark(t, u, f, tg)
+            imported becomes imported + 1
+        finish
+        send imported
+    finish
+finish

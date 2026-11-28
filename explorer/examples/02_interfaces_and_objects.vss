@@ -1,0 +1,23 @@
+# Example 2: Blueprint & Object Hierarchy
+# Highlights Stage 4 (Symbol Collection) and Stage 5 (Inheritance & Interface Checks).
+
+blueprint Speaker
+    task speak needs message
+finish
+
+object Greeter implements Speaker
+    task speak needs message
+        say message
+    finish
+finish
+
+object PoliteGreeter extends Greeter
+    task speak_twice needs message
+        say message
+        say message
+    finish
+finish
+
+make g becomes PoliteGreeter()
+g.speak("Hello from VSS interface!")
+g.speak_twice("Echo!")

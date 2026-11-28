@@ -1,0 +1,99 @@
+note ===============================================
+note VSS 3.4 Feature Test: Multiple Returns & Destructuring
+note ===============================================
+
+note [1/5] Testing Task Multiple Returns
+task get_coords needs
+    send 10, 20
+finish
+
+make x, y becomes get_coords()
+say "Coordinates: x=" + x + ", y=" + y
+when x not_same_as 10
+    say "FAIL: Expected x=10"
+    __system_exit(1)
+finish
+when y not_same_as 20
+    say "FAIL: Expected y=20"
+    __system_exit(1)
+finish
+
+note [2/5] Testing 3-Value Task Returns
+task get_user needs
+    send "Alice", 30, yes
+finish
+
+make name, age, is_admin becomes get_user()
+say "User: name=" + name + ", age=" + age + ", is_admin=" + is_admin
+when name not_same_as "Alice"
+    say "FAIL: Expected name='Alice'"
+    __system_exit(1)
+finish
+when age not_same_as 30
+    say "FAIL: Expected age=30"
+    __system_exit(1)
+finish
+when is_admin not_same_as yes
+    say "FAIL: Expected is_admin=yes"
+    __system_exit(1)
+finish
+
+note [3/5] Testing Direct List Destructuring
+make first, second, third becomes [100, 200, 300]
+say "Direct list: first=" + first + ", second=" + second + ", third=" + third
+when first not_same_as 100
+    say "FAIL: Expected first=100"
+    __system_exit(1)
+finish
+when second not_same_as 200
+    say "FAIL: Expected second=200"
+    __system_exit(1)
+finish
+when third not_same_as 300
+    say "FAIL: Expected third=300"
+    __system_exit(1)
+finish
+
+note [4/5] Testing Destructuring Reassignment & Swap
+make a becomes 1
+make b becomes 2
+
+a, b becomes [10, 20]
+say "Reassigned: a=" + a + ", b=" + b
+when a not_same_as 10
+    say "FAIL: Expected a=10"
+    __system_exit(1)
+finish
+when b not_same_as 20
+    say "FAIL: Expected b=20"
+    __system_exit(1)
+finish
+
+note Swap a and b
+a, b becomes [b, a]
+say "Swapped: a=" + a + ", b=" + b
+when a not_same_as 20
+    say "FAIL: Expected a=20 after swap"
+    __system_exit(1)
+finish
+when b not_same_as 10
+    say "FAIL: Expected b=10 after swap"
+    __system_exit(1)
+finish
+
+note [5/5] Testing Destructuring Inside Local Task Scope
+task sum_pair needs pair
+    make left, right becomes pair
+    send left + right
+finish
+
+make pair_sum becomes sum_pair([50, 75])
+say "Pair sum in local scope: " + pair_sum
+when pair_sum not_same_as 125
+    say "FAIL: Expected pair_sum=125"
+    __system_exit(1)
+finish
+
+say "==============================================="
+say "SUCCESS: All Multiple Return & Destructure Tests Passed!"
+say "==============================================="

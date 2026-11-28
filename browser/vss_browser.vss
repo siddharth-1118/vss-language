@@ -1,0 +1,440 @@
+note VSS Browser Master Application Architecture Controller
+
+grab bridge
+grab tabs
+grab navigation
+grab bookmarks
+grab history
+grab downloads
+grab profiles
+grab browser_vault
+grab privacy
+grab ecosystem
+grab system_pages
+
+object VSSBrowserApp
+    field hwnd
+    field tab_manager
+    field navigator
+    field bookmarks
+    field history
+    field downloads
+    field profiles
+    field vault
+    field privacy
+    field account
+    field sync
+    field ai
+    field extensions
+    field is_running
+    field dark_mode
+
+    task create needs app_title becomes "VSS Browser", is_dark becomes 1
+        mine.dark_mode becomes is_dark
+        mine.is_running becomes no
+        mine.hwnd becomes 0
+
+        mine.tab_manager becomes TabManager()
+        mine.navigator becomes Navigator()
+        mine.bookmarks becomes BookmarkManager()
+        mine.history becomes HistoryManager()
+        mine.downloads becomes DownloadManager()
+        mine.profiles becomes ProfileManager()
+        mine.vault becomes PasswordVault("vss_secure_pass_2026")
+        mine.privacy becomes PrivacyManager("strict")
+        mine.account becomes VSSAccount("siddharth@vss-lang.org", "Siddharth")
+        mine.sync becomes SyncManager(mine.account)
+        mine.ai becomes AIAssistant(yes)
+        mine.extensions becomes ExtensionHost()
+        mine.extensions.install_extension("ext_dark_mode", "VSS Intelligent Dark Reader", "2.1.0")
+        mine.extensions.install_extension("ext_shield_core", "VSS Ad & Tracker Neutralizer", "3.4.0")
+        mine.extensions.install_extension("ext_speed_reader", "VSS SpeedReader Distraction Eliminator", "1.5.0")
+        mine.extensions.install_extension("ext_dev_inspector", "VSS Live DOM & CSS Inspector", "1.0.0")
+    finish
+
+    task launch needs start_url becomes "file:///E:/projects/vss-language/browser/home.html"
+        bridge.init()
+        mine.hwnd becomes bridge.window_create("VSS Browser — Pure VSS Language", 1280, 800, mine.dark_mode)
+        mine.is_running becomes yes
+
+        note Pre-seed encrypted credential vault
+        mine.vault.store("https://github.com", "siddharth", "Gh_SecurePass_2026!#")
+        mine.vault.store("https://google.com", "siddharth@vss-lang.org", "Vss_GoogleCloud_889*")
+
+        note Initialize first tab
+        make tab becomes mine.tab_manager.open_tab(start_url, "General")
+        make prof becomes mine.profiles.active()
+        make view_id becomes bridge.view_create(mine.hwnd, prof.data_dir, start_url, tab.id)
+        tab.view_id becomes view_id
+
+        note Record initial bookmark & history
+        mine.bookmarks.add_bookmark("VSS Browser Home", start_url, "Favorites", "vss,home")
+        mine.history.record_visit(start_url, "VSS Browser - New Tab")
+
+        mine.sync_tab_strip()
+        bridge.toolbar_set_url(start_url)
+        mine.save_session()
+
+        send tab
+    finish
+
+    task sync_tab_strip
+        make titles_csv becomes ""
+        repeat each t in mine.tab_manager.tabs
+            make tab_title becomes t.title
+            when tab_title same_as "New Tab" or tab_title same_as ""
+                tab_title becomes "Tab " + t.id
+            finish
+            when titles_csv same_as ""
+                titles_csv becomes tab_title
+            finish
+            when titles_csv not_same_as tab_title
+                titles_csv becomes titles_csv + "|" + tab_title
+            finish
+        finish
+        bridge.toolbar_sync_tabs(mine.tab_manager.tab_count(), mine.tab_manager.active_index, titles_csv)
+    finish
+
+    task navigate_active needs raw_input
+        make tab becomes mine.tab_manager.active_tab()
+        when tab same_as empty
+            send no
+        finish
+
+        make target_url becomes mine.navigator.resolve_omnibox_input(raw_input)
+        make secure_url becomes mine.privacy.sanitize_and_upgrade_url(target_url)
+
+        note Handle internal vss:// schemes
+        when target_url same_as "vss://bookmarks"
+            secure_url becomes system_pages.render_bookmarks(mine.bookmarks)
+        finish
+        when target_url same_as "vss://history"
+            secure_url becomes system_pages.render_history(mine.history)
+        finish
+        when target_url same_as "vss://downloads"
+            secure_url becomes system_pages.render_downloads(mine.downloads)
+        finish
+        when target_url same_as "vss://settings"
+            secure_url becomes system_pages.render_settings(mine.privacy, mine.navigator)
+        finish
+        when target_url same_as "vss://ai"
+            secure_url becomes system_pages.render_ai(mine.ai, tab)
+        finish
+        when target_url same_as "vss://taskmanager" or target_url same_as "vss://tasks"
+            secure_url becomes system_pages.render_taskmanager(mine.tab_manager, mine.privacy)
+        finish
+        when target_url same_as "vss://passwords" or target_url same_as "vss://vault"
+            secure_url becomes system_pages.render_passwords(mine.vault)
+        finish
+        when target_url same_as "vss://extensions"
+            secure_url becomes system_pages.render_extensions(mine.extensions)
+        finish
+        make target_len becomes size of target_url
+        when target_len at_least 12 and (target_url portion 0 to 12) same_as "vss://search"
+            make q becomes ""
+            when target_len above 15 and (target_url portion 0 to 15) same_as "vss://search?q="
+                q becomes target_url portion 15 to target_len
+            finish
+            secure_url becomes system_pages.render_search(q, mine.bookmarks, mine.history, mine.ai)
+        finish
+        when target_url same_as "vss://home" or target_url same_as "vss://newtab"
+            secure_url becomes "file:///E:/projects/vss-language/browser/home.html"
+        finish
+
+        when mine.privacy.should_block_url(secure_url) same_as yes
+            say "[VSS Privacy Shield] Blocked tracker request: " + secure_url
+            send no
+        finish
+
+        tab.navigate(secure_url)
+        mine.history.record_visit(secure_url, "Loading...")
+
+        when tab.view_id not_same_as 0
+            bridge.view_navigate(tab.view_id, secure_url)
+            bridge.toolbar_set_url(secure_url)
+        finish
+        mine.save_session()
+        send secure_url
+    finish
+
+    task new_tab needs url becomes "about:blank", group becomes "General"
+        make tab becomes mine.tab_manager.open_tab(url, group)
+        make prof becomes mine.profiles.active()
+        when mine.hwnd not_same_as 0
+            make view_id becomes bridge.view_create(mine.hwnd, prof.data_dir, url, tab.id)
+            tab.view_id becomes view_id
+            bridge.set_active_view(view_id)
+            bridge.toolbar_set_url(url)
+            mine.sync_tab_strip()
+            mine.save_session()
+        finish
+        send tab
+    finish
+
+    task close_active_tab
+        make active_idx becomes mine.tab_manager.active_index
+        mine.close_tab_at(active_idx)
+    finish
+
+    task close_tab_at needs index
+        make closed_tab becomes mine.tab_manager.close_tab(index)
+        when closed_tab not_same_as no and closed_tab.view_id not_same_as 0
+            bridge.view_close(closed_tab.view_id)
+        finish
+        when (mine.tab_manager.count()) same_as 0
+            mine.new_tab("file:///E:/projects/vss-language/browser/home.html", "General")
+        finish
+        mine.sync_tab_strip()
+        mine.save_session()
+        send closed_tab
+    finish
+
+    task close_other_tabs needs keep_index
+        make closed_list becomes mine.tab_manager.close_other_tabs(keep_index)
+        repeat each ct in closed_list
+            when ct.view_id not_same_as 0
+                bridge.view_close(ct.view_id)
+            finish
+        finish
+        make cur_tab becomes mine.tab_manager.active_tab()
+        when cur_tab not_same_as empty and cur_tab.view_id not_same_as 0
+            bridge.set_active_view(cur_tab.view_id)
+            bridge.view_set_visible(cur_tab.view_id, 1)
+            bridge.toolbar_set_url(cur_tab.url)
+        finish
+        mine.sync_tab_strip()
+        mine.save_session()
+    finish
+
+    task duplicate_tab needs index
+        when index at_least 0 and index below (mine.tab_manager.count())
+            make src_tab becomes mine.tab_manager.tabs item index
+            when src_tab not_same_as empty
+                mine.new_tab(src_tab.url, src_tab.group)
+            finish
+        finish
+    finish
+
+    task next_tab
+        make total becomes mine.tab_manager.count()
+        when total above 1
+            make next_idx becomes mine.tab_manager.active_index + 1
+            when next_idx at_least total
+                next_idx becomes 0
+            finish
+            mine.switch_tab(next_idx)
+        finish
+    finish
+
+    task prev_tab
+        make total becomes mine.tab_manager.count()
+        when total above 1
+            make prev_idx becomes mine.tab_manager.active_index - 1
+            when prev_idx below 0
+                prev_idx becomes total - 1
+            finish
+            mine.switch_tab(prev_idx)
+        finish
+    finish
+
+    task toggle_ai_assistant
+        make cur_tab becomes mine.tab_manager.active_tab()
+        when cur_tab same_as empty
+            send no
+        finish
+        make cur_url becomes cur_tab.url
+        make is_internal becomes no
+        when (cur_url portion 0 to 6) same_as "vss://" or (__string_find(cur_url, "home.html") at_least 0)
+            is_internal becomes yes
+        finish
+        when is_internal same_as no and cur_tab.view_id not_same_as 0
+            bridge.view_toggle_ai_sidecar(cur_tab.view_id)
+        finish
+        when is_internal same_as yes
+            mine.navigate_active("vss://ai")
+        finish
+        send yes
+    finish
+
+    task save_session
+        make tab_list becomes []
+        repeat each t in mine.tab_manager.tabs
+            make tab_entry becomes map []
+            set tab_entry field "url" becomes t.url
+            set tab_entry field "title" becomes t.title
+            put tab_entry into tab_list
+        finish
+        make root becomes map []
+        set root field "active_index" becomes mine.tab_manager.active_index
+        set root field "tabs" becomes tab_list
+        make payload becomes json.stringify(root)
+        write payload into "user_data/session.json"
+    finish
+
+    task switch_tab needs index
+        make success becomes mine.tab_manager.switch_to(index)
+        when success same_as yes
+            make t becomes mine.tab_manager.active_tab()
+            when t.view_id not_same_as 0
+                bridge.set_active_view(t.view_id)
+                bridge.view_set_visible(t.view_id, 1)
+                bridge.toolbar_set_url(t.url)
+            finish
+            mine.sync_tab_strip()
+            mine.save_session()
+        finish
+        send success
+    finish
+
+    task step_events
+        when mine.is_running same_as no
+            send no
+        finish
+
+        bridge.window_pump()
+
+        make ev becomes bridge.poll_event()
+        during ev not_same_as empty
+            make ev_type becomes ev field "type"
+            when ev_type same_as "omnibox_navigate"
+                make omni_url becomes ev field "url"
+                mine.navigate_active(omni_url)
+            finish
+            when ev_type same_as "action_back"
+                make cur_tab becomes mine.tab_manager.active_tab()
+                when cur_tab not_same_as empty and cur_tab.view_id not_same_as 0
+                    cur_tab.back()
+                    bridge.view_go_back(cur_tab.view_id)
+                finish
+            finish
+            when ev_type same_as "action_forward"
+                make cur_tab becomes mine.tab_manager.active_tab()
+                when cur_tab not_same_as empty and cur_tab.view_id not_same_as 0
+                    cur_tab.forward()
+                    bridge.view_go_forward(cur_tab.view_id)
+                finish
+            finish
+            when ev_type same_as "action_reload"
+                make cur_tab becomes mine.tab_manager.active_tab()
+                when cur_tab not_same_as empty and cur_tab.view_id not_same_as 0
+                    bridge.view_reload(cur_tab.view_id)
+                finish
+            finish
+            when ev_type same_as "action_home"
+                mine.navigate_active("file:///E:/projects/vss-language/browser/home.html")
+            finish
+            when ev_type same_as "action_new_tab"
+                mine.new_tab("file:///E:/projects/vss-language/browser/home.html", "General")
+            finish
+            when ev_type same_as "action_switch_tab"
+                make tab_idx becomes (ev field "index") + 0
+                mine.switch_tab(tab_idx)
+            finish
+            when ev_type same_as "action_add_bookmark"
+                make cur_tab becomes mine.tab_manager.active_tab()
+                when cur_tab not_same_as empty
+                    mine.bookmarks.add_bookmark(cur_tab.title, cur_tab.url, "Favorites", "saved")
+                    say "[VSS Browser] ⭐ Saved to Bookmarks: " + cur_tab.title
+                    when cur_tab.view_id not_same_as 0
+                        bridge.view_execute_script(cur_tab.view_id, "alert('⭐ Bookmarked: ' + document.title);")
+                    finish
+                finish
+            finish
+            when ev_type same_as "action_toggle_ai" or ev_type same_as "action_toggle_ai_drawer"
+                mine.toggle_ai_assistant()
+            finish
+            when ev_type same_as "action_next_tab"
+                mine.next_tab()
+            finish
+            when ev_type same_as "action_prev_tab"
+                mine.prev_tab()
+            finish
+            when ev_type same_as "action_tab_menu"
+                make act becomes ev field "action"
+                make t_idx becomes (ev field "index") + 0
+                when act same_as "close"
+                    mine.close_tab_at(t_idx)
+                finish
+                when act same_as "close_others"
+                    mine.close_other_tabs(t_idx)
+                finish
+                when act same_as "duplicate"
+                    mine.duplicate_tab(t_idx)
+                finish
+                when act same_as "reload"
+                    when t_idx at_least 0 and t_idx below (mine.tab_manager.count())
+                        make t becomes mine.tab_manager.tabs item t_idx
+                        when t not_same_as empty and t.view_id not_same_as 0
+                            bridge.view_reload(t.view_id)
+                        finish
+                    finish
+                finish
+                when act same_as "bookmark"
+                    when t_idx at_least 0 and t_idx below (mine.tab_manager.count())
+                        make t becomes mine.tab_manager.tabs item t_idx
+                        when t not_same_as empty
+                            mine.bookmarks.add_bookmark(t.title, t.url, "Favorites", "saved")
+                            say "[VSS Browser] ⭐ Saved to Bookmarks: " + t.title
+                        finish
+                    finish
+                finish
+            finish
+            when ev_type same_as "action_open_history"
+                mine.navigate_active("vss://history")
+            finish
+            when ev_type same_as "action_open_bookmarks"
+                mine.navigate_active("vss://bookmarks")
+            finish
+            when ev_type same_as "action_open_downloads"
+                mine.navigate_active("vss://downloads")
+            finish
+            when ev_type same_as "action_close_tab"
+                mine.close_active_tab()
+            finish
+            when ev_type same_as "shield_blocked"
+                mine.privacy.blocked_count becomes mine.privacy.blocked_count + 1
+                bridge.shield_set_blocked_count(mine.privacy.blocked_count)
+            finish
+            when ev_type same_as "action_shield_clicked"
+                mine.navigate_active("vss://settings")
+            finish
+            when ev_type same_as "title_changed"
+                make title becomes ev field "title"
+                make t_id becomes ev field "tab_id"
+                repeat each t in mine.tab_manager.tabs
+                    when t.id same_as t_id
+                        t.title becomes title
+                        t.is_loading becomes no
+                        mine.history.record_visit(t.url, title)
+                        mine.sync_tab_strip()
+                    finish
+                finish
+            finish
+            when ev_type same_as "url_changed"
+                make url becomes ev field "url"
+                make t_id becomes ev field "tab_id"
+                repeat each t in mine.tab_manager.tabs
+                    when t.id same_as t_id
+                        t.url becomes url
+                    finish
+                finish
+                bridge.toolbar_set_url(url)
+            finish
+            when ev_type same_as "window_closed"
+                say "[VSS Browser] Window close requested."
+                mine.is_running becomes no
+            finish
+            ev becomes bridge.poll_event()
+        finish
+
+        send mine.is_running
+    finish
+
+    task stop
+        mine.is_running becomes no
+        when mine.hwnd not_same_as 0
+            bridge.window_close(mine.hwnd)
+        finish
+        send yes
+    finish
+finish

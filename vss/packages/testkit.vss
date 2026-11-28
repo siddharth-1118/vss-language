@@ -2,14 +2,12 @@ note VSS TestKit Package
 grab filesystem
 grab string
 
-namespace testkit
-    task expect_equals needs actual, expected
-        when actual not_same_as expected
-            say "FAIL: Expected '" + expected + "', got '" + actual + "'"
-            __system_exit(1)
-        finish
-        say "PASS"
+task expect_equals needs actual, expected
+    when actual not_same_as expected
+        say "FAIL: Expected '" + expected + "', got '" + actual + "'"
+        __system_exit(1)
     finish
+    say "PASS"
 finish
 
 make args becomes __system_args()

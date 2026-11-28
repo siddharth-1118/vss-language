@@ -1,0 +1,192 @@
+note VSS Browser Tab Management & Tab Grouping Module
+
+object Tab
+    field id
+    field url
+    field title
+    field is_loading
+    field view_id
+    field history
+    field history_index
+    field group
+    field is_pinned
+    field is_suspended
+
+    task create needs tab_id, initial_url becomes "about:blank", initial_group becomes "General"
+        mine.id becomes tab_id
+        mine.url becomes initial_url
+        mine.title becomes "New Tab"
+        mine.is_loading becomes yes
+        mine.view_id becomes 0
+        mine.history becomes [initial_url]
+        mine.history_index becomes 0
+        mine.group becomes initial_group
+        mine.is_pinned becomes no
+        mine.is_suspended becomes no
+    finish
+
+    task navigate needs new_url
+        mine.url becomes new_url
+        mine.is_loading becomes yes
+        mine.is_suspended becomes no
+        put new_url into mine.history
+        mine.history_index becomes (size of mine.history) - 1
+    finish
+
+    task can_go_back
+        send mine.history_index above 0
+    finish
+
+    task can_go_forward
+        send mine.history_index below ((size of mine.history) - 1)
+    finish
+
+    task back
+        when mine.history_index above 0
+            mine.history_index becomes mine.history_index - 1
+            mine.url becomes mine.history item mine.history_index
+            send mine.url
+        finish
+        send empty
+    finish
+
+    task forward
+        when mine.history_index below ((size of mine.history) - 1)
+            mine.history_index becomes mine.history_index + 1
+            mine.url becomes mine.history item mine.history_index
+            send mine.url
+        finish
+        send empty
+    finish
+finish
+
+object TabGroup
+    field name
+    field color
+    field is_collapsed
+
+    task create needs group_name, group_color becomes "#3B82F6"
+        mine.name becomes group_name
+        mine.color becomes group_color
+        mine.is_collapsed becomes no
+    finish
+finish
+
+object TabManager
+    field tabs
+    field groups
+    field active_index
+    field next_id
+
+    task create
+        mine.tabs becomes []
+        mine.groups becomes map []
+        mine.active_index becomes 0
+        mine.next_id becomes 1
+        mine.create_group("General", "#3B82F6")
+    finish
+
+    task create_group needs name, color becomes "#3B82F6"
+        make grp becomes TabGroup(name, color)
+        set mine.groups field name becomes grp
+        send grp
+    finish
+
+    task open_tab needs url becomes "about:blank", group becomes "General"
+        make tab becomes Tab(mine.next_id, url, group)
+        mine.next_id becomes mine.next_id + 1
+        put tab into mine.tabs
+        mine.active_index becomes (size of mine.tabs) - 1
+        send tab
+    finish
+
+    task close_tab needs index
+        when index below 0 or index at_least (size of mine.tabs)
+            send no
+        finish
+        make closed_tab becomes mine.tabs item index
+        make new_list becomes []
+        make i becomes 0
+        repeat each t in mine.tabs
+            when i not_same_as index
+                put t into new_list
+            finish
+            i becomes i + 1
+        finish
+        mine.tabs becomes new_list
+        when mine.active_index at_least (size of mine.tabs) and (size of mine.tabs) above 0
+            mine.active_index becomes (size of mine.tabs) - 1
+        finish
+        send closed_tab
+    finish
+
+    task close_other_tabs needs keep_index
+        when keep_index below 0 or keep_index at_least (size of mine.tabs)
+            send []
+        finish
+        make kept becomes mine.tabs item keep_index
+        make closed becomes []
+        make i becomes 0
+        repeat each t in mine.tabs
+            when i not_same_as keep_index
+                put t into closed
+            finish
+            i becomes i + 1
+        finish
+        mine.tabs becomes [kept]
+        mine.active_index becomes 0
+        send closed
+    finish
+
+    task duplicate_tab needs index
+        when index below 0 or index at_least (size of mine.tabs)
+            send empty
+        finish
+        make src becomes mine.tabs item index
+        make dup becomes mine.open_tab(src.url, src.group)
+        dup.title becomes src.title
+        send dup
+    finish
+
+    task switch_to needs index
+        when index at_least 0 and index below (size of mine.tabs)
+            mine.active_index becomes index
+            send yes
+        finish
+        send no
+    finish
+
+    task active_tab
+        when (size of mine.tabs) same_as 0
+            send empty
+        finish
+        send mine.tabs item mine.active_index
+    finish
+
+    task count
+        send size of mine.tabs
+    finish
+
+    task tab_count
+        send size of mine.tabs
+    finish
+
+    task assign_group needs tab_id, group_name
+        repeat each t in mine.tabs
+            when t.id same_as tab_id
+                t.group becomes group_name
+                send yes
+            finish
+        finish
+        send no
+    finish
+
+    task pin_tab needs index
+        when index at_least 0 and index below (size of mine.tabs)
+            make t becomes mine.tabs item index
+            t.is_pinned becomes yes
+            send yes
+        finish
+        send no
+    finish
+finish

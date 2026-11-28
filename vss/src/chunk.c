@@ -1,11 +1,15 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "chunk.h"
 #include "object.h"
+#include "explorer.h"
 
 void vss_chunk_init(VSS_Chunk *chunk) {
     chunk->code = NULL;
     chunk->lines = NULL;
+    chunk->ast_ids = NULL;
+    chunk->token_ids = NULL;
     chunk->count = 0;
     chunk->capacity = 0;
     chunk->constants = NULL;
@@ -16,6 +20,8 @@ void vss_chunk_init(VSS_Chunk *chunk) {
 void vss_chunk_free(VSS_Chunk *chunk) {
     free(chunk->code);
     free(chunk->lines);
+    free(chunk->ast_ids);
+    free(chunk->token_ids);
     for (int i = 0; i < chunk->const_count; i++) {
         vss_value_release(chunk->constants[i]);
     }
@@ -28,13 +34,44 @@ void vss_chunk_write(VSS_Chunk *chunk, uint8_t byte, int line) {
         chunk->capacity = chunk->capacity < 8 ? 8 : chunk->capacity * 2;
         chunk->code = realloc(chunk->code, chunk->capacity);
         chunk->lines = realloc(chunk->lines, chunk->capacity * sizeof(int));
+        chunk->ast_ids = realloc(chunk->ast_ids, chunk->capacity * sizeof(int));
+        chunk->token_ids = realloc(chunk->token_ids, chunk->capacity * sizeof(int));
+    }
+    int ast_id = -1;
+    int token_id = -1;
+    if (vss_explorer_is_active()) {
+        vss_explorer_get_current_provenance(&ast_id, &token_id);
     }
     chunk->code[chunk->count] = byte;
     chunk->lines[chunk->count] = line;
+    chunk->ast_ids[chunk->count] = ast_id;
+    chunk->token_ids[chunk->count] = token_id;
     chunk->count++;
 }
 
 int vss_chunk_add_constant(VSS_Chunk *chunk, VSS_Value value) {
+    // Check if an identical constant is already in the chunk constant pool
+    for (int i = 0; i < chunk->const_count; i++) {
+        if (chunk->constants[i].type == value.type) {
+            if (value.type == VSS_VAL_STRING) {
+                if (chunk->constants[i].as.string && value.as.string &&
+                    strcmp(chunk->constants[i].as.string->chars, value.as.string->chars) == 0) {
+                    return i;
+                }
+            } else if (value.type == VSS_VAL_NUMBER) {
+                if (chunk->constants[i].as.number == value.as.number) {
+                    return i;
+                }
+            } else if (value.type == VSS_VAL_BOOL) {
+                if (chunk->constants[i].as.boolean == value.as.boolean) {
+                    return i;
+                }
+            } else if (value.type == VSS_VAL_EMPTY) {
+                return i;
+            }
+        }
+    }
+
     // Retain the constant value
     vss_value_retain(value);
     
@@ -123,10 +160,16 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return byte_instruction("VSS_OP_SET_LOCAL", chunk, offset);
         case VSS_OP_GET_GLOBAL:
             return constant_instruction("VSS_OP_GET_GLOBAL", chunk, offset);
+        case VSS_OP_GET_GLOBAL_LONG:
+            return offset + 4;
         case VSS_OP_DEFINE_GLOBAL:
             return global_define_instruction("VSS_OP_DEFINE_GLOBAL", chunk, offset);
+        case VSS_OP_DEFINE_GLOBAL_LONG:
+            return offset + 5;
         case VSS_OP_SET_GLOBAL:
             return constant_instruction("VSS_OP_SET_GLOBAL", chunk, offset);
+        case VSS_OP_SET_GLOBAL_LONG:
+            return offset + 4;
         case VSS_OP_GET_UPVALUE:
             return byte_instruction("VSS_OP_GET_UPVALUE", chunk, offset);
         case VSS_OP_SET_UPVALUE:
@@ -217,12 +260,16 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return simple_instruction("VSS_OP_END_ATTEMPT", offset);
         case VSS_OP_GRAB:
             return constant_instruction("VSS_OP_GRAB", chunk, offset);
+        case VSS_OP_GRAB_LONG:
+            return offset + 4;
         case VSS_OP_HI_HTMVSS:
             return simple_instruction("VSS_OP_HI_HTMVSS", offset);
         case VSS_OP_BYE_HTMVSS:
             return simple_instruction("VSS_OP_BYE_HTMVSS", offset);
         case VSS_OP_CLASS:
             return constant_instruction("VSS_OP_CLASS", chunk, offset);
+        case VSS_OP_CLASS_LONG:
+            return offset + 4;
         case VSS_OP_ENUM:
             return constant_instruction("VSS_OP_ENUM", chunk, offset);
         case VSS_OP_GET_MEMBER:
@@ -231,6 +278,14 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return constant_instruction("VSS_OP_SET_MEMBER", chunk, offset);
         case VSS_OP_GET_PARENT:
             return constant_instruction("VSS_OP_GET_PARENT", chunk, offset);
+        case VSS_OP_PORTION:
+            return byte_instruction("VSS_OP_PORTION", chunk, offset);
+        case VSS_OP_GET_REAR:
+            return simple_instruction("VSS_OP_GET_REAR", offset);
+        case VSS_OP_IN:
+            return simple_instruction("VSS_OP_IN", offset);
+        case VSS_OP_SET_ITEM:
+            return simple_instruction("VSS_OP_SET_ITEM", offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

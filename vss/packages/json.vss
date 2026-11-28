@@ -1,6 +1,8 @@
-keep json = map [
-    "read": __json_read
-    "write": __json_write
-    "parse": __json_parse
-    "stringify": __json_stringify
-]
+note VSS JSON Standard Library
+task parse needs json_str
+    send __json_parse(json_str)
+finish
+
+task stringify needs val
+    send __json_stringify(val)
+finish

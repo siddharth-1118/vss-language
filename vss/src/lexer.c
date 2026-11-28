@@ -32,6 +32,7 @@ static VSS_Token make_token(VSS_Lexer *lexer, VSS_TokenType type) {
     token.length = (size_t)(lexer->current - lexer->start);
     token.line = lexer->line;
     token.column = lexer->token_column;
+    token.id = -1;
     return token;
 }
 
@@ -42,6 +43,7 @@ static VSS_Token error_token(VSS_Lexer *lexer, const char *message) {
     token.length = strlen(message);
     token.line = lexer->line;
     token.column = lexer->token_column;
+    token.id = -1;
     return token;
 }
 
@@ -139,7 +141,11 @@ static VSS_TokenType keyword_type(const char *start, size_t length) {
         {"async", VSS_TOKEN_ASYNC},
         {"await", VSS_TOKEN_AWAIT},
         {"yield", VSS_TOKEN_YIELD},
-        {"coroutine", VSS_TOKEN_COROUTINE}
+        {"coroutine", VSS_TOKEN_COROUTINE},
+        {"portion", VSS_TOKEN_PORTION},
+        {"onward", VSS_TOKEN_ONWARD},
+        {"rear", VSS_TOKEN_REAR},
+        {"gather", VSS_TOKEN_GATHER}
     };
 
     size_t count = sizeof(keywords) / sizeof(keywords[0]);
