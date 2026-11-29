@@ -104,6 +104,50 @@ static size_t enum_count = 0;
 static SemClass *classes = NULL;
 static size_t class_count = 0;
 
+static bool sem_persistent = false;
+static SemScope persistent_scope = {NULL, NULL};
+
+static void free_sem_interface(SemInterface *iface) {
+    free(iface->name);
+    for (size_t j = 0; j < iface->task_count; j++) {
+        free(iface->tasks[j].name);
+        for (size_t k = 0; k < iface->tasks[j].param_count; k++) {
+            free(iface->tasks[j].params[k]);
+        }
+        free(iface->tasks[j].params);
+    }
+    free(iface->tasks);
+}
+
+static void free_sem_enum(SemEnum *e) {
+    free(e->name);
+    for (size_t j = 0; j < e->member_count; j++) {
+        free(e->members[j]);
+    }
+    free(e->members);
+}
+
+static void free_sem_class(SemClass *cls) {
+    free(cls->name);
+    if (cls->parent_name) free(cls->parent_name);
+    for (size_t j = 0; j < cls->interface_count; j++) {
+        free(cls->interfaces[j]);
+    }
+    free(cls->interfaces);
+    for (size_t j = 0; j < cls->field_count; j++) {
+        free(cls->fields[j]);
+    }
+    free(cls->fields);
+    for (size_t j = 0; j < cls->method_count; j++) {
+        free(cls->methods[j].name);
+        for (size_t k = 0; k < cls->methods[j].param_count; k++) {
+            free(cls->methods[j].params[k]);
+        }
+        free(cls->methods[j].params);
+    }
+    free(cls->methods);
+}
+
 static SemInterface *find_interface(const char *name) {
     for (size_t i = 0; i < interface_count; i++) {
         if (strcmp(interfaces[i].name, name) == 0) return &interfaces[i];
@@ -150,6 +194,18 @@ static bool has_inheritance_loop(SemClass *cls) {
 }
 
 static void scope_define(SemScope *scope, const char *name, const char *type_name, bool is_const) {
+    if (sem_persistent && scope == &persistent_scope) {
+        SemVar *existing = scope->vars;
+        while (existing) {
+            if (strcmp(existing->name, name) == 0) {
+                if (existing->type_name) free(existing->type_name);
+                existing->type_name = type_name ? safe_strdup(type_name) : NULL;
+                existing->is_const = is_const;
+                return;
+            }
+            existing = existing->next;
+        }
+    }
     SemVar *v = malloc(sizeof(SemVar));
     v->name = safe_strdup(name);
     v->type_name = type_name ? safe_strdup(type_name) : NULL;
@@ -604,57 +660,40 @@ static VSS_Stmt *find_stmt_for_class(VSS_Block program, const char *name) {
     return NULL;
 }
 
-bool vss_semantic_analyze(VSS_Block program) {
-    // 1. Clean up any state from previous analyzer runs
+void vss_semantic_set_persistent(bool persistent) {
+    sem_persistent = persistent;
+}
+
+void vss_semantic_reset(void) {
     for (size_t i = 0; i < interface_count; i++) {
-        free(interfaces[i].name);
-        for (size_t j = 0; j < interfaces[i].task_count; j++) {
-            free(interfaces[i].tasks[j].name);
-            for (size_t k = 0; k < interfaces[i].tasks[j].param_count; k++) {
-                free(interfaces[i].tasks[j].params[k]);
-            }
-            free(interfaces[i].tasks[j].params);
-        }
-        free(interfaces[i].tasks);
+        free_sem_interface(&interfaces[i]);
     }
     free(interfaces);
     interfaces = NULL;
     interface_count = 0;
-    
+
     for (size_t i = 0; i < enum_count; i++) {
-        free(enums[i].name);
-        for (size_t j = 0; j < enums[i].member_count; j++) {
-            free(enums[i].members[j]);
-        }
-        free(enums[i].members);
+        free_sem_enum(&enums[i]);
     }
     free(enums);
     enums = NULL;
     enum_count = 0;
-    
+
     for (size_t i = 0; i < class_count; i++) {
-        free(classes[i].name);
-        if (classes[i].parent_name) free(classes[i].parent_name);
-        for (size_t j = 0; j < classes[i].interface_count; j++) {
-            free(classes[i].interfaces[j]);
-        }
-        free(classes[i].interfaces);
-        for (size_t j = 0; j < classes[i].field_count; j++) {
-            free(classes[i].fields[j]);
-        }
-        free(classes[i].fields);
-        for (size_t j = 0; j < classes[i].method_count; j++) {
-            free(classes[i].methods[j].name);
-            for (size_t k = 0; k < classes[i].methods[j].param_count; k++) {
-                free(classes[i].methods[j].params[k]);
-            }
-            free(classes[i].methods[j].params);
-        }
-        free(classes[i].methods);
+        free_sem_class(&classes[i]);
     }
     free(classes);
     classes = NULL;
     class_count = 0;
+
+    scope_free(&persistent_scope);
+}
+
+bool vss_semantic_analyze(VSS_Block program) {
+    // 1. Clean up any state from previous analyzer runs unless persistent REPL mode is active
+    if (!sem_persistent) {
+        vss_semantic_reset();
+    }
 
     // 2. Scan and register enums, interfaces, and classes (Pass 1)
     current_sem_stage = VSS_STAGE_SEM_PASS1;
@@ -662,12 +701,18 @@ bool vss_semantic_analyze(VSS_Block program) {
         VSS_Stmt *stmt = program.statements[i];
         if (stmt->kind == VSS_STMT_CHOICES) {
             SemEnum *e = find_enum(stmt->as.choices_decl.name);
+            SemEnum *curr = NULL;
             if (e) {
-                sem_error(stmt->line, stmt->column, "Duplicate enum declaration '%s'.", stmt->as.choices_decl.name);
-                return false;
+                if (!sem_persistent) {
+                    sem_error(stmt->line, stmt->column, "Duplicate enum declaration '%s'.", stmt->as.choices_decl.name);
+                    return false;
+                }
+                free_sem_enum(e);
+                curr = e;
+            } else {
+                enums = realloc(enums, sizeof(SemEnum) * (enum_count + 1));
+                curr = &enums[enum_count++];
             }
-            enums = realloc(enums, sizeof(SemEnum) * (enum_count + 1));
-            SemEnum *curr = &enums[enum_count++];
             curr->name = safe_strdup(stmt->as.choices_decl.name);
             curr->members = malloc(sizeof(char*) * stmt->as.choices_decl.member_count);
             curr->member_count = stmt->as.choices_decl.member_count;
@@ -682,12 +727,18 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_INTERFACE) {
             SemInterface *iface = find_interface(stmt->as.interface_decl.name);
+            SemInterface *curr = NULL;
             if (iface) {
-                sem_error(stmt->line, stmt->column, "Duplicate interface declaration '%s'.", stmt->as.interface_decl.name);
-                return false;
+                if (!sem_persistent) {
+                    sem_error(stmt->line, stmt->column, "Duplicate interface declaration '%s'.", stmt->as.interface_decl.name);
+                    return false;
+                }
+                free_sem_interface(iface);
+                curr = iface;
+            } else {
+                interfaces = realloc(interfaces, sizeof(SemInterface) * (interface_count + 1));
+                curr = &interfaces[interface_count++];
             }
-            interfaces = realloc(interfaces, sizeof(SemInterface) * (interface_count + 1));
-            SemInterface *curr = &interfaces[interface_count++];
             curr->name = safe_strdup(stmt->as.interface_decl.name);
             curr->tasks = malloc(sizeof(SemTaskSig) * stmt->as.interface_decl.task_count);
             curr->task_count = stmt->as.interface_decl.task_count;
@@ -708,12 +759,18 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_OBJECT) {
             SemClass *cls = find_class(stmt->as.object_decl.name);
+            SemClass *curr = NULL;
             if (cls) {
-                sem_error(stmt->line, stmt->column, "Duplicate class declaration '%s'.", stmt->as.object_decl.name);
-                return false;
+                if (!sem_persistent) {
+                    sem_error(stmt->line, stmt->column, "Duplicate class declaration '%s'.", stmt->as.object_decl.name);
+                    return false;
+                }
+                free_sem_class(cls);
+                curr = cls;
+            } else {
+                classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
+                curr = &classes[class_count++];
             }
-            classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
-            SemClass *curr = &classes[class_count++];
             curr->name = safe_strdup(stmt->as.object_decl.name);
             curr->parent_name = stmt->as.object_decl.parent_name ? safe_strdup(stmt->as.object_decl.parent_name) : NULL;
             curr->interfaces = malloc(sizeof(char*) * stmt->as.object_decl.interface_count);
@@ -755,12 +812,18 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_SHAPE) {
             SemClass *cls = find_class(stmt->as.shape_decl.name);
+            SemClass *curr = NULL;
             if (cls) {
-                sem_error(stmt->line, stmt->column, "Duplicate shape/class declaration '%s'.", stmt->as.shape_decl.name);
-                return false;
+                if (!sem_persistent) {
+                    sem_error(stmt->line, stmt->column, "Duplicate shape/class declaration '%s'.", stmt->as.shape_decl.name);
+                    return false;
+                }
+                free_sem_class(cls);
+                curr = cls;
+            } else {
+                classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
+                curr = &classes[class_count++];
             }
-            classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
-            SemClass *curr = &classes[class_count++];
             curr->name = safe_strdup(stmt->as.shape_decl.name);
             curr->parent_name = NULL;
             curr->interfaces = NULL;
@@ -842,15 +905,20 @@ bool vss_semantic_analyze(VSS_Block program) {
     
     // 4. Type check statements (Pass 3)
     current_sem_stage = VSS_STAGE_SEM_PASS3;
-    SemScope global_scope;
-    global_scope.vars = NULL;
-    global_scope.parent = NULL;
+    SemScope local_scope;
+    local_scope.vars = NULL;
+    local_scope.parent = NULL;
+    SemScope *active_scope = sem_persistent ? &persistent_scope : &local_scope;
     for (size_t i = 0; i < program.count; i++) {
-        if (!check_stmt(program.statements[i], &global_scope)) {
-            scope_free(&global_scope);
+        if (!check_stmt(program.statements[i], active_scope)) {
+            if (!sem_persistent) {
+                scope_free(&local_scope);
+            }
             return false;
         }
     }
-    scope_free(&global_scope);
+    if (!sem_persistent) {
+        scope_free(&local_scope);
+    }
     return true;
 }

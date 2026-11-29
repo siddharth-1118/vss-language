@@ -72,9 +72,10 @@ jobs:
         run: |
           ./vss/vss version
           ./vss/vss vss/examples/hello.vss
-          ./vss/vss tests/core_test.vss
-          ./vss/vss tests/comprehension_membership_test.vss
-          ./vss/vss tests/stdlib_test.vss
+          ./vss/vss test tests/core_test.vss
+          ./vss/vss test tests/comprehension_membership_test.vss
+          ./vss/vss test tests/stdlib_test.vss
+          bash vss/test_cli.sh ./vss/vss
           ./vss/vss --explore-json tests/comprehension_membership_test.vss > explore.json
           python3 -c "import json; d=json.load(open('explore.json')); assert d['error'] is None and d['VM Execution (vm.c)']['completed'], d"
           rm -f explore.json
@@ -87,12 +88,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./vss/vss.exe vss/examples/hello.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./vss/vss.exe tests/core_test.vss
+          ./vss/vss.exe test tests/core_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./vss/vss.exe tests/comprehension_membership_test.vss
+          ./vss/vss.exe test tests/comprehension_membership_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./vss/vss.exe tests/stdlib_test.vss
+          ./vss/vss.exe test tests/stdlib_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $replOut = @("1 + 2 * 3", "make x becomes 10", "x * 5", "[n * n each n in [1, 2, 3]]", ".exit") | ./vss/vss.exe repl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($replOut -join "`n").Contains("50") -or -not ($replOut -join "`n").Contains("[1, 4, 9]")) { throw "REPL smoke failed: $replOut" }
           ./vss/vss.exe --explore-json tests/comprehension_membership_test.vss | Out-File -Encoding utf8 explore.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import json; d=json.load(open('explore.json', encoding='utf-8-sig')); assert d['error'] is None and d['VM Execution (vm.c)']['completed'], d"
