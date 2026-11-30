@@ -46,6 +46,8 @@ int vss_list_dir(const char *path, char ***filenames);
 // Process and Environment API
 void vss_launch_browser(int port, const char *filename);
 int vss_execute_cmd(const char *cmd);
+int vss_run_subprocess(char *const argv[]);
+double vss_time_seconds(void);
 char *vss_get_home_dir(void);
 
 #endif

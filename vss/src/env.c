@@ -88,6 +88,23 @@ bool vss_env_define_const(VSS_Env *env, const char *name, VSS_Value value) {
     return true;
 }
 
+bool vss_env_redefine(VSS_Env *env, const char *name, VSS_Value value, bool is_const) {
+    if (!env) return false;
+    for (size_t i = 0; i < env->count; i++) {
+        if (strcmp(env->items[i].name, name) == 0) {
+            if (env->items[i].is_constant) {
+                return false;
+            }
+            vss_value_release(env->items[i].value);
+            env->items[i].value = value;
+            env->items[i].is_constant = is_const;
+            vss_value_retain(value);
+            return true;
+        }
+    }
+    return is_const ? vss_env_define_const(env, name, value) : vss_env_define(env, name, value);
+}
+
 bool vss_env_assign(VSS_Env *env, const char *name, VSS_Value value) {
     VSS_Env *current = env;
     while (current) {

@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "platform.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +36,8 @@ int vss_scan_htmvss(const char *path, char ***filenames) { (void)path; *filename
 int vss_list_dir(const char *path, char ***filenames) { (void)path; *filenames = NULL; return 0; }
 void vss_launch_browser(int port, const char *filename) { (void)port; (void)filename; }
 int vss_execute_cmd(const char *cmd) { (void)cmd; return -1; }
+int vss_run_subprocess(char *const argv[]) { (void)argv; return -1; }
+double vss_time_seconds(void) { return 0.0; }
 char *vss_get_home_dir(void) { return platform_strdup(""); }
 
 #elif defined(_WIN32)
@@ -217,6 +222,47 @@ int vss_execute_cmd(const char *cmd) {
     return system(cmd);
 }
 
+int vss_run_subprocess(char *const argv[]) {
+    if (!argv || !argv[0]) return -1;
+    size_t total = 1;
+    for (size_t i = 0; argv[i] != NULL; i++) {
+        total += strlen(argv[i]) + 4;
+    }
+    char *cmdline = malloc(total);
+    if (!cmdline) return -1;
+    cmdline[0] = '\0';
+    for (size_t i = 0; argv[i] != NULL; i++) {
+        if (i > 0) strcat(cmdline, " ");
+        strcat(cmdline, "\"");
+        strcat(cmdline, argv[i]);
+        strcat(cmdline, "\"");
+    }
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        free(cmdline);
+        return -1;
+    }
+    free(cmdline);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)exit_code;
+}
+
+double vss_time_seconds(void) {
+    LARGE_INTEGER freq, counter;
+    if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&counter) && freq.QuadPart > 0) {
+        return (double)counter.QuadPart / (double)freq.QuadPart;
+    }
+    return (double)GetTickCount64() / 1000.0;
+}
+
 char *vss_get_home_dir(void) {
     const char *home = getenv("USERPROFILE");
     if (!home) {
@@ -238,7 +284,10 @@ char *vss_get_home_dir(void) {
 #include <netinet/in.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <dirent.h>
+#include <time.h>
 
 bool vss_network_init(void) {
     return true;
@@ -390,6 +439,33 @@ void vss_launch_browser(int port, const char *filename) {
 
 int vss_execute_cmd(const char *cmd) {
     return system(cmd);
+}
+
+int vss_run_subprocess(char *const argv[]) {
+    if (!argv || !argv[0]) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        _exit(127);
+    } else if (pid < 0) {
+        return -1;
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return 1;
+}
+
+double vss_time_seconds(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+    }
+    return 0.0;
 }
 
 char *vss_get_home_dir(void) {

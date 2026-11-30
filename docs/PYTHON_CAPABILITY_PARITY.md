@@ -191,13 +191,13 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 
 | Feature | Status | VSS Implementation / Gap Details | Target Phase |
 | :--- | :--- | :--- | :--- |
-| **Command Line Interface (CLI)** | `IMPLEMENTED` | `vss run`, `vss build`, `vss new`, `vss test`, `vss format`, `vss lint`, `vss docs`, `vss doctor`, `vss clean`. | Current |
+| **Command Line Interface (CLI)** | `IMPLEMENTED` | `vss run`, `vss repl`, `vss build`, `vss new`, `vss test`, `vss format`, `vss lint`, `vss docs`, `vss doctor`, `vss clean`. | Current |
 | **Bytecode Compiler & Runner** | `IMPLEMENTED` | Compiles `.vss` into `.vssc` binary chunks and executes via stack VM. | Current |
-| **Automated Test Runner** | `IMPLEMENTED` | Comprehensive regression suite in `tests/` (`core_test.vss`, `stdlib_test.vss`, `packages_test.vss`). | Current |
+| **Automated Test Runner** | `IMPLEMENTED` | Built-in `vss test [file\|dir] [--filter pat]` subprocess runner + regression suite in `tests/`. | Current |
 | **Package Installer & Registry** | `PARTIALLY IMPLEMENTED` | `vss package install <name>` downloads raw `.vss` files from GitHub repository. Needs resolver and lockfile. | VSS 3.5 |
 | **Dependency Resolution & Lockfiles**| `ROADMAP` | PubGrub-based resolver and `vss.lock` specifications designed in `docs/VSS_PACKAGE_ECOSYSTEM_PLAN.md`. | VSS 3.5 |
 | **Language Server Protocol (LSP)** | `ROADMAP` | Implementation of standard LSP for VS Code and VSS Studio. | VSS 3.5 |
-| **Interactive REPL** | `ROADMAP` | Read-Eval-Print Loop for interactive prototyping. | VSS 3.4 |
+| **Interactive REPL** | `IMPLEMENTED` | `vss repl` interactive Read-Eval-Print Loop with multi-line blocks, expression auto-printing, `.vars`/`.load`/`.clear`, and non-exiting VM recovery. | Current (VSS 3.4) |
 
 ---
 
@@ -214,7 +214,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Desktop, Mobile & Media** | 2 | 1 | 6 |
 | **Networking & Database Storage** | 4 | 1 | 3 |
 | **Cybersecurity & Encryption** | 2 | 1 | 2 |
-| **Developer Tooling & Ecosystem** | 4 | 2 | 3 |
-| **TOTALS** | **49** | **13** | **45** |
+| **Developer Tooling & Ecosystem** | 5 | 2 | 2 |
+| **TOTALS** | **50** | **13** | **44** |
 
 **Conclusion:** VSS has achieved major breakthroughs in core language ergonomics (sequence slicing, negative indexing, default arguments, variadic gather, destructuring, multiple returns), systems programming primitives (contiguous memory buffers, dynamic C FFI, process spawning, IPC pipes), and scientific computing foundations (`packages/tensor.vss` matrix math). All implemented features strictly adhere to unique VSS syntax and keywords, with 100% regression and unit test verification.
