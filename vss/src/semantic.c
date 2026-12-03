@@ -484,6 +484,9 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             sub.vars = NULL;
             sub.parent = scope;
             scope_define(&sub, stmt->as.repeat_each.var_name, "any", false);
+            if (stmt->as.repeat_each.val_var_name) {
+                scope_define(&sub, stmt->as.repeat_each.val_var_name, "any", false);
+            }
             for (size_t j = 0; j < stmt->as.repeat_each.body.count; j++) {
                 if (!check_stmt(stmt->as.repeat_each.body.statements[j], &sub)) {
                     scope_free(&sub);

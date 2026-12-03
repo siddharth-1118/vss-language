@@ -355,7 +355,7 @@ VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body
     return expr;
 }
 
-VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
     VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_LIST_COMP;
@@ -363,13 +363,14 @@ VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, VSS_
         expr->column = column;
         expr->as.list_comp.expr = expr_node;
         expr->as.list_comp.var_name = safe_strdup(var_name);
+        expr->as.list_comp.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         expr->as.list_comp.collection = collection;
         expr->as.list_comp.condition = condition;
     }
     return expr;
 }
 
-VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
     VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_MAP_COMP;
@@ -378,6 +379,7 @@ VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const 
         expr->as.map_comp.key_expr = key_expr;
         expr->as.map_comp.value_expr = value_expr;
         expr->as.map_comp.var_name = safe_strdup(var_name);
+        expr->as.map_comp.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         expr->as.map_comp.collection = collection;
         expr->as.map_comp.condition = condition;
     }
@@ -466,6 +468,7 @@ void vss_expr_free(VSS_Expr *expr) {
         case VSS_EXPR_LIST_COMP:
             vss_expr_free(expr->as.list_comp.expr);
             free(expr->as.list_comp.var_name);
+            if (expr->as.list_comp.val_var_name) free(expr->as.list_comp.val_var_name);
             vss_expr_free(expr->as.list_comp.collection);
             if (expr->as.list_comp.condition) vss_expr_free(expr->as.list_comp.condition);
             break;
@@ -473,6 +476,7 @@ void vss_expr_free(VSS_Expr *expr) {
             vss_expr_free(expr->as.map_comp.key_expr);
             vss_expr_free(expr->as.map_comp.value_expr);
             free(expr->as.map_comp.var_name);
+            if (expr->as.map_comp.val_var_name) free(expr->as.map_comp.val_var_name);
             vss_expr_free(expr->as.map_comp.collection);
             if (expr->as.map_comp.condition) vss_expr_free(expr->as.map_comp.condition);
             break;
@@ -568,13 +572,14 @@ VSS_Stmt *vss_stmt_new_repeat_range(const char *var_name, VSS_Expr *start, VSS_E
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, VSS_Block body, int line, int column) {
+VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Block body, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_REPEAT_EACH;
         stmt->line = line;
         stmt->column = column;
         stmt->as.repeat_each.var_name = safe_strdup(var_name);
+        stmt->as.repeat_each.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         stmt->as.repeat_each.collection = collection;
         stmt->as.repeat_each.body = body;
     }
@@ -799,6 +804,7 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_REPEAT_EACH:
             free(stmt->as.repeat_each.var_name);
+            if (stmt->as.repeat_each.val_var_name) free(stmt->as.repeat_each.val_var_name);
             vss_expr_free(stmt->as.repeat_each.collection);
             vss_block_free(stmt->as.repeat_each.body);
             break;

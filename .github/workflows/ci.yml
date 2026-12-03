@@ -74,6 +74,7 @@ jobs:
           ./vss/vss vss/examples/hello.vss
           ./vss/vss test tests/core_test.vss
           ./vss/vss test tests/comprehension_membership_test.vss
+          ./vss/vss test tests/map_iteration_collections_test.vss
           ./vss/vss test tests/stdlib_test.vss
           bash vss/test_cli.sh ./vss/vss
           ./vss/vss --explore-json tests/comprehension_membership_test.vss > explore.json
@@ -91,6 +92,8 @@ jobs:
           ./vss/vss.exe test tests/core_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./vss/vss.exe test tests/comprehension_membership_test.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./vss/vss.exe test tests/map_iteration_collections_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./vss/vss.exe test tests/stdlib_test.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

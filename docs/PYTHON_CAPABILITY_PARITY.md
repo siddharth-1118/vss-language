@@ -32,7 +32,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Type Inference** | `MISSING` | Variables dynamically resolve types at runtime via `VSS_ValueType`. No compile-time Hindley-Milner or local flow typing. | VSS 3.4 |
 | **Generics / Parametric Polymorphism** | `MISSING` | Dynamic collections (`VSS_ValList`, `VSS_ValMap`) store homogeneous/heterogeneous `VSS_Value` unions without compile-time parameterization. | VSS 3.4 |
 | **Interfaces & Protocols** | `PARTIALLY IMPLEMENTED` | Keywords `interface` and `implements` exist in lexer and parser, but semantic verification of required method shapes is uncompleted. | VSS 3.4 |
-| **Advanced Iterators & Protocols** | `IMPLEMENTED` | `Generator` class in `builtins.c` (`__generator_create`, `__generator_next`), `repeat each x in list`, `during <cond>`, `repeat N times`. | Current |
+| **Advanced Iterators & Protocols** | `IMPLEMENTED` | `Generator` class in `builtins.c` (`__generator_create`, `__generator_next`), `repeat each x in list\|map\|string\|buffer`, `repeat each k, v in map\|list\|string\|buffer`, comprehension pair iteration, `during <cond>`, `repeat N times`. | Current |
 | **List Comprehensions** | `IMPLEMENTED` | Inline list comprehension syntax `[ expr each x in iterable ]` and filtered `[ expr each x in iterable when cond ]` supporting lists, strings, buffers, and nesting. | Current (VSS 3.4) |
 | **Dictionary / Map Comprehensions** | `IMPLEMENTED` | Inline map comprehension syntax `map [ key : val each x in iterable ]` and filtered `map [ key : val each x in iterable when cond ]`. | Current (VSS 3.4) |
 | **Generator Expressions** | `PARTIALLY IMPLEMENTED` | `Generator` objects exist, but no inline `(x * 2 for x in list)` syntax. | VSS 3.4 |
@@ -50,7 +50,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Abstract Classes** | `MISSING` | Classes can be defined with `object`, but abstract method enforcement is missing. | VSS 3.4 |
 | **Operator Overloading** | `MISSING` | Binary operators (+, -, *, /, etc.) only operate on native numbers, strings, and booleans. | VSS 3.4 |
 | **Context Managers (`with` / Resource Safe)** | `MISSING` | Parser uses `with` for space-separated argument calling. RAII or deterministic resource cleanup scopes are missing. | VSS 3.4 |
-| **Reflection & Introspection** | `PARTIALLY IMPLEMENTED` | `size of`, `__size`, `__system_platform`, map key inspection, type enum checks. Deep AST/runtime reflection is missing. | VSS 3.4 |
+| **Reflection & Introspection** | `PARTIALLY IMPLEMENTED` | `size of`, `__size`, `__type_of`, `__system_platform`, map key/value/entry inspection (`__map_keys`, `__map_values`, `__map_entries`), type enum checks. Deep AST/runtime reflection is missing. | VSS 3.4 |
 | **Exception Hierarchies** | `PARTIALLY IMPLEMENTED` | `attempt ... rescue ... finish` catches runtime errors (`VSS_OP_ATTEMPT`), but there is no typed exception class hierarchy. | VSS 3.4 |
 | **Async / Await & Coroutines** | `PARTIALLY IMPLEMENTED` | Opcodes `VSS_OP_YIELD`, parser keywords `async`, `await`, `coroutine`, `yield`. Execution engine needs full event loop. | VSS 3.4 |
 | **Structured Concurrency** | `IMPLEMENTED` | Channel package (`packages/channel.vss`) provides synchronized queue primitives (`create`, `push`, `pop`, `count`). | Current |
