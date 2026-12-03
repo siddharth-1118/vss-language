@@ -1,0 +1,178 @@
+note VSS Collections, Map Utilities, Sequence Helpers & Type Introspection
+
+task type_of needs value
+    send __type_of(value)
+finish
+
+task keys needs m
+    send __map_keys(m)
+finish
+
+task values needs m
+    send __map_values(m)
+finish
+
+task entries needs m
+    send __map_entries(m)
+finish
+
+task has_key needs m, key
+    send __map_has(m, key)
+finish
+
+task remove_key needs m, key
+    send __map_remove(m, key)
+finish
+
+task merge needs m1, m2
+    send __map_merge(m1, m2)
+finish
+
+task get_or needs m, key, default_val becomes empty
+    when key in m
+        send m field key
+    finish
+    send default_val
+finish
+
+task range needs start, stop becomes empty, step becomes 1
+    when stop same_as empty
+        send __range(start)
+    finish
+    send __range(start, stop, step)
+finish
+
+task reverse needs seq
+    send __list_reverse(seq)
+finish
+
+task sort needs items, descending becomes no
+    send __list_sort(items, descending)
+finish
+
+task remove_at needs items, index
+    send __list_remove_at(items, index)
+finish
+
+task enumerate needs seq, start becomes 0
+    send [ [start + i, elem] each i, elem in seq ]
+finish
+
+task zip needs a, b
+    make na becomes size of a
+    make nb becomes size of b
+    make n becomes na
+    when nb below na
+        n becomes nb
+    finish
+    make res becomes []
+    make i becomes 0
+    during i below n
+        put [a item i, b item i] into res
+        i becomes i + 1
+    finish
+    send res
+finish
+
+task sum needs items
+    make total becomes 0
+    repeat each x in items
+        total becomes total + x
+    finish
+    send total
+finish
+
+task min_item needs items
+    when (size of items) same_as 0
+        send empty
+    finish
+    make best becomes items item 0
+    repeat each x in items
+        when x below best
+            best becomes x
+        finish
+    finish
+    send best
+finish
+
+task max_item needs items
+    when (size of items) same_as 0
+        send empty
+    finish
+    make best becomes items item 0
+    repeat each x in items
+        when x above best
+            best becomes x
+        finish
+    finish
+    send best
+finish
+
+task any needs items, pred becomes empty
+    repeat each x in items
+        when pred same_as empty
+            when x
+                send yes
+            finish
+        otherwise
+            when pred(x)
+                send yes
+            finish
+        finish
+    finish
+    send no
+finish
+
+task all needs items, pred becomes empty
+    repeat each x in items
+        when pred same_as empty
+            when not x
+                send no
+            finish
+        otherwise
+            when not pred(x)
+                send no
+            finish
+        finish
+    finish
+    send yes
+finish
+
+task unique needs items
+    make res becomes []
+    repeat each x in items
+        when x not in res
+            put x into res
+        finish
+    finish
+    send res
+finish
+
+task flatten needs nested
+    make res becomes []
+    repeat each sub in nested
+        when __type_of(sub) same_as "list"
+            repeat each elem in sub
+                put elem into res
+            finish
+        otherwise
+            put sub into res
+        finish
+    finish
+    send res
+finish
+
+task chunk needs items, size_n
+    make res becomes []
+    make n becomes size of items
+    make i becomes 0
+    during i below n
+        make end_idx becomes i + size_n
+        when end_idx above n
+            end_idx becomes n
+        finish
+        put (items portion i to end_idx) into res
+        i becomes i + size_n
+    finish
+    send res
+finish

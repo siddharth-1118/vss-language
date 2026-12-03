@@ -88,7 +88,10 @@ typedef enum {
 
     // VSS 3.4 Membership & Indexed Item Mutation
     VSS_OP_IN,
-    VSS_OP_SET_ITEM
+    VSS_OP_SET_ITEM,
+
+    // Iteration normalization (single-var elements/keys or two-var pairs)
+    VSS_OP_ITER_ENTRIES
 } VSS_OpCode;
 
 typedef struct {

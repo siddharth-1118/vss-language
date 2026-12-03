@@ -699,6 +699,10 @@ static void serialize_expr(VSS_JsonBuf *b, VSS_Expr *expr) {
             serialize_expr(b, expr->as.list_comp.expr);
             vss_json_buf_append(b, ",\"var_name\":");
             vss_json_buf_append_json_str(b, expr->as.list_comp.var_name);
+            if (expr->as.list_comp.val_var_name) {
+                vss_json_buf_append(b, ",\"val_var_name\":");
+                vss_json_buf_append_json_str(b, expr->as.list_comp.val_var_name);
+            }
             vss_json_buf_append(b, ",\"collection\":");
             serialize_expr(b, expr->as.list_comp.collection);
             vss_json_buf_append(b, ",\"condition\":");
@@ -711,6 +715,10 @@ static void serialize_expr(VSS_JsonBuf *b, VSS_Expr *expr) {
             serialize_expr(b, expr->as.map_comp.value_expr);
             vss_json_buf_append(b, ",\"var_name\":");
             vss_json_buf_append_json_str(b, expr->as.map_comp.var_name);
+            if (expr->as.map_comp.val_var_name) {
+                vss_json_buf_append(b, ",\"val_var_name\":");
+                vss_json_buf_append_json_str(b, expr->as.map_comp.val_var_name);
+            }
             vss_json_buf_append(b, ",\"collection\":");
             serialize_expr(b, expr->as.map_comp.collection);
             vss_json_buf_append(b, ",\"condition\":");
@@ -789,6 +797,10 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
         case VSS_STMT_REPEAT_EACH:
             vss_json_buf_append(b, ",\"var_name\":");
             vss_json_buf_append_json_str(b, stmt->as.repeat_each.var_name);
+            if (stmt->as.repeat_each.val_var_name) {
+                vss_json_buf_append(b, ",\"val_var_name\":");
+                vss_json_buf_append_json_str(b, stmt->as.repeat_each.val_var_name);
+            }
             vss_json_buf_append(b, ",\"collection\":");
             serialize_expr(b, stmt->as.repeat_each.collection);
             vss_json_buf_append(b, ",\"body\":");

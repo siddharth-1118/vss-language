@@ -1934,6 +1934,324 @@ static VSS_Value builtin_pipe_close(size_t arg_count, VSS_Value *args, bool *err
 }
 #endif
 
+// ─────────────────────────────────────────────────────────────────────────────
+// TYPE INTROSPECTION, MAP & COLLECTION PRIMITIVES (portable C99/C11)
+// ─────────────────────────────────────────────────────────────────────────────
+static VSS_Value builtin_type_of(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__type_of expects exactly 1 argument.");
+        return vss_value_new_empty();
+    }
+    switch (args[0].type) {
+        case VSS_VAL_NUMBER:   return vss_value_new_string("number");
+        case VSS_VAL_STRING:   return vss_value_new_string("text");
+        case VSS_VAL_BOOL:     return vss_value_new_string("boolean");
+        case VSS_VAL_EMPTY:    return vss_value_new_string("empty");
+        case VSS_VAL_LIST:     return vss_value_new_string("list");
+        case VSS_VAL_MAP:      return vss_value_new_string("map");
+        case VSS_VAL_BUFFER:   return vss_value_new_string("buffer");
+        case VSS_VAL_TASK:
+        case VSS_VAL_CLOSURE:
+        case VSS_VAL_FUNCTION: return vss_value_new_string("task");
+        case VSS_VAL_NATIVE:   return vss_value_new_string("native");
+        case VSS_VAL_CLASS:    return vss_value_new_string("class");
+        case VSS_VAL_INSTANCE: return vss_value_new_string("instance");
+        case VSS_VAL_ENUM:     return vss_value_new_string("enum");
+        case VSS_VAL_ENUM_VAL: return vss_value_new_string("enum_val");
+        default:               return vss_value_new_string("unknown");
+    }
+}
+
+static VSS_Value builtin_map_keys(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("__map_keys expects a map argument.");
+        return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value list = vss_value_new_list();
+    for (size_t i = 0; i < m->count; i++) {
+        vss_val_list_append(list.as.list, vss_value_new_string(m->entries[i].key));
+    }
+    return list;
+}
+
+static VSS_Value builtin_map_values(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("__map_values expects a map argument.");
+        return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value list = vss_value_new_list();
+    for (size_t i = 0; i < m->count; i++) {
+        vss_value_retain(m->entries[i].value);
+        vss_val_list_append(list.as.list, m->entries[i].value);
+    }
+    return list;
+}
+
+static VSS_Value builtin_map_entries(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("__map_entries expects a map argument.");
+        return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value list = vss_value_new_list();
+    for (size_t i = 0; i < m->count; i++) {
+        VSS_Value pair = vss_value_new_list();
+        vss_val_list_append(pair.as.list, vss_value_new_string(m->entries[i].key));
+        vss_value_retain(m->entries[i].value);
+        vss_val_list_append(pair.as.list, m->entries[i].value);
+        vss_val_list_append(list.as.list, pair);
+    }
+    return list;
+}
+
+static VSS_Value builtin_map_has(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__map_has expects a map and a string key.");
+        return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars ? args[1].as.string->chars : "";
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            return vss_value_new_bool(true);
+        }
+    }
+    return vss_value_new_bool(false);
+}
+
+static VSS_Value builtin_map_remove(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__map_remove expects a map and a string key.");
+        return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars ? args[1].as.string->chars : "";
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            free(m->entries[i].key);
+            vss_value_release(m->entries[i].value);
+            if (i + 1 < m->count) {
+                memmove(&m->entries[i], &m->entries[i + 1],
+                        sizeof(VSS_ValMapEntry) * (m->count - i - 1));
+            }
+            m->count--;
+            return vss_value_new_bool(true);
+        }
+    }
+    return vss_value_new_bool(false);
+}
+
+static void map_set_copy(VSS_ValMap *dst, const char *key, VSS_Value val) {
+    for (size_t i = 0; i < dst->count; i++) {
+        if (strcmp(dst->entries[i].key, key) == 0) {
+            vss_value_release(dst->entries[i].value);
+            vss_value_retain(val);
+            dst->entries[i].value = val;
+            return;
+        }
+    }
+    if (dst->count >= dst->capacity) {
+        size_t new_cap = dst->capacity == 0 ? 8 : dst->capacity * 2;
+        dst->entries = realloc(dst->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        dst->capacity = new_cap;
+    }
+    dst->entries[dst->count].key = safe_strdup(key);
+    vss_value_retain(val);
+    dst->entries[dst->count].value = val;
+    dst->count++;
+}
+
+static VSS_Value builtin_map_merge(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("__map_merge expects two map arguments.");
+        return vss_value_new_empty();
+    }
+    VSS_Value merged = vss_value_new_map();
+    VSS_ValMap *m1 = args[0].as.map;
+    VSS_ValMap *m2 = args[1].as.map;
+    for (size_t i = 0; i < m1->count; i++) {
+        map_set_copy(merged.as.map, m1->entries[i].key, m1->entries[i].value);
+    }
+    for (size_t i = 0; i < m2->count; i++) {
+        map_set_copy(merged.as.map, m2->entries[i].key, m2->entries[i].value);
+    }
+    return merged;
+}
+
+static VSS_Value builtin_range(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || arg_count > 3) {
+        *err = true; *msg = safe_strdup("__range expects 1 to 3 numeric arguments (stop | start, stop [, step]).");
+        return vss_value_new_empty();
+    }
+    for (size_t i = 0; i < arg_count; i++) {
+        if (args[i].type != VSS_VAL_NUMBER) {
+            *err = true; *msg = safe_strdup("__range expects numeric arguments.");
+            return vss_value_new_empty();
+        }
+    }
+    double start = 0.0;
+    double stop = 0.0;
+    double step = 1.0;
+    if (arg_count == 1) {
+        stop = args[0].as.number;
+    } else {
+        start = args[0].as.number;
+        stop = args[1].as.number;
+        if (arg_count == 3) step = args[2].as.number;
+    }
+    if (step == 0.0) {
+        *err = true; *msg = safe_strdup("__range step cannot be zero.");
+        return vss_value_new_empty();
+    }
+    VSS_Value list = vss_value_new_list();
+    const size_t max_items = 1000000;
+    if (step > 0.0) {
+        for (double cur = start; cur < stop; cur += step) {
+            if (list.as.list->count >= max_items) {
+                vss_value_release(list);
+                *err = true; *msg = safe_strdup("__range exceeded maximum size (1000000).");
+                return vss_value_new_empty();
+            }
+            vss_val_list_append(list.as.list, vss_value_new_number(cur));
+        }
+    } else {
+        for (double cur = start; cur > stop; cur += step) {
+            if (list.as.list->count >= max_items) {
+                vss_value_release(list);
+                *err = true; *msg = safe_strdup("__range exceeded maximum size (1000000).");
+                return vss_value_new_empty();
+            }
+            vss_val_list_append(list.as.list, vss_value_new_number(cur));
+        }
+    }
+    return list;
+}
+
+static VSS_Value builtin_list_reverse(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__list_reverse expects 1 argument (list, string, or buffer).");
+        return vss_value_new_empty();
+    }
+    VSS_Value seq = args[0];
+    if (seq.type == VSS_VAL_LIST) {
+        VSS_ValList *l = seq.as.list;
+        VSS_Value out = vss_value_new_list();
+        for (size_t i = l->count; i > 0; i--) {
+            VSS_Value item = l->items[i - 1];
+            vss_value_retain(item);
+            vss_val_list_append(out.as.list, item);
+        }
+        return out;
+    }
+    if (seq.type == VSS_VAL_STRING) {
+        const char *s = seq.as.string->chars ? seq.as.string->chars : "";
+        size_t len = strlen(s);
+        char *buf = malloc(len + 1);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = s[len - 1 - i];
+        }
+        buf[len] = '\0';
+        VSS_Value out = vss_value_new_string(buf);
+        free(buf);
+        return out;
+    }
+    if (seq.type == VSS_VAL_BUFFER) {
+        VSS_ValBuffer *b = seq.as.buffer;
+        VSS_Value out = vss_value_new_buffer(b->size);
+        for (size_t i = 0; i < b->size; i++) {
+            out.as.buffer->data[i] = b->data[b->size - 1 - i];
+        }
+        return out;
+    }
+    *err = true; *msg = safe_strdup("__list_reverse expects a list, string, or buffer.");
+    return vss_value_new_empty();
+}
+
+static int cmp_vss_num_asc(const void *a, const void *b) {
+    double da = ((const VSS_Value *)a)->as.number;
+    double db = ((const VSS_Value *)b)->as.number;
+    return (da > db) - (da < db);
+}
+
+static int cmp_vss_num_desc(const void *a, const void *b) {
+    return cmp_vss_num_asc(b, a);
+}
+
+static int cmp_vss_str_asc(const void *a, const void *b) {
+    const char *sa = ((const VSS_Value *)a)->as.string->chars;
+    const char *sb = ((const VSS_Value *)b)->as.string->chars;
+    return strcmp(sa ? sa : "", sb ? sb : "");
+}
+
+static int cmp_vss_str_desc(const void *a, const void *b) {
+    return cmp_vss_str_asc(b, a);
+}
+
+static VSS_Value builtin_list_sort(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || arg_count > 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("__list_sort expects a list and optional descending boolean.");
+        return vss_value_new_empty();
+    }
+    bool descending = false;
+    if (arg_count == 2) {
+        if (args[1].type != VSS_VAL_BOOL) {
+            *err = true; *msg = safe_strdup("__list_sort second argument must be a boolean.");
+            return vss_value_new_empty();
+        }
+        descending = args[1].as.boolean;
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value out = vss_value_new_list();
+    if (l->count == 0) return out;
+
+    VSS_ValueType elem_type = l->items[0].type;
+    if (elem_type != VSS_VAL_NUMBER && elem_type != VSS_VAL_STRING) {
+        vss_value_release(out);
+        *err = true; *msg = safe_strdup("__list_sort supports lists of numbers or strings.");
+        return vss_value_new_empty();
+    }
+    for (size_t i = 0; i < l->count; i++) {
+        if (l->items[i].type != elem_type) {
+            vss_value_release(out);
+            *err = true; *msg = safe_strdup("__list_sort cannot sort a list with mixed element types.");
+            return vss_value_new_empty();
+        }
+        vss_value_retain(l->items[i]);
+        vss_val_list_append(out.as.list, l->items[i]);
+    }
+    if (elem_type == VSS_VAL_NUMBER) {
+        qsort(out.as.list->items, out.as.list->count, sizeof(VSS_Value),
+              descending ? cmp_vss_num_desc : cmp_vss_num_asc);
+    } else {
+        qsort(out.as.list->items, out.as.list->count, sizeof(VSS_Value),
+              descending ? cmp_vss_str_desc : cmp_vss_str_asc);
+    }
+    return out;
+}
+
+static VSS_Value builtin_list_remove_at(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__list_remove_at expects a list and numeric index.");
+        return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    long long index = (long long)args[1].as.number;
+    long long eff = index < 0 ? (long long)l->count + index : index;
+    if (eff < 0 || (size_t)eff >= l->count) {
+        *err = true; *msg = safe_strdup("__list_remove_at index out of range.");
+        return vss_value_new_empty();
+    }
+    VSS_Value removed = l->items[eff];
+    if ((size_t)eff + 1 < l->count) {
+        memmove(&l->items[eff], &l->items[eff + 1],
+                sizeof(VSS_Value) * (l->count - (size_t)eff - 1));
+    }
+    l->count--;
+    return removed;
+}
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REGISTRATION
@@ -2035,6 +2353,19 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__pipe_write", vss_value_new_native(builtin_pipe_write));
     vss_env_define(env, "__pipe_read", vss_value_new_native(builtin_pipe_read));
     vss_env_define(env, "__pipe_close", vss_value_new_native(builtin_pipe_close));
+
+    // Type Introspection, Map & Collection Primitives
+    vss_env_define(env, "__type_of", vss_value_new_native(builtin_type_of));
+    vss_env_define(env, "__map_keys", vss_value_new_native(builtin_map_keys));
+    vss_env_define(env, "__map_values", vss_value_new_native(builtin_map_values));
+    vss_env_define(env, "__map_entries", vss_value_new_native(builtin_map_entries));
+    vss_env_define(env, "__map_has", vss_value_new_native(builtin_map_has));
+    vss_env_define(env, "__map_remove", vss_value_new_native(builtin_map_remove));
+    vss_env_define(env, "__map_merge", vss_value_new_native(builtin_map_merge));
+    vss_env_define(env, "__range", vss_value_new_native(builtin_range));
+    vss_env_define(env, "__list_reverse", vss_value_new_native(builtin_list_reverse));
+    vss_env_define(env, "__list_sort", vss_value_new_native(builtin_list_sort));
+    vss_env_define(env, "__list_remove_at", vss_value_new_native(builtin_list_remove_at));
 
     // Load VSS Standard Library
     static const char *stdlib_source =
