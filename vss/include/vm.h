@@ -19,6 +19,7 @@ typedef struct {
 
 typedef struct {
     int depth;
+    int frame_index;
     uint8_t *handler_ip;
     const char *error_type;
 } VSS_TrapFrame;
@@ -36,6 +37,7 @@ typedef struct VSS_VM {
     VSS_Upvalue *open_upvalues;
     VSS_Env *globals;
     jmp_buf jump_buffer;
+    bool has_jump_buffer;
     bool yielded;
     struct VSS_VM *prev_vm_instance;
 } VSS_VM;

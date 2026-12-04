@@ -47,5 +47,6 @@ int vss_list_dir(const char *path, char ***filenames);
 void vss_launch_browser(int port, const char *filename);
 int vss_execute_cmd(const char *cmd);
 char *vss_get_home_dir(void);
+bool vss_get_executable_path(char *buf, size_t size);
 
 #endif

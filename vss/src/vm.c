@@ -71,13 +71,18 @@ void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
         vss_env_retain(global_env);
     }
     vm->prev_vm_instance = current_vm_instance;
+    vm->has_jump_buffer = false;
     vm->yielded = false;
     current_vm_instance = vm;
 }
 
+static void close_upvalues(VSS_VM *vm, VSS_Value *last);
+
 void vss_vm_free(VSS_VM *vm) {
+    close_upvalues(vm, vm->stack);
     if (vm->globals) {
         vss_env_release(vm->globals);
+        vm->globals = NULL;
     }
     while (vm->stack_top > vm->stack) {
         vm->stack_top--;
@@ -92,6 +97,9 @@ static void push(VSS_Value value) {
             vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack overflow.");
         }
         fprintf(stderr, "Stack overflow.\n");
+        if (current_vm_instance->has_jump_buffer) {
+            longjmp(current_vm_instance->jump_buffer, 1);
+        }
         exit(1);
     }
     *current_vm_instance->stack_top = value;
@@ -104,6 +112,9 @@ static VSS_Value pop(void) {
             vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack underflow.");
         }
         fprintf(stderr, "Stack underflow.\n");
+        if (current_vm_instance->has_jump_buffer) {
+            longjmp(current_vm_instance->jump_buffer, 1);
+        }
         exit(1);
     }
     current_vm_instance->stack_top--;
@@ -181,7 +192,6 @@ static bool error_type_matches(const char *expected, VSS_Value err_val, const ch
 
 static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int line) {
     VSS_VM *vm = current_vm_instance;
-    VSS_CallFrame *frame = &vm->frames[vm->frame_count - 1];
 
     while (vm->trap_count > 0) {
         vm->trap_count--;
@@ -190,6 +200,7 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
             continue;
         }
 
+        close_upvalues(vm, vm->stack + trap.depth);
         while (vm->stack_top > vm->stack + trap.depth) {
             vss_value_release(pop());
         }
@@ -201,7 +212,8 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
             push(vss_value_new_string(err_msg ? err_msg : "Runtime error"));
         }
 
-        frame->ip = trap.handler_ip;
+        vm->frame_count = trap.frame_index + 1;
+        vm->frames[trap.frame_index].ip = trap.handler_ip;
         return true;
     }
 
@@ -209,11 +221,18 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
         vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
     }
 
+    fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
     for (int i = vm->frame_count - 1; i >= 0; i--) {
         VSS_CallFrame *f = &vm->frames[i];
         VSS_ObjFunction *func = f->closure->function;
-        size_t off = f->ip - func->chunk.code - 1;
-        fprintf(stderr, "  at %s() [line %d]\n", func->name[0] == '\0' ? "script" : func->name, func->chunk.lines[off]);
+        size_t off = (f->ip > func->chunk.code) ? (size_t)(f->ip - func->chunk.code - 1) : 0;
+        int f_line = (off < (size_t)func->chunk.count) ? func->chunk.lines[off] : line;
+        fprintf(stderr, "  at %s() [line %d]\n", func->name[0] == '\0' ? "script" : func->name, f_line);
+    }
+
+    if (vm->has_jump_buffer) {
+        vss_value_release(err_val);
+        longjmp(vm->jump_buffer, 1);
     }
 
     exit(1);
@@ -223,18 +242,18 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
 static bool runtime_error(const char *format, ...) {
     VSS_VM *vm = current_vm_instance;
     VSS_CallFrame *frame = &vm->frames[vm->frame_count - 1];
-    size_t offset = frame->ip - frame->closure->function->chunk.code - 1;
-    int line = frame->closure->function->chunk.lines[offset];
+    size_t offset = (frame->ip > frame->closure->function->chunk.code)
+                        ? (size_t)(frame->ip - frame->closure->function->chunk.code - 1)
+                        : 0;
+    int line = (offset < (size_t)frame->closure->function->chunk.count)
+                   ? frame->closure->function->chunk.lines[offset]
+                   : 0;
 
     char err_msg[512];
     va_list args;
     va_start(args, format);
     vsnprintf(err_msg, sizeof(err_msg), format, args);
     va_end(args);
-
-    if (!vss_explorer_is_active() && vm->trap_count == 0) {
-        fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-    }
 
     return dispatch_error_to_trap(vss_value_new_empty(), err_msg, line);
 }
@@ -277,6 +296,24 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
         frame->slots = vm_ptr->stack;
     }
     
+    if (!vss_explorer_is_active()) {
+        vm_ptr->has_jump_buffer = true;
+        if (setjmp(vm_ptr->jump_buffer) != 0) {
+            vm_ptr->has_jump_buffer = false;
+            vm_ptr->yielded = false;
+            vss_vm_free(vm_ptr);
+            if (is_resumed) {
+                vm_ptr->frame_count = 0;
+            } else {
+                if (vm_ptr->prev_vm_instance == NULL) {
+                    clear_module_cache();
+                }
+                free(vm_ptr);
+            }
+            return false;
+        }
+    }
+
 #define vm (*vm_ptr)
 #define raise_runtime_error(...) do { \
     if (runtime_error(__VA_ARGS__)) goto vm_dispatch; \
@@ -471,7 +508,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     push(vss_value_new_number(lv / rv));
                 } else {
-                    if (rv == 0.0) {
+                    if ((long long)rv == 0) {
                         raise_runtime_error("Modulo by zero.");
                     }
                     push(vss_value_new_number((long long)lv % (long long)rv));
@@ -1361,6 +1398,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 }
                 VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
                 trap->depth = (int)(vm.stack_top - vm.stack);
+                trap->frame_index = vm.frame_count - 1;
                 trap->handler_ip = frame->ip + offset;
                 trap->error_type = NULL;
                 break;
@@ -1376,6 +1414,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
                 VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
                 trap->depth = (int)(vm.stack_top - vm.stack);
+                trap->frame_index = vm.frame_count - 1;
                 trap->handler_ip = base_ip + offset;
                 trap->error_type = (type_val.type == VSS_VAL_STRING) ? type_val.as.string->chars : NULL;
                 break;
@@ -1394,13 +1433,14 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     snprintf(err_msg, sizeof(err_msg), "%s", s ? s : "Error");
                     free(s);
                 }
-                if (!vss_explorer_is_active() && vm.trap_count == 0) {
-                    fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-                }
                 bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
                 vss_value_release(err_val);
-                if (!trapped) return false;
-                break;
+                if (trapped) goto vm_dispatch;
+                if (!is_resumed) {
+                    vss_vm_free(vm_ptr);
+                    free(vm_ptr);
+                }
+                return false;
             }
             case VSS_OP_END_ATTEMPT: {
                 if (vm.trap_count > 0) vm.trap_count--;
@@ -1489,8 +1529,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_function_release(mod_func);
                     
                     if (!run_success) {
+                        CachedModule *load_entry = get_cached_module(module_name);
+                        if (load_entry) load_entry->is_loading = false;
                         vss_env_release(mod_env);
-                        return false;
+                        raise_runtime_error("Failed to execute grabbed module '%s'.", module_name);
                     }
                     
                     exports = vss_value_new_map();

@@ -45,6 +45,41 @@ static char *safe_strdup(const char *s) {
     return dup;
 }
 
+void vss_diag_list_init(VSS_DiagList *list) {
+    if (!list) return;
+    list->items = NULL;
+    list->count = 0;
+    list->capacity = 0;
+}
+
+void vss_diag_list_add(VSS_DiagList *list, int line, int column, int length, int severity, const char *message) {
+    if (!list) return;
+    if (list->count >= list->capacity) {
+        size_t new_cap = list->capacity == 0 ? 8 : list->capacity * 2;
+        VSS_Diagnostic *grown = realloc(list->items, sizeof(VSS_Diagnostic) * new_cap);
+        if (!grown) return;
+        list->items = grown;
+        list->capacity = new_cap;
+    }
+    VSS_Diagnostic *d = &list->items[list->count++];
+    d->line = line > 0 ? line : 1;
+    d->column = column > 0 ? column : 1;
+    d->length = length > 0 ? length : 1;
+    d->severity = severity > 0 ? severity : 1;
+    d->message = safe_strdup(message ? message : "Error");
+}
+
+void vss_diag_list_free(VSS_DiagList *list) {
+    if (!list) return;
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].message);
+    }
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->capacity = 0;
+}
+
 VSS_Expr *vss_expr_new_number(double value, int line, int column) {
     VSS_Expr *expr = alloc_expr();
     if (expr) {
@@ -113,11 +148,13 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
                 case VSS_TOKEN_MINUS: res = lval - rval; break;
                 case VSS_TOKEN_STAR: res = lval * rval; break;
                 case VSS_TOKEN_SLASH: {
-                    if (rval != 0.0) res = lval / rval;
+                    if (rval == 0.0) goto no_fold;
+                    res = lval / rval;
                     break;
                 }
                 case VSS_TOKEN_PERCENT: {
-                    if (rval != 0.0) res = (double)((long)lval % (long)rval);
+                    if (rval == 0.0 || (long long)rval == 0) goto no_fold;
+                    res = (double)((long long)lval % (long long)rval);
                     break;
                 }
                 case VSS_TOKEN_ABOVE: comp_res = lval > rval; is_comp = true; break;
