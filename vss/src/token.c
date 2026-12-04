@@ -93,6 +93,13 @@ const char *vss_token_type_name(VSS_TokenType type) {
         case VSS_TOKEN_ARROW: return "VSS_TOKEN_ARROW";
         case VSS_TOKEN_LEFT_BRACE: return "VSS_TOKEN_LEFT_BRACE";
         case VSS_TOKEN_RIGHT_BRACE: return "VSS_TOKEN_RIGHT_BRACE";
+        case VSS_TOKEN_PORTION: return "VSS_TOKEN_PORTION";
+        case VSS_TOKEN_ONWARD: return "VSS_TOKEN_ONWARD";
+        case VSS_TOKEN_REAR: return "VSS_TOKEN_REAR";
+        case VSS_TOKEN_GATHER: return "VSS_TOKEN_GATHER";
+        case VSS_TOKEN_RAISE: return "VSS_TOKEN_RAISE";
+        case VSS_TOKEN_ALWAYS: return "VSS_TOKEN_ALWAYS";
+        case VSS_TOKEN_FINALLY: return "VSS_TOKEN_FINALLY";
         default: return "VSS_TOKEN_UNKNOWN";
     }
 }

@@ -14,7 +14,28 @@ static char *platform_strdup(const char *s) {
     return dup;
 }
 
-#ifdef _WIN32
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+/* Pure ISO C99 stubs for WebAssembly / Explorer sandbox builds */
+bool vss_network_init(void) { return false; }
+void vss_network_cleanup(void) {}
+VSS_Socket vss_socket_create(void) { return VSS_INVALID_SOCKET; }
+bool vss_socket_bind(VSS_Socket sock, int port) { (void)sock; (void)port; return false; }
+bool vss_socket_listen(VSS_Socket sock, int backlog) { (void)sock; (void)backlog; return false; }
+VSS_Socket vss_socket_accept(VSS_Socket sock) { (void)sock; return VSS_INVALID_SOCKET; }
+int vss_socket_send(VSS_Socket sock, const char *buf, int len) { (void)sock; (void)buf; (void)len; return -1; }
+int vss_socket_recv(VSS_Socket sock, char *buf, int len) { (void)sock; (void)buf; (void)len; return -1; }
+void vss_socket_close(VSS_Socket sock) { (void)sock; }
+bool vss_file_exists(const char *path) { (void)path; return false; }
+bool vss_dir_exists(const char *path) { (void)path; return false; }
+bool vss_make_dir(const char *path) { (void)path; return false; }
+bool vss_list_dir_clean_vssc(const char *path) { (void)path; return false; }
+int vss_scan_htmvss(const char *path, char ***filenames) { (void)path; *filenames = NULL; return 0; }
+int vss_list_dir(const char *path, char ***filenames) { (void)path; *filenames = NULL; return 0; }
+void vss_launch_browser(int port, const char *filename) { (void)port; (void)filename; }
+int vss_execute_cmd(const char *cmd) { (void)cmd; return -1; }
+char *vss_get_home_dir(void) { return platform_strdup(""); }
+
+#elif defined(_WIN32)
 #include <direct.h>
 #include <io.h>
 #include <windows.h>

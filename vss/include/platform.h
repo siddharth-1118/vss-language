@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
   #include <winsock2.h>
   #include <ws2tcpip.h>
   typedef SOCKET VSS_Socket;
@@ -14,8 +14,13 @@
 #else
   typedef int VSS_Socket;
   #define VSS_INVALID_SOCKET (-1)
+#ifdef _WIN32
+  #define VSS_PATH_SEP '\\'
+  #define VSS_PATH_SEP_STR "\\"
+#else
   #define VSS_PATH_SEP '/'
   #define VSS_PATH_SEP_STR "/"
+#endif
 #endif
 
 // Network Sockets API
