@@ -16,8 +16,11 @@ typedef enum {
     VSS_OP_SET_LOCAL,      // Write local variable (1-byte stack slot index)
     
     VSS_OP_GET_GLOBAL,     // Read global variable (operand: constant pool string index)
+    VSS_OP_GET_GLOBAL_LONG,
     VSS_OP_DEFINE_GLOBAL,  // Define global variable/constant (operand: constant pool string index, +1 byte is_const flag)
+    VSS_OP_DEFINE_GLOBAL_LONG,
     VSS_OP_SET_GLOBAL,     // Assign to global variable (operand: constant pool string index)
+    VSS_OP_SET_GLOBAL_LONG,
     
     VSS_OP_GET_UPVALUE,    // Read captured closure variable (operand: upvalue index)
     VSS_OP_SET_UPVALUE,    // Write captured closure variable (operand: upvalue index)
@@ -66,21 +69,37 @@ typedef enum {
     VSS_OP_ATTEMPT,        // Enter attempt block (2-byte jump offset to rescue block)
     VSS_OP_END_ATTEMPT,    // Exit attempt block (pop exception handler)
     VSS_OP_GRAB,           // Import/grab module (1-byte operand: constant pool string index)
+    VSS_OP_GRAB_LONG,      // Import/grab module (3-byte operand: constant pool string index)
     
     VSS_OP_HI_HTMVSS,      // Emit HTML document prefix
     VSS_OP_BYE_HTMVSS,     // Emit HTML document suffix
     
     // OOP Opcodes
     VSS_OP_CLASS,
+    VSS_OP_CLASS_LONG,
     VSS_OP_ENUM,
     VSS_OP_GET_MEMBER,
     VSS_OP_SET_MEMBER,
-    VSS_OP_GET_PARENT
+    VSS_OP_GET_PARENT,
+
+    // VSS 3.4 Slicing & Sequence Opcodes
+    VSS_OP_PORTION,
+    VSS_OP_GET_REAR,
+
+    // VSS 3.4 Membership & Indexed Item Mutation
+    VSS_OP_IN,
+    VSS_OP_SET_ITEM,
+
+    // VSS 3.4 Typed Exceptions
+    VSS_OP_RAISE,
+    VSS_OP_ATTEMPT_TYPED
 } VSS_OpCode;
 
 typedef struct {
     uint8_t *code;
     int *lines;
+    int *ast_ids;
+    int *token_ids;
     int count;
     int capacity;
     VSS_Value *constants;

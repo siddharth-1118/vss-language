@@ -32,6 +32,7 @@ static VSS_Token make_token(VSS_Lexer *lexer, VSS_TokenType type) {
     token.length = (size_t)(lexer->current - lexer->start);
     token.line = lexer->line;
     token.column = lexer->token_column;
+    token.id = -1;
     return token;
 }
 
@@ -42,6 +43,7 @@ static VSS_Token error_token(VSS_Lexer *lexer, const char *message) {
     token.length = strlen(message);
     token.line = lexer->line;
     token.column = lexer->token_column;
+    token.id = -1;
     return token;
 }
 
@@ -139,7 +141,14 @@ static VSS_TokenType keyword_type(const char *start, size_t length) {
         {"async", VSS_TOKEN_ASYNC},
         {"await", VSS_TOKEN_AWAIT},
         {"yield", VSS_TOKEN_YIELD},
-        {"coroutine", VSS_TOKEN_COROUTINE}
+        {"coroutine", VSS_TOKEN_COROUTINE},
+        {"portion", VSS_TOKEN_PORTION},
+        {"onward", VSS_TOKEN_ONWARD},
+        {"rear", VSS_TOKEN_REAR},
+        {"gather", VSS_TOKEN_GATHER},
+        {"raise", VSS_TOKEN_RAISE},
+        {"always", VSS_TOKEN_ALWAYS},
+        {"finally", VSS_TOKEN_FINALLY}
     };
 
     size_t count = sizeof(keywords) / sizeof(keywords[0]);
@@ -160,15 +169,59 @@ static VSS_Token identifier(VSS_Lexer *lexer) {
     return make_token(lexer, type);
 }
 
+static bool is_hex_digit(char c) {
+    return isdigit((unsigned char)c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 static VSS_Token number(VSS_Lexer *lexer) {
-    while (isdigit((unsigned char)peek_char(lexer))) {
+    // Check for 0x (hex), 0b (binary), 0o (octal)
+    if (lexer->start[0] == '0') {
+        char prefix = peek_char(lexer);
+        if (prefix == 'x' || prefix == 'X') {
+            advance_char(lexer);
+            while (is_hex_digit(peek_char(lexer)) || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+        if (prefix == 'b' || prefix == 'B') {
+            advance_char(lexer);
+            while (peek_char(lexer) == '0' || peek_char(lexer) == '1' || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+        if (prefix == 'o' || prefix == 'O') {
+            advance_char(lexer);
+            while ((peek_char(lexer) >= '0' && peek_char(lexer) <= '7') || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+    }
+
+    while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
         advance_char(lexer);
     }
 
     if (peek_char(lexer) == '.' && isdigit((unsigned char)peek_next_char(lexer))) {
         advance_char(lexer);
-        while (isdigit((unsigned char)peek_char(lexer))) {
+        while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
             advance_char(lexer);
+        }
+    }
+
+    // Scientific notation: e.g. 1e-5, 2.5E+3, 1e10
+    if (peek_char(lexer) == 'e' || peek_char(lexer) == 'E') {
+        char next = peek_next_char(lexer);
+        if (isdigit((unsigned char)next) || next == '+' || next == '-') {
+            advance_char(lexer); // consume 'e'/'E'
+            if (peek_char(lexer) == '+' || peek_char(lexer) == '-') {
+                advance_char(lexer);
+            }
+            while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
         }
     }
 

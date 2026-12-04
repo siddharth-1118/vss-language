@@ -101,7 +101,20 @@ typedef enum {
     VSS_TOKEN_COROUTINE,
     VSS_TOKEN_ARROW,
     VSS_TOKEN_LEFT_BRACE,
-    VSS_TOKEN_RIGHT_BRACE
+    VSS_TOKEN_RIGHT_BRACE,
+
+    // VSS 3.4 Slicing & Sequence Tokens
+    VSS_TOKEN_PORTION,
+    VSS_TOKEN_ONWARD,
+    VSS_TOKEN_REAR,
+
+    // VSS 3.4 Variadic & Default Tokens
+    VSS_TOKEN_GATHER,
+
+    // VSS 3.4 Typed Exception & Cleanup Tokens
+    VSS_TOKEN_RAISE,
+    VSS_TOKEN_ALWAYS,
+    VSS_TOKEN_FINALLY
 } VSS_TokenType;
 
 typedef struct {
@@ -110,6 +123,7 @@ typedef struct {
     size_t length;
     int line;
     int column;
+    int id;
 } VSS_Token;
 
 const char *vss_token_type_name(VSS_TokenType type);

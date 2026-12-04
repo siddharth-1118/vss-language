@@ -1,0 +1,283 @@
+note VSS HTML / XML DOM Parser Package (packages/dom.vss)
+
+object DomNode
+    field tag
+    field text
+    field attrs
+    field children
+
+    task create needs tag_name, node_text
+        mine.tag becomes tag_name
+        mine.text becomes node_text
+        mine.attrs becomes map []
+        mine.children becomes []
+    finish
+
+    task get_attr needs name
+        when name in mine.attrs
+            send mine.attrs field name
+        finish
+        send empty
+    finish
+
+    task inner_text needs
+        when mine.tag same_as "#text"
+            send mine.text
+        finish
+        make out becomes mine.text
+        repeat each child in mine.children
+            out becomes out + child.inner_text()
+        finish
+        send out
+    finish
+
+    task find_by_tag needs target_tag
+        make results becomes []
+        when mine.tag same_as target_tag
+            put mine into results
+        finish
+        repeat each child in mine.children
+            make sub becomes child.find_by_tag(target_tag)
+            repeat each el in sub
+                put el into results
+            finish
+        finish
+        send results
+    finish
+
+    task find_by_id needs target_id
+        make id_val becomes mine.get_attr("id")
+        when id_val not_same_as empty and id_val same_as target_id
+            send mine
+        finish
+        repeat each child in mine.children
+            make found becomes child.find_by_id(target_id)
+            when found not_same_as empty
+                send found
+            finish
+        finish
+        send empty
+    finish
+
+    task find_by_class needs target_cls
+        make results becomes []
+        make cls_val becomes mine.get_attr("class")
+        when cls_val not_same_as empty
+            make parts becomes __string_split(cls_val, " ")
+            make matched becomes no
+            repeat each p in parts
+                when p same_as target_cls
+                    matched becomes yes
+                finish
+            finish
+            when matched same_as yes
+                put mine into results
+            finish
+        finish
+        repeat each child in mine.children
+            make sub becomes child.find_by_class(target_cls)
+            repeat each el in sub
+                put el into results
+            finish
+        finish
+        send results
+    finish
+finish
+
+task _find_from needs s, sub, start_idx
+    make n becomes __size(s)
+    when start_idx above (n - 1)
+        send -1
+    finish
+    make tail becomes s portion start_idx onward
+    make pos becomes __string_find(tail, sub)
+    when pos below 0
+        send -1
+    finish
+    send start_idx + pos
+finish
+
+task _starts_with needs s, prefix
+    make plen becomes __size(prefix)
+    when __size(s) below plen
+        send no
+    finish
+    send (s portion 0 to plen) same_as prefix
+finish
+
+task _ends_with needs s, suffix
+    make slen becomes __size(s)
+    make xlen becomes __size(suffix)
+    when slen below xlen
+        send no
+    finish
+    send (s portion (slen - xlen) onward) same_as suffix
+finish
+
+task _is_void_tag needs tag_name
+    make voids becomes ["br", "hr", "img", "input", "meta", "link", "source", "wbr"]
+    when tag_name in voids
+        send yes
+    finish
+    send no
+finish
+
+task _parse_attrs needs raw_str
+    make attrs becomes map []
+    make trimmed becomes __string_trim(raw_str)
+    make n becomes __size(trimmed)
+    make i becomes 0
+    make key_start becomes 0
+    make key becomes ""
+    make quote becomes ""
+    make val_start becomes 0
+    make val becomes ""
+    during i below n
+        during i below n and ((trimmed item i) same_as " " or (trimmed item i) same_as "\t" or (trimmed item i) same_as "\n" or (trimmed item i) same_as "\r")
+            i becomes i + 1
+        finish
+        when i above (n - 1)
+            leave
+        finish
+        key_start becomes i
+        during i below n and (trimmed item i) not_same_as "=" and (trimmed item i) not_same_as " " and (trimmed item i) not_same_as "\t"
+            i becomes i + 1
+        finish
+        key becomes trimmed portion key_start to i
+        during i below n and ((trimmed item i) same_as " " or (trimmed item i) same_as "\t")
+            i becomes i + 1
+        finish
+        when i below n and (trimmed item i) same_as "="
+            i becomes i + 1
+            during i below n and ((trimmed item i) same_as " " or (trimmed item i) same_as "\t")
+                i becomes i + 1
+            finish
+            when i below n and ((trimmed item i) same_as "\"" or (trimmed item i) same_as "'")
+                quote becomes trimmed item i
+                i becomes i + 1
+                val_start becomes i
+                during i below n and (trimmed item i) not_same_as quote
+                    i becomes i + 1
+                finish
+                val becomes trimmed portion val_start to i
+                when i below n
+                    i becomes i + 1
+                finish
+                attrs field key becomes val
+            otherwise
+                val_start becomes i
+                during i below n and (trimmed item i) not_same_as " " and (trimmed item i) not_same_as "\t"
+                    i becomes i + 1
+                finish
+                val becomes trimmed portion val_start to i
+                attrs field key becomes val
+            finish
+        otherwise
+            when __size(key) above 0
+                attrs field key becomes "true"
+            finish
+        finish
+    finish
+    send attrs
+finish
+
+task parse_html needs html
+    make root becomes DomNode("#document", "")
+    make stack becomes [root]
+    make n becomes __size(html)
+    make i becomes 0
+    make lt becomes 0
+    make gt becomes 0
+    make raw_tag becomes ""
+    make tail_txt becomes ""
+    make txt becomes ""
+    make tnode becomes empty
+    make top becomes empty
+    make close_name becomes ""
+    make new_stack becomes []
+    make self_closing becomes no
+    make sp becomes 0
+    make tag_name becomes ""
+    make attr_str becomes ""
+    make node becomes empty
+    make parent_node becomes empty
+
+    during i below n
+        lt becomes _find_from(html, "<", i)
+        when lt below 0
+            tail_txt becomes html portion i onward
+            when __size(__string_trim(tail_txt)) above 0
+                tnode becomes DomNode("#text", tail_txt)
+                top becomes stack rear 1
+                put tnode into top.children
+            finish
+            leave
+        finish
+
+        when lt above i
+            txt becomes html portion i to lt
+            when __size(__string_trim(txt)) above 0
+                tnode becomes DomNode("#text", txt)
+                top becomes stack rear 1
+                put tnode into top.children
+            finish
+        finish
+
+        gt becomes _find_from(html, ">", lt + 1)
+        when gt below 0
+            leave
+        finish
+
+        raw_tag becomes __string_trim(__string_substring(html, lt + 1, gt))
+        i becomes gt + 1
+
+        when __size(raw_tag) same_as 0
+            skip
+        finish
+        when _starts_with(raw_tag, "!--") or _starts_with(raw_tag, "!") or _starts_with(raw_tag, "?")
+            skip
+        finish
+
+        when _starts_with(raw_tag, "/")
+            close_name becomes __string_lower(__string_trim(raw_tag portion 1 onward))
+            during __size(stack) above 1
+                top becomes stack rear 1
+                new_stack becomes stack portion 0 to (__size(stack) - 1)
+                stack becomes new_stack
+                when top.tag same_as close_name
+                    leave
+                finish
+            finish
+        otherwise
+            self_closing becomes _ends_with(raw_tag, "/")
+            when self_closing same_as yes
+                raw_tag becomes __string_trim(raw_tag portion 0 to (__size(raw_tag) - 1))
+            finish
+            sp becomes __string_find(raw_tag, " ")
+            tag_name becomes ""
+            attr_str becomes ""
+            when sp below 0
+                tag_name becomes __string_lower(raw_tag)
+            otherwise
+                tag_name becomes __string_lower(raw_tag portion 0 to sp)
+                attr_str becomes raw_tag portion (sp + 1) onward
+            finish
+
+            node becomes DomNode(tag_name, "")
+            when __size(attr_str) above 0
+                node.attrs becomes _parse_attrs(attr_str)
+            finish
+            parent_node becomes stack rear 1
+            put node into parent_node.children
+
+            when self_closing same_as no and _is_void_tag(tag_name) same_as no
+                put node into stack
+            finish
+        finish
+    finish
+    send root
+finish
+
+task parse_xml needs xml
+    send parse_html(xml)
+finish

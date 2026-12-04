@@ -9,6 +9,8 @@ typedef struct VSS_ObjFunction {
     int ref_count;
     char *name;
     size_t param_count;
+    size_t min_param_count;
+    bool has_gather;
     VSS_Chunk chunk;
     int upvalue_count;
 } VSS_ObjFunction;
