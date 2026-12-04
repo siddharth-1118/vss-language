@@ -1503,7 +1503,12 @@ static VSS_Value builtin_generator_next(size_t arg_count, VSS_Value *args, bool 
     vss_resume_vm = gen_vm;
     vss_yield_target = gen_vm;
     
-    vss_vm_run(NULL, NULL);
+    if (!vss_vm_run(NULL, NULL)) {
+        free(gen_vm);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Runtime error inside generator task.");
+        return vss_value_new_empty();
+    }
     
     VSS_Value ret_val = vss_value_new_empty();
     if (gen_vm->yielded) {
@@ -1586,7 +1591,13 @@ static VSS_Value builtin_await(size_t arg_count, VSS_Value *args, bool *out_erro
         gen_vm->prev_vm_instance = current_vm_instance;
         vss_resume_vm = gen_vm;
         vss_yield_target = gen_vm;
-        vss_vm_run(NULL, NULL);
+        if (!vss_vm_run(NULL, NULL)) {
+            free(gen_vm);
+            gen_map_set(fields, "_done", vss_value_new_bool(true));
+            *out_error = true;
+            *out_error_msg = safe_strdup("Runtime error inside async task.");
+            return vss_value_new_empty();
+        }
 
         if (gen_vm->yielded) {
             VSS_Value yv = *(--gen_vm->stack_top);
@@ -1663,7 +1674,17 @@ static VSS_Value builtin_async_gather(size_t arg_count, VSS_Value *args, bool *o
             gen_vm->prev_vm_instance = current_vm_instance;
             vss_resume_vm = gen_vm;
             vss_yield_target = gen_vm;
-            vss_vm_run(NULL, NULL);
+            if (!vss_vm_run(NULL, NULL)) {
+                free(gen_vm);
+                gen_map_set(fields, "_done", vss_value_new_bool(true));
+                for (size_t j = 0; j < n; j++) vss_value_release(results[j]);
+                free(done);
+                free(results);
+                vss_value_release(res_list);
+                *out_error = true;
+                *out_error_msg = safe_strdup("Runtime error inside async_gather task.");
+                return vss_value_new_empty();
+            }
 
             if (gen_vm->yielded) {
                 VSS_Value yv = *(--gen_vm->stack_top);

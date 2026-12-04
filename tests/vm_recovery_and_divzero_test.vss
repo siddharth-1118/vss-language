@@ -1,0 +1,71 @@
+note VM error recovery, zero-division folding guard, and cross-function unwinding tests
+
+say "=== 1. Literal Zero-Division / Modulo Raises Runtime Error ==="
+make caught_lit_div becomes no
+attempt
+    make bad becomes 1 / 0
+rescue ZeroDivisionError as err
+    caught_lit_div becomes yes
+finish
+when caught_lit_div not_same_as yes
+    raise "Literal 1 / 0 was not caught as ZeroDivisionError"
+finish
+
+make caught_lit_mod becomes no
+attempt
+    make badm becomes 10 % 0
+rescue ZeroDivisionError as err
+    caught_lit_mod becomes yes
+finish
+when caught_lit_mod not_same_as yes
+    raise "Literal 10 % 0 was not caught as ZeroDivisionError"
+finish
+
+say "=== 2. Cross-Function Exception Unwinding ==="
+task inner_fail needs denom
+    send 100 / denom
+finish
+
+task middle_call needs denom
+    send inner_fail(denom) + 1
+finish
+
+make caught_nested becomes no
+make always_nested becomes no
+attempt
+    make v becomes middle_call(0)
+rescue ZeroDivisionError as e
+    caught_nested becomes yes
+always
+    always_nested becomes yes
+finish
+when caught_nested not_same_as yes or always_nested not_same_as yes
+    raise "Nested call unwinding failed"
+finish
+
+say "=== 3. Typed Custom Exception across Call Stack ==="
+object ValidationError
+    field reason
+    task create needs r
+        mine.reason becomes r
+    finish
+finish
+
+task validate_positive needs n
+    when n below 0
+        raise ValidationError("negative input")
+    finish
+    send n
+finish
+
+make got_reason becomes ""
+attempt
+    validate_positive(-5)
+rescue ValidationError as verr
+    got_reason becomes verr.reason
+finish
+when got_reason not_same_as "negative input"
+    raise "Cross-function typed exception mismatch: " + got_reason
+finish
+
+say "ALL_VM_RECOVERY_AND_DIVZERO_TESTS_PASSED"
