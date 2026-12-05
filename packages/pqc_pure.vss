@@ -1,0 +1,1018 @@
+note Pure-VSS Post-Quantum Cryptography (No RSA / No ECC)
+note Core cryptographic math written 100% in VSS language:
+note   - FIPS 202: Keccak-f[1600], SHA3-256, SHA3-512, SHAKE128, SHAKE256 (32-bit hi_w/lo lanes)
+note   - FIPS 203: ML-KEM-768 (Kyber-768) NTT, CBD, compression, keygen, encaps, decaps
+grab buffer
+grab crypto
+
+note ── Helpers: Hex & 32-bit / 64-bit Lane Arithmetic ─────────────────────────
+keep HEX_CHARS becomes "0123456789abcdef"
+
+task bytes_to_hex needs bytes_list
+    make out becomes ""
+    make n becomes size of bytes_list
+    make i becomes 0
+    during i below n
+        make b becomes bytes_list item i
+        make hi_w becomes __bit_and(__bit_shr(b, 4), 15)
+        make lo becomes __bit_and(b, 15)
+        out becomes out + (HEX_CHARS item hi_w) + (HEX_CHARS item lo)
+        i becomes i + 1
+    finish
+    send out
+finish
+
+task hex_nibble needs ch
+    when ch same_as "0"
+        send 0
+    finish
+    when ch same_as "1"
+        send 1
+    finish
+    when ch same_as "2"
+        send 2
+    finish
+    when ch same_as "3"
+        send 3
+    finish
+    when ch same_as "4"
+        send 4
+    finish
+    when ch same_as "5"
+        send 5
+    finish
+    when ch same_as "6"
+        send 6
+    finish
+    when ch same_as "7"
+        send 7
+    finish
+    when ch same_as "8"
+        send 8
+    finish
+    when ch same_as "9"
+        send 9
+    finish
+    when ch same_as "a" or ch same_as "A"
+        send 10
+    finish
+    when ch same_as "b" or ch same_as "B"
+        send 11
+    finish
+    when ch same_as "c" or ch same_as "C"
+        send 12
+    finish
+    when ch same_as "d" or ch same_as "D"
+        send 13
+    finish
+    when ch same_as "e" or ch same_as "E"
+        send 14
+    finish
+    when ch same_as "f" or ch same_as "F"
+        send 15
+    finish
+    send 0
+finish
+
+task hex_to_bytes needs hex_str
+    make n becomes size of hex_str
+    make out becomes []
+    make i becomes 0
+    during i below n
+        make hi_w becomes hex_nibble(hex_str item i)
+        make lo becomes hex_nibble(hex_str item (i + 1))
+        put (hi_w * 16 + lo) into out
+        i becomes i + 2
+    finish
+    send out
+finish
+
+task str_to_bytes needs s
+    make b becomes buffer.from_text(s)
+    make n becomes buffer.length(b)
+    make out becomes []
+    make i becomes 0
+    during i below n
+        put buffer.read_u8(b, i) into out
+        i becomes i + 1
+    finish
+    send out
+finish
+
+task rotl64_lo needs lo, hi_w, n
+    when n same_as 0
+        send lo
+    finish
+    when n same_as 32
+        send hi_w
+    finish
+    when n below 32
+        make a becomes __bit_shl(lo, n)
+        make b becomes __bit_shr(hi_w, 32 + -n)
+        send __bit_or(a, b)
+    finish
+    make k becomes n + -32
+    make a becomes __bit_shl(hi_w, k)
+    make b becomes __bit_shr(lo, 32 + -k)
+    send __bit_or(a, b)
+finish
+
+task rotl64_hi needs lo, hi_w, n
+    when n same_as 0
+        send hi_w
+    finish
+    when n same_as 32
+        send lo
+    finish
+    when n below 32
+        make a becomes __bit_shl(hi_w, n)
+        make b becomes __bit_shr(lo, 32 + -n)
+        send __bit_or(a, b)
+    finish
+    make k becomes n + -32
+    make a becomes __bit_shl(lo, k)
+    make b becomes __bit_shr(hi_w, 32 + -k)
+    send __bit_or(a, b)
+finish
+
+note ── FIPS 202: Keccak-f[1600] ─────────────────────────────────────────────
+keep K_RC_LO becomes [1, 32898, 32906, 2147516416, 32907, 2147483649, 2147516545, 32777, 138, 136, 2147516425, 2147483658, 2147516555, 139, 32905, 32771, 32770, 128, 32778, 2147483658, 2147516545, 32896, 2147483649, 2147516424]
+keep K_RC_HI becomes [0, 0, 2147483648, 2147483648, 0, 0, 2147483648, 2147483648, 0, 0, 0, 0, 0, 2147483648, 2147483648, 2147483648, 2147483648, 2147483648, 0, 2147483648, 2147483648, 2147483648, 0, 2147483648]
+keep K_ROT becomes [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44]
+keep K_PILN becomes [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1]
+
+task keccak_f1600 needs st_lo, st_hi
+    make bc_lo becomes [0, 0, 0, 0, 0]
+    make bc_hi becomes [0, 0, 0, 0, 0]
+    make r becomes 0
+    during r below 24
+        note Theta
+        make i becomes 0
+        during i below 5
+            make x_lo becomes __bit_xor(st_lo item i, st_lo item (i + 5))
+            x_lo becomes __bit_xor(x_lo, st_lo item (i + 10))
+            x_lo becomes __bit_xor(x_lo, st_lo item (i + 15))
+            bc_lo item i becomes __bit_xor(x_lo, st_lo item (i + 20))
+            make x_hi becomes __bit_xor(st_hi item i, st_hi item (i + 5))
+            x_hi becomes __bit_xor(x_hi, st_hi item (i + 10))
+            x_hi becomes __bit_xor(x_hi, st_hi item (i + 15))
+            bc_hi item i becomes __bit_xor(x_hi, st_hi item (i + 20))
+            i becomes i + 1
+        finish
+
+        i becomes 0
+        during i below 5
+            make p1 becomes (i + 4) % 5
+            make p2 becomes (i + 1) % 5
+            make r_lo becomes rotl64_lo(bc_lo item p2, bc_hi item p2, 1)
+            make r_hi becomes rotl64_hi(bc_lo item p2, bc_hi item p2, 1)
+            make t_lo becomes __bit_xor(bc_lo item p1, r_lo)
+            make t_hi becomes __bit_xor(bc_hi item p1, r_hi)
+            make j becomes 0
+            during j below 25
+                st_lo item (j + i) becomes __bit_xor(st_lo item (j + i), t_lo)
+                st_hi item (j + i) becomes __bit_xor(st_hi item (j + i), t_hi)
+                j becomes j + 5
+            finish
+            i becomes i + 1
+        finish
+
+        note Rho + Pi
+        make t_lo becomes st_lo item 1
+        make t_hi becomes st_hi item 1
+        i becomes 0
+        during i below 24
+            make j becomes K_PILN item i
+            make tmp_lo becomes st_lo item j
+            make tmp_hi becomes st_hi item j
+            make rot becomes K_ROT item i
+            st_lo item j becomes rotl64_lo(t_lo, t_hi, rot)
+            st_hi item j becomes rotl64_hi(t_lo, t_hi, rot)
+            t_lo becomes tmp_lo
+            t_hi becomes tmp_hi
+            i becomes i + 1
+        finish
+
+        note Chi
+        make j becomes 0
+        during j below 25
+            i becomes 0
+            during i below 5
+                bc_lo item i becomes st_lo item (j + i)
+                bc_hi item i becomes st_hi item (j + i)
+                i becomes i + 1
+            finish
+            i becomes 0
+            during i below 5
+                make n1 becomes (i + 1) % 5
+                make n2 becomes (i + 2) % 5
+                make not_lo becomes __bit_xor(bc_lo item n1, 4294967295)
+                make not_hi becomes __bit_xor(bc_hi item n1, 4294967295)
+                st_lo item (j + i) becomes __bit_xor(bc_lo item i, __bit_and(not_lo, bc_lo item n2))
+                st_hi item (j + i) becomes __bit_xor(bc_hi item i, __bit_and(not_hi, bc_hi item n2))
+                i becomes i + 1
+            finish
+            j becomes j + 5
+        finish
+
+        note Iota
+        st_lo item 0 becomes __bit_xor(st_lo item 0, K_RC_LO item r)
+        st_hi item 0 becomes __bit_xor(st_hi item 0, K_RC_HI item r)
+        r becomes r + 1
+    finish
+finish
+
+task keccak_sponge needs in_bytes, out_len, rate, domain
+    make st_lo becomes []
+    make st_hi becomes []
+    make k becomes 0
+    during k below 25
+        put 0 into st_lo
+        put 0 into st_hi
+        k becomes k + 1
+    finish
+
+    make padded becomes []
+    make in_len becomes size of in_bytes
+    make i becomes 0
+    during i below in_len
+        put (in_bytes item i) into padded
+        i becomes i + 1
+    finish
+    put domain into padded
+    make rem becomes (size of padded) % rate
+    when rem not_same_as 0
+        make pad_need becomes rate + -rem
+        make p becomes 0
+        during p below pad_need
+            put 0 into padded
+            p becomes p + 1
+        finish
+    finish
+    make last_idx becomes (size of padded) + -1
+    padded item last_idx becomes __bit_xor(padded item last_idx, 128)
+
+    make words_per_rate becomes rate / 8
+    make off becomes 0
+    make total_len becomes size of padded
+    during off below total_len
+        make w becomes 0
+        during w below words_per_rate
+            make base becomes off + w * 8
+            make w_lo becomes (padded item base) + __bit_shl(padded item (base + 1), 8) + __bit_shl(padded item (base + 2), 16) + __bit_shl(padded item (base + 3), 24)
+            make w_hi becomes (padded item (base + 4)) + __bit_shl(padded item (base + 5), 8) + __bit_shl(padded item (base + 6), 16) + __bit_shl(padded item (base + 7), 24)
+            st_lo item w becomes __bit_xor(st_lo item w, w_lo)
+            st_hi item w becomes __bit_xor(st_hi item w, w_hi)
+            w becomes w + 1
+        finish
+        keccak_f1600(st_lo, st_hi)
+        off becomes off + rate
+    finish
+
+    make out becomes []
+    during (size of out) below out_len
+        make w becomes 0
+        during w below words_per_rate
+            when (size of out) at_least out_len
+                leave
+            finish
+            make v_lo becomes st_lo item w
+            make v_hi becomes st_hi item w
+            make b_idx becomes 0
+            during b_idx below 4
+                when (size of out) below out_len
+                    put __bit_and(__bit_shr(v_lo, b_idx * 8), 255) into out
+                finish
+                b_idx becomes b_idx + 1
+            finish
+            b_idx becomes 0
+            during b_idx below 4
+                when (size of out) below out_len
+                    put __bit_and(__bit_shr(v_hi, b_idx * 8), 255) into out
+                finish
+                b_idx becomes b_idx + 1
+            finish
+            w becomes w + 1
+        finish
+        when (size of out) below out_len
+            keccak_f1600(st_lo, st_hi)
+        finish
+    finish
+    send out
+finish
+
+task sha3_256_bytes needs in_bytes
+    send keccak_sponge(in_bytes, 32, 136, 6)
+finish
+
+task sha3_512_bytes needs in_bytes
+    send keccak_sponge(in_bytes, 64, 72, 6)
+finish
+
+task shake128_bytes needs in_bytes, out_len
+    send keccak_sponge(in_bytes, out_len, 168, 31)
+finish
+
+task shake256_bytes needs in_bytes, out_len
+    send keccak_sponge(in_bytes, out_len, 136, 31)
+finish
+
+task sha3_256 needs text
+    send bytes_to_hex(sha3_256_bytes(str_to_bytes(text)))
+finish
+
+task sha3_512 needs text
+    send bytes_to_hex(sha3_512_bytes(str_to_bytes(text)))
+finish
+
+note ── FIPS 203: ML-KEM-768 (Kyber-768) in Pure VSS ─────────────────────────
+keep ML_Q becomes 3329
+keep ML_N becomes 256
+keep ML_K becomes 3
+keep ML_ZETAS becomes [-1044, -758, -359, -1517, 1493, 1422, 287, 202, -171, 622, 1577, 182, 962, -1202, -1474, 1468, 573, -1325, 264, 383, -829, 1458, -1602, -130, -681, 1017, 732, 608, -1542, 411, -205, -1571, 1223, 652, -552, 1015, -1293, 1491, -282, -1544, 516, -8, -320, -666, -1618, -1162, 126, 1469, -853, -90, -271, 830, 107, -1421, -247, -951, -398, 961, -1508, -725, 448, -1065, 677, -1275, -1103, 430, 555, 843, -1251, 871, 1550, 105, 422, 587, 177, -235, -291, -460, 1574, 1653, -246, 778, 1159, -147, -777, 1483, -602, 1119, -1590, 644, -872, 349, 418, 329, -156, -75, 817, 1097, 603, 610, 1322, -1285, -1465, 384, -1215, -136, 1218, -1335, -874, 220, -1187, -1659, -1185, -1530, -1278, 794, -1510, -854, -870, 478, -108, -308, 996, 991, 958, -1460, 1522, 1628]
+
+task s16 needs v
+    when v at_least 32768
+        send v + -65536
+    finish
+    send v
+finish
+
+task mont_reduce needs a
+    make u becomes __bit_and(a, 65535)
+    make t becomes s16(__bit_and(u * 62209, 65535))
+    make diff becomes a + -(t * ML_Q)
+    make hi_w becomes (diff + -(__bit_and(diff, 65535))) / 65536
+    send hi_w
+finish
+
+task barrett_reduce needs a
+    make r becomes a % ML_Q
+    when r above 1664
+        r becomes r + -ML_Q
+    finish
+    when r below -1664
+        r becomes r + ML_Q
+    finish
+    send r
+finish
+
+task csubq needs a
+    make r becomes a % ML_Q
+    when r below 0
+        r becomes r + ML_Q
+    finish
+    send r
+finish
+
+task fqmul needs a, b
+    send mont_reduce(a * b)
+finish
+
+task poly_zero
+    make r becomes []
+    make i becomes 0
+    during i below ML_N
+        put 0 into r
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_ntt needs r
+    make k becomes 1
+    make len becomes 128
+    during len at_least 2
+        make start becomes 0
+        during start below ML_N
+            make zeta becomes ML_ZETAS item k
+            k becomes k + 1
+            make j becomes start
+            make end_j becomes start + len
+            during j below end_j
+                make t becomes fqmul(zeta, r item (j + len))
+                r item (j + len) becomes (r item j) + -t
+                r item j becomes (r item j) + t
+                j becomes j + 1
+            finish
+            start becomes start + 2 * len
+        finish
+        len becomes len / 2
+    finish
+    make i becomes 0
+    during i below ML_N
+        r item i becomes barrett_reduce(r item i)
+        i becomes i + 1
+    finish
+finish
+
+task poly_invntt needs r
+    make f becomes 1441
+    make k becomes 127
+    make len becomes 2
+    during len at_most 128
+        make start becomes 0
+        during start below ML_N
+            make zeta becomes ML_ZETAS item k
+            k becomes k + -1
+            make j becomes start
+            make end_j becomes start + len
+            during j below end_j
+                make t becomes r item j
+                r item j becomes barrett_reduce(t + (r item (j + len)))
+                r item (j + len) becomes fqmul(zeta, (r item (j + len)) + -t)
+                j becomes j + 1
+            finish
+            start becomes start + 2 * len
+        finish
+        len becomes len * 2
+    finish
+    make i becomes 0
+    during i below ML_N
+        r item i becomes fqmul(r item i, f)
+        i becomes i + 1
+    finish
+finish
+
+task poly_basemul needs a, b
+    make r becomes poly_zero()
+    make i becomes 0
+    during i below 64
+        make idx becomes 4 * i
+        make z becomes ML_ZETAS item (64 + i)
+        make a0 becomes a item idx
+        make a1 becomes a item (idx + 1)
+        make b0 becomes b item idx
+        make b1 becomes b item (idx + 1)
+        r item idx becomes fqmul(fqmul(a1, b1), z) + fqmul(a0, b0)
+        r item (idx + 1) becomes fqmul(a0, b1) + fqmul(a1, b0)
+
+        make idx2 becomes idx + 2
+        make a2 becomes a item idx2
+        make a3 becomes a item (idx2 + 1)
+        make b2 becomes b item idx2
+        make b3 becomes b item (idx2 + 1)
+        r item idx2 becomes fqmul(fqmul(a3, b3), -z) + fqmul(a2, b2)
+        r item (idx2 + 1) becomes fqmul(a2, b3) + fqmul(a3, b2)
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_add needs a, b
+    make r becomes poly_zero()
+    make i becomes 0
+    during i below ML_N
+        r item i becomes (a item i) + (b item i)
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_sub needs a, b
+    make r becomes poly_zero()
+    make i becomes 0
+    during i below ML_N
+        r item i becomes (a item i) + -(b item i)
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_tomont needs r
+    make i becomes 0
+    during i below ML_N
+        r item i becomes mont_reduce((r item i) * 1353)
+        i becomes i + 1
+    finish
+finish
+
+task poly_reduce needs r
+    make i becomes 0
+    during i below ML_N
+        r item i becomes barrett_reduce(r item i)
+        i becomes i + 1
+    finish
+finish
+
+task poly_cbd2 needs seed, nonce
+    make ext becomes []
+    make i becomes 0
+    during i below 32
+        put (seed item i) into ext
+        i becomes i + 1
+    finish
+    put nonce into ext
+    make buf becomes shake256_bytes(ext, 128)
+    make r becomes poly_zero()
+    i becomes 0
+    during i below 32
+        make t becomes (buf item (4 * i)) + __bit_shl(buf item (4 * i + 1), 8) + __bit_shl(buf item (4 * i + 2), 16) + __bit_shl(buf item (4 * i + 3), 24)
+        make d becomes __bit_and(t, 1431655765) + __bit_and(__bit_shr(t, 1), 1431655765)
+        make j becomes 0
+        during j below 8
+            make a_bits becomes __bit_and(__bit_shr(d, 4 * j), 3)
+            make b_bits becomes __bit_and(__bit_shr(d, 4 * j + 2), 3)
+            r item (8 * i + j) becomes a_bits + -b_bits
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task gen_matrix_elem needs seed, ii, jj
+    make ext becomes []
+    make i becomes 0
+    during i below 32
+        put (seed item i) into ext
+        i becomes i + 1
+    finish
+    put jj into ext
+    put ii into ext
+    make xof becomes shake128_bytes(ext, 672)
+    make a becomes poly_zero()
+    make ctr becomes 0
+    make pos becomes 0
+    during ctr below ML_N and (pos + 3) at_most 672
+        make b0 becomes xof item pos
+        make b1 becomes xof item (pos + 1)
+        make b2 becomes xof item (pos + 2)
+        make d1 becomes __bit_and(__bit_or(b0, __bit_shl(b1, 8)), 4095)
+        make d2 becomes __bit_and(__bit_or(__bit_shr(b1, 4), __bit_shl(b2, 4)), 4095)
+        pos becomes pos + 3
+        when d1 below ML_Q
+            a item ctr becomes d1
+            ctr becomes ctr + 1
+        finish
+        when ctr below ML_N and d2 below ML_Q
+            a item ctr becomes d2
+            ctr becomes ctr + 1
+        finish
+    finish
+    send a
+finish
+
+task poly_tobytes needs a
+    make r becomes []
+    make i becomes 0
+    during i below 128
+        make t0 becomes csubq(a item (2 * i))
+        make t1 becomes csubq(a item (2 * i + 1))
+        put __bit_and(t0, 255) into r
+        put __bit_and(__bit_or(__bit_shr(t0, 8), __bit_shl(t1, 4)), 255) into r
+        put __bit_and(__bit_shr(t1, 4), 255) into r
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_frombytes needs a, offset
+    make r becomes poly_zero()
+    make i becomes 0
+    during i below 128
+        make b0 becomes a item (offset + 3 * i)
+        make b1 becomes a item (offset + 3 * i + 1)
+        make b2 becomes a item (offset + 3 * i + 2)
+        r item (2 * i) becomes __bit_and(__bit_or(b0, __bit_shl(b1, 8)), 4095)
+        r item (2 * i + 1) becomes __bit_and(__bit_or(__bit_shr(b1, 4), __bit_shl(b2, 4)), 4095)
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_frommsg needs msg
+    make r becomes poly_zero()
+    make i becomes 0
+    during i below 32
+        make b becomes msg item i
+        make j becomes 0
+        during j below 8
+            when __bit_and(__bit_shr(b, j), 1) same_as 1
+                r item (8 * i + j) becomes 1665
+            finish
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_tomsg needs a
+    make msg becomes []
+    make i becomes 0
+    during i below 32
+        make byte_val becomes 0
+        make j becomes 0
+        during j below 8
+            make t becomes csubq(a item (8 * i + j))
+            make bit becomes ((t * 2 + 1664) / ML_Q)
+            bit becomes __bit_and(bit, 1)
+            byte_val becomes __bit_or(byte_val, __bit_shl(bit, j))
+            j becomes j + 1
+        finish
+        put byte_val into msg
+        i becomes i + 1
+    finish
+    send msg
+finish
+
+task polyvec_pointwise_acc needs a_vec, b_vec
+    make r becomes poly_basemul(a_vec item 0, b_vec item 0)
+    make i becomes 1
+    during i below ML_K
+        make t becomes poly_basemul(a_vec item i, b_vec item i)
+        r becomes poly_add(r, t)
+        i becomes i + 1
+    finish
+    poly_reduce(r)
+    send r
+finish
+
+task polyvec_compress_d10 needs vec
+    make r becomes []
+    make k becomes 0
+    during k below ML_K
+        make p becomes vec item k
+        make i becomes 0
+        during i below 64
+            make t becomes []
+            make j becomes 0
+            during j below 4
+                make u becomes csubq(p item (4 * i + j))
+                make c becomes ((u * 1024 + 1664) / ML_Q)
+                put __bit_and(c, 1023) into t
+                j becomes j + 1
+            finish
+            make t0 becomes t item 0
+            make t1 becomes t item 1
+            make t2 becomes t item 2
+            make t3 becomes t item 3
+            put __bit_and(t0, 255) into r
+            put __bit_and(__bit_or(__bit_shr(t0, 8), __bit_shl(t1, 2)), 255) into r
+            put __bit_and(__bit_or(__bit_shr(t1, 6), __bit_shl(t2, 4)), 255) into r
+            put __bit_and(__bit_or(__bit_shr(t2, 4), __bit_shl(t3, 6)), 255) into r
+            put __bit_and(__bit_shr(t3, 2), 255) into r
+            i becomes i + 1
+        finish
+        k becomes k + 1
+    finish
+    send r
+finish
+
+task polyvec_decompress_d10 needs ct
+    make vec becomes []
+    make k becomes 0
+    during k below ML_K
+        make p becomes poly_zero()
+        make base_k becomes k * 320
+        make i becomes 0
+        during i below 64
+            make b0 becomes ct item (base_k + 5 * i)
+            make b1 becomes ct item (base_k + 5 * i + 1)
+            make b2 becomes ct item (base_k + 5 * i + 2)
+            make b3 becomes ct item (base_k + 5 * i + 3)
+            make b4 becomes ct item (base_k + 5 * i + 4)
+            make t0 becomes __bit_and(__bit_or(b0, __bit_shl(b1, 8)), 1023)
+            make t1 becomes __bit_and(__bit_or(__bit_shr(b1, 2), __bit_shl(b2, 6)), 1023)
+            make t2 becomes __bit_and(__bit_or(__bit_shr(b2, 4), __bit_shl(b3, 4)), 1023)
+            make t3 becomes __bit_and(__bit_or(__bit_shr(b3, 6), __bit_shl(b4, 2)), 1023)
+            p item (4 * i) becomes __bit_shr(t0 * ML_Q + 512, 10)
+            p item (4 * i + 1) becomes __bit_shr(t1 * ML_Q + 512, 10)
+            p item (4 * i + 2) becomes __bit_shr(t2 * ML_Q + 512, 10)
+            p item (4 * i + 3) becomes __bit_shr(t3 * ML_Q + 512, 10)
+            i becomes i + 1
+        finish
+        put p into vec
+        k becomes k + 1
+    finish
+    send vec
+finish
+
+task poly_compress_d4 needs p
+    make r becomes []
+    make i becomes 0
+    during i below 128
+        make u0 becomes csubq(p item (2 * i))
+        make u1 becomes csubq(p item (2 * i + 1))
+        make c0 becomes __bit_and((u0 * 16 + 1664) / ML_Q, 15)
+        make c1 becomes __bit_and((u1 * 16 + 1664) / ML_Q, 15)
+        put __bit_or(c0, __bit_shl(c1, 4)) into r
+        i becomes i + 1
+    finish
+    send r
+finish
+
+task poly_decompress_d4 needs ct, offset
+    make p becomes poly_zero()
+    make i becomes 0
+    during i below 128
+        make b becomes ct item (offset + i)
+        make c0 becomes __bit_and(b, 15)
+        make c1 becomes __bit_shr(b, 4)
+        p item (2 * i) becomes __bit_shr(c0 * ML_Q + 8, 4)
+        p item (2 * i + 1) becomes __bit_shr(c1 * ML_Q + 8, 4)
+        i becomes i + 1
+    finish
+    send p
+finish
+
+task indcpa_keypair needs d
+    make d_ext becomes []
+    make i becomes 0
+    during i below 32
+        put (d item i) into d_ext
+        i becomes i + 1
+    finish
+    put ML_K into d_ext
+    make buf becomes sha3_512_bytes(d_ext)
+    make pub_seed becomes []
+    make noise_seed becomes []
+    i becomes 0
+    during i below 32
+        put (buf item i) into pub_seed
+        put (buf item (32 + i)) into noise_seed
+        i becomes i + 1
+    finish
+
+    make mat becomes []
+    i becomes 0
+    during i below ML_K
+        make row becomes []
+        make j becomes 0
+        during j below ML_K
+            put gen_matrix_elem(pub_seed, i, j) into row
+            j becomes j + 1
+        finish
+        put row into mat
+        i becomes i + 1
+    finish
+
+    make nonce becomes 0
+    make s becomes []
+    make e becomes []
+    i becomes 0
+    during i below ML_K
+        make si becomes poly_cbd2(noise_seed, nonce)
+        nonce becomes nonce + 1
+        poly_ntt(si)
+        put si into s
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below ML_K
+        make ei becomes poly_cbd2(noise_seed, nonce)
+        nonce becomes nonce + 1
+        poly_ntt(ei)
+        put ei into e
+        i becomes i + 1
+    finish
+
+    make pk becomes []
+    make sk becomes []
+    i becomes 0
+    during i below ML_K
+        make sb becomes poly_tobytes(s item i)
+        make j becomes 0
+        during j below 384
+            put (sb item j) into sk
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+
+    i becomes 0
+    during i below ML_K
+        make pki becomes polyvec_pointwise_acc(mat item i, s)
+        poly_tomont(pki)
+        pki becomes poly_add(pki, e item i)
+        poly_reduce(pki)
+        make pb becomes poly_tobytes(pki)
+        make j becomes 0
+        during j below 384
+            put (pb item j) into pk
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below 32
+        put (pub_seed item i) into pk
+        i becomes i + 1
+    finish
+    send [pk, sk]
+finish
+
+task indcpa_enc needs m, pk, coins
+    make pkpv becomes []
+    make i becomes 0
+    during i below ML_K
+        put poly_frombytes(pk, i * 384) into pkpv
+        i becomes i + 1
+    finish
+    make pub_seed becomes []
+    i becomes 0
+    during i below 32
+        put (pk item (1152 + i)) into pub_seed
+        i becomes i + 1
+    finish
+    make k_poly becomes poly_frommsg(m)
+
+    make at becomes []
+    i becomes 0
+    during i below ML_K
+        make row becomes []
+        make j becomes 0
+        during j below ML_K
+            put gen_matrix_elem(pub_seed, j, i) into row
+            j becomes j + 1
+        finish
+        put row into at
+        i becomes i + 1
+    finish
+
+    make nonce becomes 0
+    make sp becomes []
+    make ep becomes []
+    i becomes 0
+    during i below ML_K
+        make spi becomes poly_cbd2(coins, nonce)
+        nonce becomes nonce + 1
+        poly_ntt(spi)
+        put spi into sp
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below ML_K
+        put poly_cbd2(coins, nonce) into ep
+        nonce becomes nonce + 1
+        i becomes i + 1
+    finish
+    make epp becomes poly_cbd2(coins, nonce)
+
+    make b becomes []
+    i becomes 0
+    during i below ML_K
+        make bi becomes polyvec_pointwise_acc(at item i, sp)
+        poly_invntt(bi)
+        bi becomes poly_add(bi, ep item i)
+        poly_reduce(bi)
+        put bi into b
+        i becomes i + 1
+    finish
+
+    make v becomes polyvec_pointwise_acc(pkpv, sp)
+    poly_invntt(v)
+    v becomes poly_add(v, epp)
+    v becomes poly_add(v, k_poly)
+    poly_reduce(v)
+
+    make ct becomes polyvec_compress_d10(b)
+    make v_bytes becomes poly_compress_d4(v)
+    i becomes 0
+    during i below 128
+        put (v_bytes item i) into ct
+        i becomes i + 1
+    finish
+    send ct
+finish
+
+task indcpa_dec needs ct, sk
+    make b becomes polyvec_decompress_d10(ct)
+    make v becomes poly_decompress_d4(ct, 960)
+    make skpv becomes []
+    make i becomes 0
+    during i below ML_K
+        put poly_frombytes(sk, i * 384) into skpv
+        poly_ntt(b item i)
+        i becomes i + 1
+    finish
+    make mp becomes polyvec_pointwise_acc(skpv, b)
+    poly_invntt(mp)
+    mp becomes poly_sub(v, mp)
+    poly_reduce(mp)
+    send poly_tomsg(mp)
+finish
+
+task kem_keygen
+    make d becomes hex_to_bytes(crypto.random_hex(32))
+    make z becomes hex_to_bytes(crypto.random_hex(32))
+    make pair becomes indcpa_keypair(d)
+    make pk becomes pair item 0
+    make sk becomes pair item 1
+    make i becomes 0
+    during i below 1184
+        put (pk item i) into sk
+        i becomes i + 1
+    finish
+    make hpk becomes sha3_256_bytes(pk)
+    i becomes 0
+    during i below 32
+        put (hpk item i) into sk
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below 32
+        put (z item i) into sk
+        i becomes i + 1
+    finish
+    make res becomes map []
+    set res field "public_key" becomes bytes_to_hex(pk)
+    set res field "secret_key" becomes bytes_to_hex(sk)
+    send res
+finish
+
+task kem_encaps needs pk_hex
+    make pk becomes hex_to_bytes(pk_hex)
+    make m becomes hex_to_bytes(crypto.random_hex(32))
+    make hpk becomes sha3_256_bytes(pk)
+    make buf becomes []
+    make i becomes 0
+    during i below 32
+        put (m item i) into buf
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below 32
+        put (hpk item i) into buf
+        i becomes i + 1
+    finish
+    make kr becomes sha3_512_bytes(buf)
+    make ss becomes []
+    make coins becomes []
+    i becomes 0
+    during i below 32
+        put (kr item i) into ss
+        put (kr item (32 + i)) into coins
+        i becomes i + 1
+    finish
+    make ct becomes indcpa_enc(m, pk, coins)
+    make res becomes map []
+    set res field "ciphertext" becomes bytes_to_hex(ct)
+    set res field "shared_secret" becomes bytes_to_hex(ss)
+    send res
+finish
+
+task kem_decaps needs ct_hex, sk_hex
+    make ct becomes hex_to_bytes(ct_hex)
+    make sk becomes hex_to_bytes(sk_hex)
+    make m_prime becomes indcpa_dec(ct, sk)
+    make pk becomes []
+    make i becomes 0
+    during i below 1184
+        put (sk item (1152 + i)) into pk
+        i becomes i + 1
+    finish
+    make buf becomes []
+    i becomes 0
+    during i below 32
+        put (m_prime item i) into buf
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below 32
+        put (sk item (2336 + i)) into buf
+        i becomes i + 1
+    finish
+    make kr becomes sha3_512_bytes(buf)
+    make coins becomes []
+    i becomes 0
+    during i below 32
+        put (kr item (32 + i)) into coins
+        i becomes i + 1
+    finish
+    make ct_cmp becomes indcpa_enc(m_prime, pk, coins)
+
+    make z_ct becomes []
+    i becomes 0
+    during i below 32
+        put (sk item (2368 + i)) into z_ct
+        i becomes i + 1
+    finish
+    i becomes 0
+    during i below 1088
+        put (ct item i) into z_ct
+        i becomes i + 1
+    finish
+    make j_out becomes shake256_bytes(z_ct, 32)
+
+    make eq becomes yes
+    i becomes 0
+    during i below 1088
+        when (ct item i) not_same_as (ct_cmp item i)
+            eq becomes no
+        finish
+        i becomes i + 1
+    finish
+    make ss becomes []
+    i becomes 0
+    during i below 32
+        when eq same_as yes
+            put (kr item i) into ss
+        otherwise
+            put (j_out item i) into ss
+        finish
+        i becomes i + 1
+    finish
+    send bytes_to_hex(ss)
+finish

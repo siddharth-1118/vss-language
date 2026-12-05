@@ -1,0 +1,8 @@
+note Self-test for VSS Build
+grab json
+make cfg becomes json.parse(read "tasks.json")
+when (cfg.default not_same_as "all")
+    say "FAIL: expected default=all"
+    __system_exit(1)
+finish
+say "PASS: vss_build_test verified!"

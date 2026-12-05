@@ -1,0 +1,93 @@
+note Test Suite for VSS Tensors & Browser Architecture Engine
+
+grab tensor
+grab browser
+
+say "=========================================="
+say "Testing Scientific Tensor Operations..."
+say "=========================================="
+
+note Create tensor A: 2x2 matrix [[1.0, 2.0], [3.0, 4.0]]
+make list_a becomes [1.0, 2.0, 3.0, 4.0]
+make mat_a becomes tensor.from_list(list_a, [2, 2])
+say "Matrix A created."
+
+note Create tensor B: 2x2 matrix [[5.0, 6.0], [7.0, 8.0]]
+make list_b becomes [5.0, 6.0, 7.0, 8.0]
+make mat_b becomes tensor.from_list(list_b, [2, 2])
+say "Matrix B created."
+
+note Perform Matrix Multiplication: C = A * B
+make mat_c becomes tensor.matmul(mat_a, mat_b)
+make res_list becomes tensor.to_list(mat_c)
+say "Matrix C result: " + (res_list item 0) + ", " + (res_list item 1) + ", " + (res_list item 2) + ", " + (res_list item 3)
+
+when (res_list item 0) not_same_as 19
+    say "FAILED: matmul [0,0] expected 19"
+finish
+when (res_list item 1) not_same_as 22
+    say "FAILED: matmul [0,1] expected 22"
+finish
+when (res_list item 2) not_same_as 43
+    say "FAILED: matmul [1,0] expected 43"
+finish
+when (res_list item 3) not_same_as 50
+    say "FAILED: matmul [1,1] expected 50"
+finish
+
+note Elementwise addition: D = A + B -> [[6, 8], [10, 12]]
+make mat_d becomes tensor.plus_elem(mat_a, mat_b)
+make add_list becomes tensor.to_list(mat_d)
+say "Matrix D (A + B): " + (add_list item 0) + ", " + (add_list item 1) + ", " + (add_list item 2) + ", " + (add_list item 3)
+when (add_list item 0) not_same_as 6 or (add_list item 3) not_same_as 12
+    say "FAILED: tensor addition"
+finish
+
+say "Scientific Tensor tests PASSED."
+say ""
+
+say "=========================================="
+say "Testing Browser Architecture Core..."
+say "=========================================="
+
+make engine becomes BrowserEngine()
+say "Session token: " + (engine.session_token portion 0 to 16) + "..."
+
+make tab1 becomes engine.launch()
+say "Tab 1 ID: " + tab1.id + ", URL: " + tab1.url
+
+make tab_mgr becomes engine.tab_manager
+make tab2 becomes tab_mgr.open_tab("https://deepmind.google")
+say "Tab 2 ID: " + tab2.id + ", URL: " + tab2.url
+
+make total_tabs becomes tab_mgr.count()
+say "Total open tabs: " + total_tabs
+when total_tabs not_same_as 2
+    say "FAILED: total tabs count mismatch"
+finish
+
+note Navigate Tab 2
+tab2.navigate("https://github.com/siddharth-1118/vss-language")
+tab2.on_title_received("VSS Programming Language")
+say "Tab 2 Title after title event: " + tab2.title
+when tab2.title not_same_as "VSS Programming Language"
+    say "FAILED: tab title mismatch"
+finish
+
+note Add Bookmark & History
+engine.add_bookmark("VSS Repo", "https://github.com/siddharth-1118/vss-language")
+engine.record_history("https://github.com/siddharth-1118/vss-language")
+say "Bookmarks count: " + (size of engine.bookmarks)
+say "History count: " + (size of engine.history)
+when (size of engine.bookmarks) not_same_as 1 or (size of engine.history) not_same_as 1
+    say "FAILED: bookmark or history count"
+finish
+
+tab1.close()
+tab2.close()
+say "Browser Architecture tests PASSED."
+say ""
+
+say "=========================================="
+say "SUCCESS: All Tensor and Browser Tests Passed!"
+say "=========================================="

@@ -1,0 +1,11 @@
+{
+  "name": "vss_server",
+  "version": "1.0.0",
+  "entry": "server.vss",
+  "dependencies": {
+    "net": "^1.0.0",
+    "json": "^1.0.0",
+    "string": "^1.0.0",
+    "thread": "^1.0.0"
+  }
+}

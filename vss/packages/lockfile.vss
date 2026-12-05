@@ -1,0 +1,60 @@
+note VSS Package Dependency Resolver & Cryptographic Lockfile (vss.lock)
+note Deterministic dependency resolution and SHA-256 integrity verification
+
+grab json
+grab crypto
+
+task create_lockfile needs
+    make lock becomes map []
+    set lock field "version" becomes "1.0.0"
+    set lock field "generator" becomes "vss-pm"
+    set lock field "packages" becomes map []
+    send lock
+finish
+
+task add_entry needs lock, pkg_name, pkg_version, content, deps becomes []
+    make hash becomes crypto.sha256(content)
+    make entry becomes map []
+    set entry field "version" becomes pkg_version
+    set entry field "integrity" becomes "sha256-" + hash
+    set entry field "dependencies" becomes deps
+    
+    make pkgs becomes lock field "packages"
+    set pkgs field pkg_name becomes entry
+finish
+
+task get_entry needs lock, pkg_name
+    make pkgs becomes lock field "packages"
+    send pkgs field pkg_name
+finish
+
+task verify_entry needs lock, pkg_name, content
+    make entry becomes get_entry(lock, pkg_name)
+    when entry same_as empty
+        send no
+    finish
+    make hash becomes crypto.sha256(content)
+    make expected becomes "sha256-" + hash
+    send (entry field "integrity") same_as expected
+finish
+
+task stringify_lock needs lock
+    send json.stringify(lock)
+finish
+
+task parse_lock needs json_str
+    send json.parse(json_str)
+finish
+
+task save_lockfile needs path, lock
+    make json_str becomes stringify_lock(lock)
+    __write(path, json_str)
+finish
+
+task load_lockfile needs path
+    when __exists(path) same_as no
+        send create_lockfile()
+    finish
+    make content becomes __read(path)
+    send parse_lock(content)
+finish

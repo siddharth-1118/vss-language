@@ -7,19 +7,22 @@
 #include "object.h"
 #include "env.h"
 
-#define VSS_STACK_MAX 256
-#define VSS_FRAMES_MAX 64
-#define VSS_TRAPS_MAX 16
+#define VSS_STACK_MAX 1024
+#define VSS_FRAMES_MAX 256
+#define VSS_TRAPS_MAX 32
 
 typedef struct {
     VSS_ObjClosure *closure;
     uint8_t *ip;
     VSS_Value *slots;
+    double prof_start_ms;
 } VSS_CallFrame;
 
 typedef struct {
     int depth;
+    int frame_index;
     uint8_t *handler_ip;
+    const char *error_type;
 } VSS_TrapFrame;
 
 typedef struct VSS_VM {
@@ -42,5 +45,10 @@ typedef struct VSS_VM {
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env);
 void vss_vm_free(VSS_VM *vm);
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env);
+void vss_vm_clear_module_cache(void);
+
+extern bool vss_vm_profile_enabled;
+void vss_vm_profile_reset(void);
+void vss_vm_profile_print(void);
 
 #endif

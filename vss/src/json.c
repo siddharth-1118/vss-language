@@ -4,9 +4,14 @@
 #include <string.h>
 #include <ctype.h>
 
-#ifdef _MSC_VER
-#define strdup _strdup
-#endif
+static char *json_strdup(const char *s) {
+    if (!s) return NULL;
+    size_t len = strlen(s);
+    char *copy = malloc(len + 1);
+    if (copy) memcpy(copy, s, len + 1);
+    return copy;
+}
+#define strdup json_strdup
 
 static void skip_whitespace(const char **p) {
     while (**p && isspace((unsigned char)**p)) {

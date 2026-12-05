@@ -1,0 +1,53 @@
+note VSS Server: Concurrent HTTP Server Flagship Application
+grab net
+grab json
+grab thread
+grab router
+
+make cfg_path becomes "examples/flagship/vss_server/config.json"
+when not exists cfg_path
+    cfg_path becomes "config.json"
+finish
+make cfg becomes json.parse(read cfg_path)
+make port becomes cfg.port
+make max_requests becomes cfg.max_requests
+make app_name becomes cfg.app_name
+
+make log_ch becomes thread.channel_create()
+make srv becomes net.listen(port, 128)
+say "[VSS_SERVER] Listening on http://127.0.0.1:" + port + " (max_requests=" + max_requests + ")"
+
+make worker_src becomes "grab net\ngrab json\ngrab thread\ngrab string\ngrab router\nmake cfg becomes json.parse(THREAD_ARG)\nmake cli becomes cfg.sock\nattempt\n    make raw becomes net.recv_data(cli, 8192)\n    when string.find(raw, \"\\r\\n\\r\\n\") below 0\n        make more1 becomes net.recv_data(cli, 8192)\n        raw becomes raw + more1\n    finish\n    when string.find(raw, \"POST \") same_as 0\n        make parts becomes string.split(raw, \"\\r\\n\\r\\n\")\n        when (size of parts below 2) or (string.length(parts item 1) same_as 0)\n            make more2 becomes net.recv_data(cli, 8192)\n            raw becomes raw + more2\n        finish\n    finish\n    make resp becomes router.handle_http_request(raw, cfg.app)\n    net.send_data(cli, resp)\n    thread.channel_send(cfg.log_ch, \"handled\")\nrescue err\n    thread.channel_send(cfg.log_ch, \"error:\" + err)\nfinish\nnet.close(cli)\n"
+
+make workers becomes []
+make handled becomes 0
+make t_start becomes __time_ms()
+
+during handled below max_requests
+    make cli becomes net.accept(srv)
+    when cli at_least 0
+        make w_arg becomes map []
+        set w_arg field "sock" becomes cli
+        set w_arg field "log_ch" becomes log_ch
+        set w_arg field "app" becomes app_name
+        make h becomes thread.spawn(worker_src, json.stringify(w_arg))
+        put h into workers
+        handled becomes handled + 1
+    finish
+finish
+
+make ok_count becomes 0
+make err_count becomes 0
+repeat each h in workers
+    make ok becomes thread.join(h)
+    when ok same_as yes
+        ok_count becomes ok_count + 1
+    otherwise
+        err_count becomes err_count + 1
+    finish
+finish
+
+make elapsed becomes __time_ms() + -t_start
+net.close(srv)
+thread.channel_close(log_ch)
+say "[VSS_SERVER] Completed " + handled + " requests (ok=" + ok_count + ", err=" + err_count + ") in " + elapsed + " ms"

@@ -1,0 +1,21 @@
+note VSS Dynamic C FFI Package for Native Interoperability
+
+task open_lib needs path
+    send __ffi_load(path)
+finish
+
+task lookup needs lib_handle, sym_name
+    send __ffi_find(lib_handle, sym_name)
+finish
+
+task invoke needs func_ptr, return_type becomes "int", gather call_args
+    send __ffi_call(func_ptr, return_type, call_args)
+finish
+
+task invoke_typed needs func_ptr, return_type, arg_types, args_list
+    send __ffi_call(func_ptr, return_type, args_list, arg_types)
+finish
+
+task close_lib needs lib_handle
+    send __ffi_close(lib_handle)
+finish

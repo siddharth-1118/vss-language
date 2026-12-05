@@ -1,0 +1,108 @@
+note VSS Vector Embeddings Store & Cosine Similarity Search (RAG)
+note In-memory vector database and similarity matching for AI workloads
+
+grab math
+
+task dot_product needs a, b
+    make total becomes 0
+    make len_a becomes size of a
+    make len_b becomes size of b
+    make i becomes 0
+    during i below len_a and i below len_b
+        make va becomes a item i
+        make vb becomes b item i
+        total becomes total + (va * vb)
+        i becomes i + 1
+    finish
+    send total
+finish
+
+task magnitude needs a
+    make dot becomes dot_product(a, a)
+    send math.sqrt(dot)
+finish
+
+task cosine_similarity needs a, b
+    make mag_a becomes magnitude(a)
+    make mag_b becomes magnitude(b)
+    when mag_a same_as 0 or mag_b same_as 0
+        send 0.0
+    finish
+    make dot becomes dot_product(a, b)
+    send dot / (mag_a * mag_b)
+finish
+
+task create_store needs
+    make store becomes map []
+    set store field "documents" becomes []
+    send store
+finish
+
+task add_document needs store, doc_id, text, vector, meta becomes map []
+    make entry becomes map []
+    set entry field "id" becomes doc_id
+    set entry field "text" becomes text
+    set entry field "vector" becomes vector
+    set entry field "meta" becomes meta
+    make docs becomes store field "documents"
+    put entry into docs
+finish
+
+task search needs store, query_vec, top_k becomes 3
+    make docs becomes store field "documents"
+    make scored becomes []
+    
+    repeat each doc in docs
+        make vec becomes doc field "vector"
+        make sim becomes cosine_similarity(query_vec, vec)
+        make match_entry becomes map []
+        set match_entry field "id" becomes doc field "id"
+        set match_entry field "text" becomes doc field "text"
+        set match_entry field "score" becomes sim
+        set match_entry field "meta" becomes doc field "meta"
+        put match_entry into scored
+    finish
+    
+    note Sort descending by score
+    make sorted becomes []
+    make total_scored becomes size of scored
+    during (size of sorted) below total_scored
+        make max_idx becomes 0
+        make first_item becomes scored item 0
+        make max_score becomes first_item field "score"
+        make cur_sz becomes size of scored
+        make i becomes 1
+        during i below cur_sz
+            make item_i becomes scored item i
+            make s becomes item_i field "score"
+            when s above max_score
+                max_score becomes s
+                max_idx becomes i
+            finish
+            i becomes i + 1
+        finish
+        
+        put scored item max_idx into sorted
+        
+        make new_scored becomes []
+        make j becomes 0
+        during j below cur_sz
+            when j not_same_as max_idx
+                put scored item j into new_scored
+            finish
+            j becomes j + 1
+        finish
+        scored becomes new_scored
+    finish
+    
+    note Slice top_k
+    make results becomes []
+    make num_sorted becomes size of sorted
+    make k_idx becomes 0
+    during k_idx below top_k and k_idx below num_sorted
+        put sorted item k_idx into results
+        k_idx becomes k_idx + 1
+    finish
+    
+    send results
+finish

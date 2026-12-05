@@ -6,6 +6,7 @@
 #include "env.h"
 #include "ast.h"
 #include "object.h"
+#include "explorer.h"
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -15,6 +16,271 @@ static char *safe_strdup(const char *s) {
         strcpy(dup, s);
     }
     return dup;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Generational / Trial-Decrement Cycle-Detecting Garbage Collector
+// ─────────────────────────────────────────────────────────────────────────────
+enum {
+    VSS_GC_BLACK = 0, // In use or free
+    VSS_GC_GRAY  = 1, // Possible member of cycle
+    VSS_GC_WHITE = 2, // Member of garbage cycle
+    VSS_GC_PURPLE = 3 // Possible root of cycle
+};
+
+typedef struct {
+    VSS_ValueType type;
+    void *ptr;
+} VSS_GCRoot;
+
+static VSS_THREAD_LOCAL VSS_GCRoot *gc_roots = NULL;
+static VSS_THREAD_LOCAL size_t gc_roots_count = 0;
+static VSS_THREAD_LOCAL size_t gc_roots_capacity = 0;
+static VSS_THREAD_LOCAL bool gc_collecting = false;
+
+static bool gc_is_container(VSS_Value v) {
+    return v.type == VSS_VAL_LIST || v.type == VSS_VAL_MAP || v.type == VSS_VAL_INSTANCE;
+}
+
+static int *gc_get_ref_count(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST) return &v.as.list->ref_count;
+    if (v.type == VSS_VAL_MAP) return &v.as.map->ref_count;
+    if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->ref_count;
+    return NULL;
+}
+
+static int *gc_get_gc_refs(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST) return &v.as.list->gc_refs;
+    if (v.type == VSS_VAL_MAP) return &v.as.map->gc_refs;
+    if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_refs;
+    return NULL;
+}
+
+static uint8_t *gc_get_color(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST) return &v.as.list->gc_color;
+    if (v.type == VSS_VAL_MAP) return &v.as.map->gc_color;
+    if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_color;
+    return NULL;
+}
+
+static bool *gc_get_buffered(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST) return &v.as.list->gc_buffered;
+    if (v.type == VSS_VAL_MAP) return &v.as.map->gc_buffered;
+    if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_buffered;
+    return NULL;
+}
+
+static void *gc_get_ptr(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST) return v.as.list;
+    if (v.type == VSS_VAL_MAP) return v.as.map;
+    if (v.type == VSS_VAL_INSTANCE) return v.as.instance;
+    return NULL;
+}
+
+static void gc_possible_root(VSS_Value v) {
+    if (gc_collecting || !gc_is_container(v)) return;
+    bool *buffered = gc_get_buffered(v);
+    uint8_t *color = gc_get_color(v);
+    *color = VSS_GC_PURPLE;
+    if (!*buffered) {
+        *buffered = true;
+        if (gc_roots_count >= gc_roots_capacity) {
+            size_t new_cap = gc_roots_capacity == 0 ? 64 : gc_roots_capacity * 2;
+            VSS_GCRoot *new_arr = (VSS_GCRoot *)realloc(gc_roots, new_cap * sizeof(VSS_GCRoot));
+            if (!new_arr) return;
+            gc_roots = new_arr;
+            gc_roots_capacity = new_cap;
+        }
+        gc_roots[gc_roots_count].type = v.type;
+        gc_roots[gc_roots_count].ptr = gc_get_ptr(v);
+        gc_roots_count++;
+    }
+}
+
+static void gc_unbuffer(void *ptr) {
+    if (gc_collecting) return;
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        if (gc_roots[i].ptr == ptr) {
+            gc_roots[i] = gc_roots[--gc_roots_count];
+            return;
+        }
+    }
+}
+
+typedef void (*GCChildFn)(VSS_Value child);
+
+static void gc_for_each_child(VSS_Value v, GCChildFn fn) {
+    if (v.type == VSS_VAL_LIST && v.as.list) {
+        for (size_t i = 0; i < v.as.list->count; i++) {
+            if (gc_is_container(v.as.list->items[i])) {
+                fn(v.as.list->items[i]);
+            }
+        }
+    } else if (v.type == VSS_VAL_MAP && v.as.map) {
+        for (size_t i = 0; i < v.as.map->count; i++) {
+            if (gc_is_container(v.as.map->entries[i].value)) {
+                fn(v.as.map->entries[i].value);
+            }
+        }
+    } else if (v.type == VSS_VAL_INSTANCE && v.as.instance && v.as.instance->fields) {
+        VSS_Value fval;
+        fval.type = VSS_VAL_MAP;
+        fval.as.map = v.as.instance->fields;
+        fn(fval);
+    }
+}
+
+static void gc_mark_gray(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    int *grefs = gc_get_gc_refs(v);
+    if (*color != VSS_GC_GRAY) {
+        *color = VSS_GC_GRAY;
+        *grefs = *gc_get_ref_count(v);
+        gc_for_each_child(v, gc_mark_gray);
+    }
+}
+
+static void gc_decrement_child_refs(VSS_Value child) {
+    int *grefs = gc_get_gc_refs(child);
+    if (grefs) (*grefs)--;
+}
+
+static void gc_subtract_internal_refs(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    // Use gc_buffered temporarily? No, use a separate pass via recursion with a visited flag?
+    // Even simpler: mark_gray already initialized gc_refs = ref_count for all reachable nodes.
+    // To subtract each edge exactly once, we can do it during a GRAY -> GRAY_SCANNED or
+    // use bit 0x80 on gc_color!
+    if ((*color & 0x0F) == VSS_GC_GRAY && !(*color & 0x80)) {
+        *color |= 0x80;
+        gc_for_each_child(v, gc_decrement_child_refs);
+        gc_for_each_child(v, gc_subtract_internal_refs);
+    }
+}
+
+static void gc_scan_black(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    if ((*color & 0x0F) != VSS_GC_BLACK) {
+        *color = VSS_GC_BLACK;
+        gc_for_each_child(v, gc_scan_black);
+    }
+}
+
+static void gc_scan(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    if ((*color & 0x0F) == VSS_GC_GRAY) {
+        int *grefs = gc_get_gc_refs(v);
+        if (*grefs > 0) {
+            gc_scan_black(v);
+        } else {
+            *color = VSS_GC_WHITE;
+            gc_for_each_child(v, gc_scan);
+        }
+    }
+}
+
+static size_t gc_collected_count = 0;
+
+static void gc_clear_root_entry(void *ptr) {
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        if (gc_roots[i].ptr == ptr) {
+            gc_roots[i].ptr = NULL;
+        }
+    }
+}
+
+static void gc_collect_white(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    if ((*color & 0x0F) == VSS_GC_WHITE) {
+        *color = VSS_GC_BLACK;
+        *gc_get_buffered(v) = false;
+        gc_clear_root_entry(gc_get_ptr(v));
+        gc_for_each_child(v, gc_collect_white);
+
+        // Break cycle and free this container safely
+        if (v.type == VSS_VAL_LIST && v.as.list) {
+            for (size_t i = 0; i < v.as.list->count; i++) {
+                if (!gc_is_container(v.as.list->items[i])) {
+                    vss_value_release(v.as.list->items[i]);
+                }
+            }
+            free(v.as.list->items);
+            free(v.as.list);
+            gc_collected_count++;
+        } else if (v.type == VSS_VAL_MAP && v.as.map) {
+            for (size_t i = 0; i < v.as.map->count; i++) {
+                free(v.as.map->entries[i].key);
+                if (!gc_is_container(v.as.map->entries[i].value)) {
+                    vss_value_release(v.as.map->entries[i].value);
+                }
+            }
+            free(v.as.map->entries);
+            free(v.as.map);
+            gc_collected_count++;
+        } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
+            if (v.as.instance->klass) {
+                VSS_Value kval;
+                kval.type = VSS_VAL_CLASS;
+                kval.as.klass = v.as.instance->klass;
+                vss_value_release(kval);
+            }
+            free(v.as.instance);
+            gc_collected_count++;
+        }
+    }
+}
+
+size_t vss_gc_collect(void) {
+    if (gc_collecting || gc_roots_count == 0) return 0;
+    gc_collecting = true;
+    gc_collected_count = 0;
+
+    // 1. Mark roots gray and initialize gc_refs
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        VSS_Value v;
+        v.type = gc_roots[i].type;
+        v.as.list = (VSS_ValList *)gc_roots[i].ptr;
+        uint8_t *color = gc_get_color(v);
+        if ((*color & 0x0F) == VSS_GC_PURPLE) {
+            gc_mark_gray(v);
+        } else {
+            *gc_get_buffered(v) = false;
+        }
+    }
+
+    // 2. Subtract internal reference counts
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        VSS_Value v;
+        v.type = gc_roots[i].type;
+        v.as.list = (VSS_ValList *)gc_roots[i].ptr;
+        if ((*gc_get_color(v) & 0x0F) == VSS_GC_GRAY) {
+            gc_subtract_internal_refs(v);
+        }
+    }
+
+    // 3. Scan for external references (gc_refs > 0 -> black, else -> white)
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        VSS_Value v;
+        v.type = gc_roots[i].type;
+        v.as.list = (VSS_ValList *)gc_roots[i].ptr;
+        gc_scan(v);
+    }
+
+    // 4. Collect white cycles
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        if (!gc_roots[i].ptr) continue;
+        VSS_Value v;
+        v.type = gc_roots[i].type;
+        v.as.list = (VSS_ValList *)gc_roots[i].ptr;
+        if (*gc_get_buffered(v)) {
+            *gc_get_buffered(v) = false;
+            gc_collect_white(v);
+        }
+    }
+
+    gc_roots_count = 0;
+    gc_collecting = false;
+    return gc_collected_count;
 }
 
 VSS_Value vss_value_new_number(double n) {
@@ -51,6 +317,9 @@ VSS_Value vss_value_new_list(void) {
     v.type = VSS_VAL_LIST;
     v.as.list = malloc(sizeof(VSS_ValList));
     v.as.list->ref_count = 1;
+    v.as.list->gc_refs = 0;
+    v.as.list->gc_color = VSS_GC_BLACK;
+    v.as.list->gc_buffered = false;
     v.as.list->items = NULL;
     v.as.list->count = 0;
     v.as.list->capacity = 0;
@@ -62,22 +331,49 @@ VSS_Value vss_value_new_map(void) {
     v.type = VSS_VAL_MAP;
     v.as.map = malloc(sizeof(VSS_ValMap));
     v.as.map->ref_count = 1;
+    v.as.map->gc_refs = 0;
+    v.as.map->gc_color = VSS_GC_BLACK;
+    v.as.map->gc_buffered = false;
     v.as.map->entries = NULL;
     v.as.map->count = 0;
     v.as.map->capacity = 0;
     return v;
 }
 
-VSS_Value vss_value_new_task(char **params, size_t param_count, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure) {
+VSS_Value vss_value_new_buffer(size_t size) {
+    VSS_Value v;
+    v.type = VSS_VAL_BUFFER;
+    v.as.buffer = malloc(sizeof(VSS_ValBuffer));
+    v.as.buffer->ref_count = 1;
+    v.as.buffer->size = size;
+    v.as.buffer->capacity = size < 16 ? 16 : size;
+    v.as.buffer->data = calloc(v.as.buffer->capacity, 1);
+    return v;
+}
+
+VSS_Value vss_value_new_buffer_from_data(const uint8_t *data, size_t size) {
+    VSS_Value v = vss_value_new_buffer(size);
+    if (data && size > 0 && v.as.buffer->data) {
+        memcpy(v.as.buffer->data, data, size);
+    }
+    return v;
+}
+
+VSS_Value vss_value_new_task(char **params, struct VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure) {
     VSS_Value v;
     v.type = VSS_VAL_TASK;
     v.as.task = malloc(sizeof(VSS_ValTask));
     v.as.task->ref_count = 1;
-    
     v.as.task->param_count = param_count;
+    v.as.task->min_param_count = min_param_count;
+    v.as.task->has_gather = has_gather;
     v.as.task->params = malloc(sizeof(char*) * param_count);
+    v.as.task->defaults = defaults ? malloc(sizeof(struct VSS_Expr*) * param_count) : NULL;
     for (size_t i = 0; i < param_count; i++) {
         v.as.task->params[i] = safe_strdup(params[i]);
+        if (v.as.task->defaults) {
+            v.as.task->defaults[i] = defaults ? defaults[i] : NULL;
+        }
     }
     
     v.as.task->body_count = body_count;
@@ -137,6 +433,9 @@ VSS_Value vss_value_new_class(const char *name, VSS_ObjClass *parent) {
 VSS_Value vss_value_new_instance(VSS_ObjClass *klass) {
     VSS_ObjInstance *inst = malloc(sizeof(VSS_ObjInstance));
     inst->ref_count = 1;
+    inst->gc_refs = 0;
+    inst->gc_color = VSS_GC_BLACK;
+    inst->gc_buffered = false;
     inst->klass = klass;
     if (klass) {
         klass->ref_count++;
@@ -212,6 +511,9 @@ void vss_value_retain(VSS_Value v) {
         case VSS_VAL_ENUM_VAL:
             v.as.enm_val->ref_count++;
             break;
+        case VSS_VAL_BUFFER:
+            v.as.buffer->ref_count++;
+            break;
         default:
             break;
     }
@@ -229,22 +531,30 @@ void vss_value_release(VSS_Value v) {
         case VSS_VAL_LIST:
             v.as.list->ref_count--;
             if (v.as.list->ref_count == 0) {
+                if (v.as.list->gc_buffered) gc_unbuffer(v.as.list);
                 for (size_t i = 0; i < v.as.list->count; i++) {
                     vss_value_release(v.as.list->items[i]);
                 }
                 free(v.as.list->items);
                 free(v.as.list);
+            } else {
+                gc_possible_root(v);
+                if (gc_roots_count >= 256) vss_gc_collect();
             }
             break;
         case VSS_VAL_MAP:
             v.as.map->ref_count--;
             if (v.as.map->ref_count == 0) {
+                if (v.as.map->gc_buffered) gc_unbuffer(v.as.map);
                 for (size_t i = 0; i < v.as.map->count; i++) {
                     free(v.as.map->entries[i].key);
                     vss_value_release(v.as.map->entries[i].value);
                 }
                 free(v.as.map->entries);
                 free(v.as.map);
+            } else {
+                gc_possible_root(v);
+                if (gc_roots_count >= 256) vss_gc_collect();
             }
             break;
         case VSS_VAL_TASK:
@@ -254,6 +564,7 @@ void vss_value_release(VSS_Value v) {
                     free(v.as.task->params[i]);
                 }
                 free(v.as.task->params);
+                if (v.as.task->defaults) free(v.as.task->defaults);
                 free(v.as.task->body);
                 if (v.as.task->closure) {
                     vss_env_release(v.as.task->closure);
@@ -289,6 +600,7 @@ void vss_value_release(VSS_Value v) {
         case VSS_VAL_INSTANCE:
             v.as.instance->ref_count--;
             if (v.as.instance->ref_count == 0) {
+                if (v.as.instance->gc_buffered) gc_unbuffer(v.as.instance);
                 if (v.as.instance->klass) {
                     VSS_Value kval;
                     kval.type = VSS_VAL_CLASS;
@@ -302,6 +614,9 @@ void vss_value_release(VSS_Value v) {
                     vss_value_release(fval);
                 }
                 free(v.as.instance);
+            } else {
+                gc_possible_root(v);
+                if (gc_roots_count >= 256) vss_gc_collect();
             }
             break;
         case VSS_VAL_ENUM:
@@ -323,6 +638,13 @@ void vss_value_release(VSS_Value v) {
                 free(v.as.enm_val->enum_name);
                 free(v.as.enm_val->member_name);
                 free(v.as.enm_val);
+            }
+            break;
+        case VSS_VAL_BUFFER:
+            v.as.buffer->ref_count--;
+            if (v.as.buffer->ref_count == 0) {
+                if (v.as.buffer->data) free(v.as.buffer->data);
+                free(v.as.buffer);
             }
             break;
         default:
@@ -383,6 +705,10 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
         case VSS_VAL_ENUM_VAL:
             return (strcmp(a.as.enm_val->enum_name, b.as.enm_val->enum_name) == 0 &&
                     strcmp(a.as.enm_val->member_name, b.as.enm_val->member_name) == 0);
+        case VSS_VAL_BUFFER:
+            if (a.as.buffer == b.as.buffer) return true;
+            if (a.as.buffer->size != b.as.buffer->size) return false;
+            return memcmp(a.as.buffer->data, b.as.buffer->data, a.as.buffer->size) == 0;
     }
     return false;
 }
@@ -399,6 +725,8 @@ bool vss_value_truthy(VSS_Value v) {
             return strlen(v.as.string->chars) > 0;
         case VSS_VAL_LIST:
             return v.as.list->count > 0;
+        case VSS_VAL_BUFFER:
+            return v.as.buffer->size > 0;
         default:
             return true;
     }
@@ -487,18 +815,40 @@ char *vss_value_to_string(VSS_Value v) {
             snprintf(buf, sizeof(buf), "%s.%s", v.as.enm_val->enum_name, v.as.enm_val->member_name);
             return safe_strdup(buf);
         }
+        case VSS_VAL_BUFFER: {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "<buffer %zu bytes>", v.as.buffer->size);
+            return safe_strdup(buf);
+        }
     }
     return safe_strdup("<unknown>");
+}
+
+void vss_val_list_append(VSS_ValList *list, VSS_Value item) {
+    if (!list) return;
+    if (list->count >= list->capacity) {
+        list->capacity = list->capacity == 0 ? 8 : list->capacity * 2;
+        list->items = realloc(list->items, sizeof(VSS_Value) * list->capacity);
+    }
+    list->items[list->count++] = item;
 }
 
 void vss_value_say(VSS_Value v) {
     if (v.type == VSS_VAL_STRING) {
         // Spec 10: "say prints a readable text form of the value followed by a newline."
         // For string, this is its raw characters.
-        printf("%s\n", v.as.string->chars);
+        if (vss_explorer_is_active()) {
+            vss_explorer_append_output(v.as.string->chars, true);
+        } else {
+            printf("%s\n", v.as.string->chars);
+        }
     } else {
         char *s = vss_value_to_string(v);
-        printf("%s\n", s);
+        if (vss_explorer_is_active()) {
+            vss_explorer_append_output(s, true);
+        } else {
+            printf("%s\n", s);
+        }
         free(s);
     }
 }

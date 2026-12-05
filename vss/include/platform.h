@@ -3,19 +3,33 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
   #include <winsock2.h>
   #include <ws2tcpip.h>
+  #include <windows.h>
   typedef SOCKET VSS_Socket;
   #define VSS_INVALID_SOCKET INVALID_SOCKET
   #define VSS_PATH_SEP '\\'
   #define VSS_PATH_SEP_STR "\\"
-#else
+  typedef HANDLE VSS_Thread;
+  typedef CRITICAL_SECTION VSS_Mutex;
+#elif defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
   typedef int VSS_Socket;
   #define VSS_INVALID_SOCKET (-1)
   #define VSS_PATH_SEP '/'
   #define VSS_PATH_SEP_STR "/"
+  typedef int VSS_Thread;
+  typedef int VSS_Mutex;
+#else
+  #include <pthread.h>
+  typedef int VSS_Socket;
+  #define VSS_INVALID_SOCKET (-1)
+  #define VSS_PATH_SEP '/'
+  #define VSS_PATH_SEP_STR "/"
+  typedef pthread_t VSS_Thread;
+  typedef pthread_mutex_t VSS_Mutex;
 #endif
 
 // Network Sockets API
@@ -23,6 +37,7 @@ bool vss_network_init(void);
 void vss_network_cleanup(void);
 
 VSS_Socket vss_socket_create(void);
+VSS_Socket vss_socket_connect(const char *host, int port);
 bool vss_socket_bind(VSS_Socket sock, int port);
 bool vss_socket_listen(VSS_Socket sock, int backlog);
 VSS_Socket vss_socket_accept(VSS_Socket sock);
@@ -42,5 +57,21 @@ int vss_list_dir(const char *path, char ***filenames);
 void vss_launch_browser(int port, const char *filename);
 int vss_execute_cmd(const char *cmd);
 char *vss_get_home_dir(void);
+bool vss_get_exe_dir(char *buf, size_t size);
+
+// Threading & Synchronization API
+typedef void (*VSS_ThreadFn)(void *arg);
+bool vss_thread_create(VSS_Thread *thread, VSS_ThreadFn fn, void *arg);
+bool vss_thread_join(VSS_Thread thread);
+void vss_mutex_init(VSS_Mutex *mutex);
+void vss_mutex_destroy(VSS_Mutex *mutex);
+void vss_mutex_lock(VSS_Mutex *mutex);
+void vss_mutex_unlock(VSS_Mutex *mutex);
+void vss_compile_lock_init(void);
+void vss_compile_lock(void);
+void vss_compile_unlock(void);
+
+double vss_time_ms(void);
+uint64_t vss_file_mtime(const char *path);
 
 #endif

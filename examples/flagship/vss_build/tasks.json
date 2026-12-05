@@ -1,0 +1,30 @@
+{
+  "default": "all",
+  "tasks": {
+    "prepare": {
+      "description": "Verify project manifest",
+      "depends_on": [],
+      "cmd": "cmd /c echo [task:prepare] Manifest OK"
+    },
+    "lint": {
+      "description": "Lint build script",
+      "depends_on": ["prepare"],
+      "cmd": "..\\..\\..\\scratch\\vss_gcc.exe lint vss_build.vss"
+    },
+    "compile": {
+      "description": "Compile build utility to bytecode",
+      "depends_on": ["lint"],
+      "cmd": "..\\..\\..\\scratch\\vss_gcc.exe build --debug vss_build.vss"
+    },
+    "test": {
+      "description": "Run self-test",
+      "depends_on": ["compile"],
+      "cmd": "..\\..\\..\\scratch\\vss_gcc.exe run vss_build_test.vss"
+    },
+    "all": {
+      "description": "Full pipeline",
+      "depends_on": ["test"],
+      "cmd": "cmd /c echo [task:all] Pipeline complete"
+    }
+  }
+}
