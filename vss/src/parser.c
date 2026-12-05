@@ -842,7 +842,7 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
             consume(parser, VSS_TOKEN_ARROW, "Expected '->' after parameters.");
         }
         
-        VSS_Block body;
+        VSS_Block body = {0};
         // Check if there is a newline or statement keyword
         bool has_nl = false;
         while (match(parser, VSS_TOKEN_NEWLINE)) {
