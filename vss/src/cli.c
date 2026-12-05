@@ -121,32 +121,40 @@ VSS_ObjFunction *vss_deserialize_function(FILE *in) {
     char *name = NULL;
     if (name_len > 0) {
         name = malloc(name_len + 1);
-        fread(name, 1, name_len, in);
+        if (fread(name, 1, name_len, in) != name_len) {
+            free(name);
+            return NULL;
+        }
         name[name_len] = '\0';
     }
     
-    size_t param_count;
-    int upvalue_count;
-    fread(&param_count, sizeof(size_t), 1, in);
-    fread(&upvalue_count, sizeof(int), 1, in);
+    size_t param_count = 0;
+    int upvalue_count = 0;
+    if (fread(&param_count, sizeof(size_t), 1, in) != 1 ||
+        fread(&upvalue_count, sizeof(int), 1, in) != 1) {
+        free(name);
+        return NULL;
+    }
     
     VSS_ObjFunction *func = vss_function_new(name ? name : "", param_count);
     free(name);
     func->upvalue_count = upvalue_count;
     
-    int code_count;
-    fread(&code_count, sizeof(int), 1, in);
+    int code_count = 0;
+    if (fread(&code_count, sizeof(int), 1, in) != 1) return func;
     if (code_count > 0) {
         func->chunk.count = code_count;
         func->chunk.capacity = code_count;
         func->chunk.code = malloc(code_count);
         func->chunk.lines = malloc(code_count * sizeof(int));
-        fread(func->chunk.code, 1, code_count, in);
-        fread(func->chunk.lines, sizeof(int), code_count, in);
+        if (fread(func->chunk.code, 1, code_count, in) != (size_t)code_count ||
+            fread(func->chunk.lines, sizeof(int), code_count, in) != (size_t)code_count) {
+            return func;
+        }
     }
     
-    int const_count;
-    fread(&const_count, sizeof(int), 1, in);
+    int const_count = 0;
+    if (fread(&const_count, sizeof(int), 1, in) != 1) return func;
     for (int i = 0; i < const_count; i++) {
         VSS_Value val = vss_deserialize_value(in);
         vss_chunk_add_constant(&func->chunk, val);
@@ -184,8 +192,9 @@ static int run_file(const char *path) {
     VSS_ObjFunction *main_func = NULL;
     if (bytes_read == 4 && memcmp(magic, "VSSC", 4) == 0) {
         // Run pre-compiled bytecode file
-        fread(magic, 1, 4, f); // discard magic
-        main_func = vss_deserialize_function(f);
+        if (fread(magic, 1, 4, f) == 4) { // discard magic
+            main_func = vss_deserialize_function(f);
+        }
         fclose(f);
     } else {
         fclose(f);

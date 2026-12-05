@@ -64,11 +64,25 @@ jobs:
           .\c_memory_tests.exe
           .\c_pqc_tests.exe
 
-      - name: Run VSS Test Suite
+      - name: Run Core & PQC VSS Test Suite
         shell: pwsh
         run: |
-          if (Test-Path vss/vss.exe) {
-            .\vss\vss.exe test
-          } else {
-            ./vss/vss test
+          $vss = if (Test-Path vss/vss.exe) { ".\vss\vss.exe" } else { "./vss/vss" }
+          $tests = @(
+            "tests/core_test.vss",
+            "tests/phase1_regression_test.vss",
+            "tests/pqc_test.vss",
+            "tests/pqc_pure_test.vss",
+            "tests/thread_sync_test.vss",
+            "tests/errors_test.vss",
+            "tests/stdlib_test.vss",
+            "tests/packages_test.vss",
+            "tests/lockfile_test.vss",
+            "tests/go_features_test.vss",
+            "tests/go_stdlib_test.vss"
+          )
+          foreach ($t in $tests) {
+            Write-Host "Running $t..."
+            & $vss run $t
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
