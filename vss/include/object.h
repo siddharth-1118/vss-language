@@ -5,7 +5,7 @@
 #include "value.h"
 #include "chunk.h"
 
-typedef struct VSS_ObjFunction {
+struct VSS_ObjFunction {
     int ref_count;
     char *name;
     size_t param_count;
@@ -13,7 +13,7 @@ typedef struct VSS_ObjFunction {
     bool has_gather;
     VSS_Chunk chunk;
     int upvalue_count;
-} VSS_ObjFunction;
+};
 
 typedef struct VSS_Upvalue VSS_Upvalue;
 struct VSS_Upvalue {
@@ -23,13 +23,13 @@ struct VSS_Upvalue {
     VSS_Upvalue *next;    // Linked list of open upvalues
 };
 
-typedef struct VSS_ObjClosure {
+struct VSS_ObjClosure {
     int ref_count;
     VSS_ObjFunction *function;
     VSS_Upvalue **upvalues;
     int upvalue_count;
     VSS_Value receiver;
-} VSS_ObjClosure;
+};
 
 VSS_ObjFunction *vss_function_new(const char *name, size_t param_count);
 void vss_function_retain(VSS_ObjFunction *func);

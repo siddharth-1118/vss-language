@@ -69,21 +69,24 @@ VSS_Value vss_deserialize_value(FILE *in) {
     if (fread(&type_val, 1, 1, in) != 1) return vss_value_new_empty();
     VSS_ValueType type = (VSS_ValueType)type_val;
     if (type == VSS_VAL_NUMBER) {
-        double d;
-        fread(&d, sizeof(double), 1, in);
+        double d = 0.0;
+        if (fread(&d, sizeof(double), 1, in) != 1) return vss_value_new_empty();
         return vss_value_new_number(d);
     } else if (type == VSS_VAL_STRING) {
-        size_t len;
-        fread(&len, sizeof(size_t), 1, in);
+        size_t len = 0;
+        if (fread(&len, sizeof(size_t), 1, in) != 1) return vss_value_new_empty();
         char *str = malloc(len + 1);
-        fread(str, 1, len, in);
+        if (!str || fread(str, 1, len, in) != len) {
+            free(str);
+            return vss_value_new_empty();
+        }
         str[len] = '\0';
         VSS_Value v = vss_value_new_string(str);
         free(str);
         return v;
     } else if (type == VSS_VAL_BOOL) {
-        uint8_t b;
-        fread(&b, 1, 1, in);
+        uint8_t b = 0;
+        if (fread(&b, 1, 1, in) != 1) return vss_value_new_empty();
         return vss_value_new_bool(b != 0);
     } else if (type == VSS_VAL_FUNCTION) {
         VSS_ObjFunction *func = vss_deserialize_function(in);
