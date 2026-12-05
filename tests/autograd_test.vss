@@ -1,0 +1,39 @@
+note Test for Autograd package
+grab autograd
+grab cli
+
+make x becomes autograd.variable(2.0)
+make w becomes autograd.variable(3.0)
+make b becomes autograd.variable(1.0)
+
+note y = x * w + b
+make xw becomes autograd.node_mul(x, w)
+make y becomes autograd.node_add(xw, b)
+
+when (y field "data") not_same_as 7.0
+    cli.error("Autograd forward pass failed, expected 7, got: " + (y field "data"))
+    __system_exit(1)
+finish
+
+autograd.backward(y)
+
+make dx becomes x field "grad"
+make dw becomes w field "grad"
+make db becomes b field "grad"
+
+when dx not_same_as 3.0
+    cli.error("Autograd dx failed, expected 3.0, got: " + dx)
+    __system_exit(1)
+finish
+
+when dw not_same_as 2.0
+    cli.error("Autograd dw failed, expected 2.0, got: " + dw)
+    __system_exit(1)
+finish
+
+when db not_same_as 1.0
+    cli.error("Autograd db failed, expected 1.0, got: " + db)
+    __system_exit(1)
+finish
+
+cli.success("Autograd backward pass verified successfully!")

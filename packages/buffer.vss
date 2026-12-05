@@ -1,0 +1,45 @@
+note VSS Buffer Package for Fast Contiguous Memory Operations
+
+task allocate needs byte_size
+    send __buffer_alloc(byte_size)
+finish
+
+task from_text needs text
+    send __buffer_from_string(text)
+finish
+
+task to_text needs buf
+    send __buffer_to_string(buf)
+finish
+
+task length needs buf
+    send __buffer_size(buf)
+finish
+
+task read_u8 needs buf, offset becomes 0
+    send __buffer_get_u8(buf, offset)
+finish
+
+task write_u8 needs buf, offset, byte_val
+    send __buffer_set_u8(buf, offset, byte_val)
+finish
+
+task read_u32 needs buf, offset becomes 0
+    send __buffer_get_u32(buf, offset)
+finish
+
+task write_u32 needs buf, offset, val
+    send __buffer_set_u32(buf, offset, val)
+finish
+
+task read_f64 needs buf, offset becomes 0
+    send __buffer_get_f64(buf, offset)
+finish
+
+task write_f64 needs buf, offset, val
+    send __buffer_set_f64(buf, offset, val)
+finish
+
+task slice needs buf, start becomes 0, byte_count becomes 0
+    send __buffer_slice(buf, start, byte_count)
+finish

@@ -1,0 +1,134 @@
+note VSS Scientific Computing & Tensor Package
+note High-performance contiguous float64 multidimensional arrays
+
+task create needs dims, initial becomes 0
+    make total_elements becomes 1
+    repeat each dim in dims
+        total_elements becomes total_elements * dim
+    finish
+    make byte_len becomes total_elements * 8
+    make buf becomes __buffer_alloc(byte_len)
+    
+    when initial not_same_as 0
+        make i becomes 0
+        during i below total_elements
+            __buffer_set_f64(buf, i * 8, initial)
+            i becomes i + 1
+        finish
+    finish
+
+    make t becomes map []
+    set t field "dims" becomes dims
+    set t field "elements" becomes total_elements
+    set t field "data" becomes buf
+    send t
+finish
+
+task from_list needs list, dims
+    make total_elements becomes 1
+    repeat each dim in dims
+        total_elements becomes total_elements * dim
+    finish
+    make buf becomes __buffer_alloc(total_elements * 8)
+    make i becomes 0
+    make list_sz becomes size of list
+    during i below total_elements and i below list_sz
+        make val becomes list item i
+        __buffer_set_f64(buf, i * 8, val)
+        i becomes i + 1
+    finish
+    make t becomes map []
+    set t field "dims" becomes dims
+    set t field "elements" becomes total_elements
+    set t field "data" becomes buf
+    send t
+finish
+
+task get2d needs t, row, col
+    make dims becomes t field "dims"
+    make cols becomes dims item 1
+    make offset becomes (row * cols + col) * 8
+    make buf becomes t field "data"
+    send __buffer_get_f64(buf, offset)
+finish
+
+task set2d needs t, row, col, val
+    make dims becomes t field "dims"
+    make cols becomes dims item 1
+    make offset becomes (row * cols + col) * 8
+    make buf becomes t field "data"
+    __buffer_set_f64(buf, offset, val)
+    send yes
+finish
+
+task plus_elem needs a, b
+    make count_a becomes a field "elements"
+    make dims_a becomes a field "dims"
+    make buf_a becomes a field "data"
+    make buf_b becomes b field "data"
+    make out_buf becomes __buffer_alloc(count_a * 8)
+    make i becomes 0
+    during i below count_a
+        make va becomes __buffer_get_f64(buf_a, i * 8)
+        make vb becomes __buffer_get_f64(buf_b, i * 8)
+        __buffer_set_f64(out_buf, i * 8, va + vb)
+        i becomes i + 1
+    finish
+    make res becomes map []
+    set res field "dims" becomes dims_a
+    set res field "elements" becomes count_a
+    set res field "data" becomes out_buf
+    send res
+finish
+
+task matmul needs a, b
+    make dims_a becomes a field "dims"
+    make dims_b becomes b field "dims"
+    make m becomes dims_a item 0
+    make k becomes dims_a item 1
+    make n becomes dims_b item 1
+    
+    make res_dims becomes [m, n]
+    make res_count becomes m * n
+    make out_buf becomes __buffer_alloc(res_count * 8)
+    
+    make buf_a becomes a field "data"
+    make buf_b becomes b field "data"
+    
+    make r becomes 0
+    during r below m
+        make c becomes 0
+        during c below n
+            make sum becomes 0.0
+            make p becomes 0
+            during p below k
+                make a_val becomes __buffer_get_f64(buf_a, (r * k + p) * 8)
+                make b_val becomes __buffer_get_f64(buf_b, (p * n + c) * 8)
+                sum becomes sum + (a_val * b_val)
+                p becomes p + 1
+            finish
+            __buffer_set_f64(out_buf, (r * n + c) * 8, sum)
+            c becomes c + 1
+        finish
+        r becomes r + 1
+    finish
+    
+    make res becomes map []
+    set res field "dims" becomes res_dims
+    set res field "elements" becomes res_count
+    set res field "data" becomes out_buf
+    send res
+finish
+
+task to_list needs t
+    make count becomes t field "elements"
+    make buf becomes t field "data"
+    make out becomes []
+    make i becomes 0
+    during i below count
+        make val becomes __buffer_get_f64(buf, i * 8)
+        put val into out
+        i becomes i + 1
+    finish
+    send out
+finish

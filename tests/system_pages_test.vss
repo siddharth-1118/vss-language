@@ -1,0 +1,39 @@
+note Test new VSS system pages
+
+grab bridge
+grab tabs
+grab navigation
+grab bookmarks
+grab history
+grab downloads
+grab profiles
+grab browser_vault
+grab privacy
+grab ecosystem
+grab system_pages
+grab vss_browser
+
+say "--- Testing VSS Extended System Pages ---"
+make app becomes VSSBrowserApp("VSS Browser Extended Test", 1)
+make initial_tab becomes app.launch("file:///E:/projects/vss-language/browser/home.html")
+
+say "Testing vss://taskmanager..."
+make tm_url becomes app.navigate_active("vss://taskmanager")
+say "Rendered: " + tm_url
+
+say "Testing vss://passwords..."
+make pw_url becomes app.navigate_active("vss://passwords")
+say "Rendered: " + pw_url
+
+say "Testing vss://extensions..."
+make ext_url becomes app.navigate_active("vss://extensions")
+say "Rendered: " + ext_url
+
+say "Testing vss://search?q=compiler..."
+make search_url becomes app.navigate_active("vss://search?q=compiler")
+say "Rendered: " + search_url
+
+app.step_events()
+app.stop()
+
+say "=== VSS EXTENDED SYSTEM PAGES TEST PASSED ==="

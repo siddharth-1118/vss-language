@@ -23,23 +23,29 @@
 #include "json.h"
 #include "lexer.h"
 #include "parser.h"
+#include "semantic.h"
 #include "compiler.h"
 #include "vm.h"
+#include "explorer.h"
+#include "pqc.h"
 
-#ifdef _WIN32
-#  include <windows.h>
-#  include <winsock2.h>
-#  include <ws2tcpip.h>
-#  define strdup  _strdup
-#  define popen   _popen
-#  define pclose  _pclose
-#else
-#  include <unistd.h>
-#  include <dlfcn.h>
-#  include <sys/socket.h>
-#  include <netdb.h>
-#  include <arpa/inet.h>
-#  include <netinet/in.h>
+#if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
+#  ifdef _WIN32
+#    include <windows.h>
+#    include <winsock2.h>
+#    include <ws2tcpip.h>
+#    define strdup  _strdup
+#    define popen   _popen
+#    define pclose  _pclose
+#  else
+#    include <unistd.h>
+#    include <sys/wait.h>
+#    include <dlfcn.h>
+#    include <sys/socket.h>
+#    include <netdb.h>
+#    include <arpa/inet.h>
+#    include <netinet/in.h>
+#  endif
 #endif
 
 // MD5 and SHA256 self-contained implementations
@@ -238,36 +244,48 @@ static void *sqlite_lib = NULL;
 
 static void load_sqlite(void) {
     if (sqlite_loaded) return;
+#if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
 #ifdef _WIN32
+#define VSS_WIN32_PROC_ASSIGN(dst, handle, sym_name) do { \
+    FARPROC vss_proc_ = GetProcAddress((handle), (sym_name)); \
+    memcpy(&(dst), &vss_proc_, sizeof(dst)); \
+} while (0)
     sqlite_lib = LoadLibraryA("sqlite3.dll");
     if (sqlite_lib) {
-        p_sqlite3_open = (fn_sqlite3_open)GetProcAddress(sqlite_lib, "sqlite3_open");
-        p_sqlite3_close = (fn_sqlite3_close)GetProcAddress(sqlite_lib, "sqlite3_close");
-        p_sqlite3_exec = (fn_sqlite3_exec)GetProcAddress(sqlite_lib, "sqlite3_exec");
-        p_sqlite3_prepare_v2 = (fn_sqlite3_prepare_v2)GetProcAddress(sqlite_lib, "sqlite3_prepare_v2");
-        p_sqlite3_step = (fn_sqlite3_step)GetProcAddress(sqlite_lib, "sqlite3_step");
-        p_sqlite3_finalize = (fn_sqlite3_finalize)GetProcAddress(sqlite_lib, "sqlite3_finalize");
-        p_sqlite3_column_count = (fn_sqlite3_column_count)GetProcAddress(sqlite_lib, "sqlite3_column_count");
-        p_sqlite3_column_name = (fn_sqlite3_column_name)GetProcAddress(sqlite_lib, "sqlite3_column_name");
-        p_sqlite3_column_text = (fn_sqlite3_column_text)GetProcAddress(sqlite_lib, "sqlite3_column_text");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_open, sqlite_lib, "sqlite3_open");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_close, sqlite_lib, "sqlite3_close");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_exec, sqlite_lib, "sqlite3_exec");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_prepare_v2, sqlite_lib, "sqlite3_prepare_v2");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_step, sqlite_lib, "sqlite3_step");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_finalize, sqlite_lib, "sqlite3_finalize");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_count, sqlite_lib, "sqlite3_column_count");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_name, sqlite_lib, "sqlite3_column_name");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_text, sqlite_lib, "sqlite3_column_text");
     }
+#undef VSS_WIN32_PROC_ASSIGN
 #else
+#define VSS_DLSYM_ASSIGN(dst, handle, sym_name) do { \
+    void *vss_sym_ = dlsym((handle), (sym_name)); \
+    memcpy(&(dst), &vss_sym_, sizeof(dst)); \
+} while (0)
     const char *libs[] = {"libsqlite3.dylib", "libsqlite3.so", "libsqlite3.so.0", "libsqlite3.so.3", NULL};
     for (int i = 0; libs[i]; i++) {
         sqlite_lib = dlopen(libs[i], RTLD_LAZY);
         if (sqlite_lib) {
-            p_sqlite3_open = (fn_sqlite3_open)dlsym(sqlite_lib, "sqlite3_open");
-            p_sqlite3_close = (fn_sqlite3_close)dlsym(sqlite_lib, "sqlite3_close");
-            p_sqlite3_exec = (fn_sqlite3_exec)dlsym(sqlite_lib, "sqlite3_exec");
-            p_sqlite3_prepare_v2 = (fn_sqlite3_prepare_v2)dlsym(sqlite_lib, "sqlite3_prepare_v2");
-            p_sqlite3_step = (fn_sqlite3_step)dlsym(sqlite_lib, "sqlite3_step");
-            p_sqlite3_finalize = (fn_sqlite3_finalize)dlsym(sqlite_lib, "sqlite3_finalize");
-            p_sqlite3_column_count = (fn_sqlite3_column_count)dlsym(sqlite_lib, "sqlite3_column_count");
-            p_sqlite3_column_name = (fn_sqlite3_column_name)dlsym(sqlite_lib, "sqlite3_column_name");
-            p_sqlite3_column_text = (fn_sqlite3_column_text)dlsym(sqlite_lib, "sqlite3_column_text");
+            VSS_DLSYM_ASSIGN(p_sqlite3_open, sqlite_lib, "sqlite3_open");
+            VSS_DLSYM_ASSIGN(p_sqlite3_close, sqlite_lib, "sqlite3_close");
+            VSS_DLSYM_ASSIGN(p_sqlite3_exec, sqlite_lib, "sqlite3_exec");
+            VSS_DLSYM_ASSIGN(p_sqlite3_prepare_v2, sqlite_lib, "sqlite3_prepare_v2");
+            VSS_DLSYM_ASSIGN(p_sqlite3_step, sqlite_lib, "sqlite3_step");
+            VSS_DLSYM_ASSIGN(p_sqlite3_finalize, sqlite_lib, "sqlite3_finalize");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_count, sqlite_lib, "sqlite3_column_count");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_name, sqlite_lib, "sqlite3_column_name");
+            VSS_DLSYM_ASSIGN(p_sqlite3_column_text, sqlite_lib, "sqlite3_column_text");
             break;
         }
     }
+#undef VSS_DLSYM_ASSIGN
+#endif
 #endif
     if (p_sqlite3_open && p_sqlite3_close && p_sqlite3_prepare_v2 && p_sqlite3_step && p_sqlite3_finalize) {
         sqlite_loaded = true;
@@ -281,6 +299,7 @@ typedef struct {
 } VssDatabase;
 
 static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_error_msg) {
+    (void)out_error_msg;
     // A simple mock for SQLite that supports CREATE TABLE and INSERT INTO using JSON storage
     // Format in db file: { "tables": { "tablename": [ { "col": "val" } ] } }
     FILE *f = fopen(db->filepath, "rb");
@@ -317,7 +336,6 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
         vss_value_release(tables);
     }
 
-    VSS_Value tables_val;
     // Helper search
     VSS_ValMap *state_map = db_state.as.map;
     VSS_ValMap *tables_map = NULL;
@@ -440,6 +458,7 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
 }
 
 static VSS_Value mock_db_query(VssDatabase *db, const char *sql, char **out_error_msg) {
+    (void)out_error_msg;
     // Simple mock select: select * from <table> returns the table array
     char sql_lower[512];
     strncpy(sql_lower, sql, sizeof(sql_lower)-1);
@@ -562,6 +581,74 @@ static VSS_Value builtin_write(size_t arg_count, VSS_Value *args, bool *out_erro
     return vss_value_new_empty();
 }
 
+static VSS_Value builtin_read_bytes(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__read_bytes expects a string path");
+        return vss_value_new_empty();
+    }
+    const char *path = args[0].as.string->chars;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *out_error = true;
+        *out_error_msg = malloc(strlen(path) + 32);
+        sprintf(*out_error_msg, "Could not open file: %s", path);
+        return vss_value_new_empty();
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Failed to seek file");
+        return vss_value_new_empty();
+    }
+    long size = ftell(f);
+    if (size < 0) size = 0;
+    rewind(f);
+    if (size == 0) {
+        fclose(f);
+        return vss_value_new_buffer(0);
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)size);
+    if (!buf) {
+        fclose(f);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory reading file");
+        return vss_value_new_empty();
+    }
+    size_t rb = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    VSS_Value res = vss_value_new_buffer_from_data(buf, rb);
+    free(buf);
+    return res;
+}
+
+static VSS_Value builtin_write_bytes(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__write_bytes expects a buffer and a string path");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    const char *path = args[1].as.string->chars;
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Could not open file for writing");
+        return vss_value_new_empty();
+    }
+    if (buf->size > 0 && buf->data) {
+        size_t written = fwrite(buf->data, 1, buf->size, f);
+        if (written != buf->size) {
+            fclose(f);
+            *out_error = true;
+            *out_error_msg = safe_strdup("Failed to write all bytes to file");
+            return vss_value_new_empty();
+        }
+    }
+    fclose(f);
+    return vss_value_new_empty();
+}
+
 static VSS_Value builtin_add(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
         *out_error = true;
@@ -589,16 +676,6 @@ static VSS_Value builtin_erase(size_t arg_count, VSS_Value *args, bool *out_erro
     }
     remove(args[0].as.string->chars);
     return vss_value_new_empty();
-}
-
-static VSS_Value builtin_make_dir(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
-    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("__make_dir expects a string path");
-        return vss_value_new_empty();
-    }
-    bool success = vss_make_dir(args[0].as.string->chars);
-    return vss_value_new_bool(success);
 }
 
 static VSS_Value builtin_file_list(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
@@ -921,6 +998,11 @@ static VSS_Value builtin_json_stringify(size_t arg_count, VSS_Value *args, bool 
 
 // HTTP Subprocess curl Builtin
 static VSS_Value builtin_http_request(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    (void)arg_count; (void)args;
+    *out_error = true; *out_error_msg = safe_strdup("HTTP requests are unavailable in explorer/WebAssembly mode");
+    return vss_value_new_empty();
+#else
     // args: [method, url, headers_map, body]
     if (arg_count != 4 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING ||
         args[2].type != VSS_VAL_MAP || args[3].type != VSS_VAL_STRING) {
@@ -941,7 +1023,7 @@ static VSS_Value builtin_http_request(size_t arg_count, VSS_Value *args, bool *o
     
     // Construct command
     char cmd[4096];
-    sprintf(cmd, "curl -s -X %s --data-binary @vss_temp_req_body.txt ", method);
+    sprintf(cmd, "curl -s -i -X %s --data-binary @vss_temp_req_body.txt ", method);
     
     // Append headers
     for (size_t i = 0; i < headers->count; i++) {
@@ -1038,6 +1120,7 @@ static VSS_Value builtin_http_request(size_t arg_count, VSS_Value *args, bool *o
     vss_value_release(headers_map);
     
     return response;
+#endif
 }
 
 // Database SQLite dynamic loader Builtins
@@ -1147,10 +1230,33 @@ static VSS_Value builtin_db_query(size_t arg_count, VSS_Value *args, bool *out_e
     }
 }
 
+static VSS_Value builtin_db_close(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST || args[0].as.list->count < 3) {
+        *out_error = true; *out_error_msg = safe_strdup("__db_close expects db_handle"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    uintptr_t raw = (uintptr_t)l->items[2].as.number;
+    if (raw == 0) return vss_value_new_bool(false);
+    VssDatabase *db = (VssDatabase*)raw;
+    if (!db->is_mock && db->real_db && p_sqlite3_close) {
+        p_sqlite3_close(db->real_db);
+        db->real_db = NULL;
+    }
+    free(db->filepath);
+    free(db);
+    l->items[2] = vss_value_new_number(0);
+    return vss_value_new_bool(true);
+}
+
 // Time Builtins
 static VSS_Value builtin_time_now(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     (void)args; (void)arg_count; (void)out_error; (void)out_error_msg;
     return vss_value_new_number((double)time(NULL));
+}
+
+static VSS_Value builtin_time_ms(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    (void)args; (void)arg_count; (void)out_error; (void)out_error_msg;
+    return vss_value_new_number(vss_time_ms());
 }
 
 static VSS_Value builtin_time_sleep(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
@@ -1158,7 +1264,9 @@ static VSS_Value builtin_time_sleep(size_t arg_count, VSS_Value *args, bool *out
         *out_error = true; *out_error_msg = safe_strdup("sleep expects seconds number"); return vss_value_new_empty();
     }
     double sec = args[0].as.number;
-#ifdef _WIN32
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    (void)sec;
+#elif defined(_WIN32)
     Sleep((DWORD)(sec * 1000.0));
 #else
     usleep((unsigned int)(sec * 1000000.0));
@@ -1224,13 +1332,21 @@ static VSS_Value builtin_system_exit(size_t arg_count, VSS_Value *args, bool *ou
     if (arg_count == 1 && args[0].type == VSS_VAL_NUMBER) {
         code = (int)args[0].as.number;
     }
+    if (vss_explorer_is_active()) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Program called system.exit(%d)", code);
+        vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, msg);
+        return vss_value_new_empty();
+    }
     exit(code);
     return vss_value_new_empty();
 }
 
 static VSS_Value builtin_system_platform(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     (void)args; (void)arg_count; (void)out_error; (void)out_error_msg;
-#ifdef _WIN32
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    return vss_value_new_string("web");
+#elif defined(_WIN32)
     return vss_value_new_string("windows");
 #elif __APPLE__
     return vss_value_new_string("macos");
@@ -1243,6 +1359,10 @@ static VSS_Value builtin_system_run(size_t arg_count, VSS_Value *args, bool *out
     if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
         *out_error = true; *out_error_msg = safe_strdup("system.run expects shell command string"); return vss_value_new_empty();
     }
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    *out_error = true; *out_error_msg = safe_strdup("system.run is unavailable in explorer/WebAssembly mode");
+    return vss_value_new_empty();
+#else
     // Runs shell command, capture stdout in a string and return it
     const char *cmd = args[0].as.string->chars;
     FILE *pf = popen(cmd, "r");
@@ -1260,6 +1380,7 @@ static VSS_Value builtin_system_run(size_t arg_count, VSS_Value *args, bool *out
     VSS_Value res = vss_value_new_string(buf ? buf : "");
     if (buf) free(buf);
     return res;
+#endif
 }
 
 // Crypto Builtins
@@ -1298,6 +1419,10 @@ static VSS_Value builtin_network_resolve(size_t arg_count, VSS_Value *args, bool
     if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
         *out_error = true; *out_error_msg = safe_strdup("resolve expects hostname string"); return vss_value_new_empty();
     }
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    (void)args;
+    return vss_value_new_string("");
+#else
     const char *host = args[0].as.string->chars;
     struct addrinfo hints, *infoptr;
     memset(&hints, 0, sizeof(hints));
@@ -1312,12 +1437,17 @@ static VSS_Value builtin_network_resolve(size_t arg_count, VSS_Value *args, bool
     getnameinfo(infoptr->ai_addr, infoptr->ai_addrlen, ip, sizeof(ip), NULL, 0, NI_NUMERICHOST);
     freeaddrinfo(infoptr);
     return vss_value_new_string(ip);
+#endif
 }
 
 static VSS_Value builtin_network_ping(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
         *out_error = true; *out_error_msg = safe_strdup("ping expects host string"); return vss_value_new_empty();
     }
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    (void)args;
+    return vss_value_new_bool(false);
+#else
     // Runs shell ping command based on platform
     const char *host = args[0].as.string->chars;
     char cmd[512];
@@ -1328,6 +1458,7 @@ static VSS_Value builtin_network_ping(size_t arg_count, VSS_Value *args, bool *o
 #endif
     int res = vss_execute_cmd(cmd);
     return vss_value_new_bool(res == 0);
+#endif
 }
 
 // VSS Size built-in (generic list/map/string length helper)
@@ -1337,19 +1468,21 @@ static VSS_Value builtin_size(size_t arg_count, VSS_Value *args, bool *out_error
     }
     VSS_Value val = args[0];
     if (val.type == VSS_VAL_LIST) {
-        return vss_value_new_number(val.as.list->count);
+        return vss_value_new_number((double)val.as.list->count);
     } else if (val.type == VSS_VAL_MAP) {
-        return vss_value_new_number(val.as.map->count);
+        return vss_value_new_number((double)val.as.map->count);
     } else if (val.type == VSS_VAL_STRING) {
-        return vss_value_new_number(strlen(val.as.string->chars));
+        return vss_value_new_number((double)strlen(val.as.string->chars));
+    } else if (val.type == VSS_VAL_BUFFER) {
+        return vss_value_new_number((double)val.as.buffer->size);
     } else {
-        *out_error = true; *out_error_msg = safe_strdup("size of expects a list, map, or string"); return vss_value_new_empty();
+        *out_error = true; *out_error_msg = safe_strdup("size of expects a list, map, string, or buffer"); return vss_value_new_empty();
     }
 }
 
-extern VSS_VM *current_vm_instance;
-extern VSS_VM *vss_resume_vm;
-extern VSS_VM *vss_yield_target;
+extern VSS_THREAD_LOCAL VSS_VM *current_vm_instance;
+extern VSS_THREAD_LOCAL VSS_VM *vss_resume_vm;
+extern VSS_THREAD_LOCAL VSS_VM *vss_yield_target;
 
 static VSS_Value builtin_generator_create(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     if (arg_count < 1 || args[0].type != VSS_VAL_CLOSURE) {
@@ -1413,225 +1546,1548 @@ static VSS_Value builtin_generator_next(size_t arg_count, VSS_Value *args, bool 
     
     return ret_val;
 }
-#define MAX_ROUTES 100
-typedef struct {
-    char *path;
-    VSS_ObjClosure *handler;
-} VSS_Route;
 
-static VSS_Route registered_routes[MAX_ROUTES];
-static int registered_route_count = 0;
-
-static VSS_Value vss_call_closure(VSS_ObjClosure *closure, int arg_count, VSS_Value *args) {
-    VSS_VM *gen_vm = malloc(sizeof(VSS_VM));
-    VSS_VM *calling_vm = current_vm_instance;
-    VSS_Env *globals = calling_vm ? calling_vm->globals : NULL;
-    vss_vm_init(gen_vm, globals);
-    gen_vm->prev_vm_instance = calling_vm;
-    
-    // push closure
-    gen_vm->stack[0] = vss_value_new_closure(closure);
-    vss_value_retain(gen_vm->stack[0]);
-    
-    // push args
-    for (int i = 0; i < arg_count; i++) {
-        gen_vm->stack[i + 1] = args[i];
-        vss_value_retain(args[i]);
+static VSS_Value *gen_map_get(VSS_ValMap *m, const char *key) {
+    if (!m) return NULL;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            return &m->entries[i].value;
+        }
     }
-    gen_vm->stack_top = gen_vm->stack + arg_count + 1;
-    
-    VSS_CallFrame *frame = &gen_vm->frames[gen_vm->frame_count++];
-    frame->closure = closure;
-    frame->ip = closure->function->chunk.code;
-    frame->slots = gen_vm->stack;
-    
-    VSS_VM *prev_yield_target = vss_yield_target;
-    vss_resume_vm = gen_vm;
-    vss_yield_target = gen_vm;
-    current_vm_instance = gen_vm;
-    
-    vss_vm_run(NULL, NULL);
-    
-    vss_yield_target = prev_yield_target;
-    
-    VSS_Value ret_val = vss_value_new_empty();
-    if (gen_vm->stack_top > gen_vm->stack) {
-        ret_val = *(gen_vm->stack_top - 1);
-        vss_value_retain(ret_val);
-    }
-    
-    vss_vm_free(gen_vm);
-    free(gen_vm);
-    
-    current_vm_instance = calling_vm;
-    return ret_val;
+    return NULL;
 }
 
-static VSS_Value builtin_web_route(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
-    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_CLOSURE) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("web.route expects a string path and a closure handler.");
-        return vss_value_new_empty();
+static void gen_map_set(VSS_ValMap *m, const char *key, VSS_Value val) {
+    if (!m) return;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_retain(val);
+            vss_value_release(m->entries[i].value);
+            m->entries[i].value = val;
+            return;
+        }
     }
-    
-    if (registered_route_count >= MAX_ROUTES) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("Maximum registered routes exceeded.");
-        return vss_value_new_empty();
+    if (m->count >= m->capacity) {
+        size_t new_cap = m->capacity == 0 ? 4 : m->capacity * 2;
+        m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        m->capacity = new_cap;
     }
-    
-    const char *path = args[0].as.string->chars;
-    VSS_ObjClosure *handler = args[1].as.closure;
-    
-    // Store it
-    registered_routes[registered_route_count].path = safe_strdup(path);
-    registered_routes[registered_route_count].handler = handler;
-    // Retain closure reference so it doesn't get garbage collected
-    vss_value_retain(vss_value_new_closure(handler));
-    registered_route_count++;
-    
-    return vss_value_new_empty();
+    m->entries[m->count].key = safe_strdup(key);
+    vss_value_retain(val);
+    m->entries[m->count].value = val;
+    m->count++;
 }
 
-static VSS_Value builtin_web_serve(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
-    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+static VSS_Value builtin_await(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1) {
         *out_error = true;
-        *out_error_msg = safe_strdup("web.serve expects a port number.");
+        *out_error_msg = safe_strdup("await expects an argument.");
         return vss_value_new_empty();
     }
-    
-    int port = (int)args[0].as.number;
-    
-    if (!vss_network_init()) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("Failed to initialize network system.");
+    VSS_Value target = args[0];
+    if (target.type != VSS_VAL_INSTANCE || !target.as.instance || !target.as.instance->klass ||
+        strcmp(target.as.instance->klass->name, "Generator") != 0) {
+        vss_value_retain(target);
+        return target;
+    }
+
+    VSS_ValMap *fields = target.as.instance->fields;
+    VSS_Value *done_val = gen_map_get(fields, "_done");
+    if (done_val && done_val->type == VSS_VAL_BOOL && done_val->as.boolean) {
+        VSS_Value *res_val = gen_map_get(fields, "_result");
+        if (res_val) {
+            vss_value_retain(*res_val);
+            return *res_val;
+        }
         return vss_value_new_empty();
     }
 
-    VSS_Socket server_fd = vss_socket_create();
-    if (server_fd == VSS_INVALID_SOCKET) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("Failed to create socket.");
-        vss_network_cleanup();
+    VSS_Value *state_val = gen_map_get(fields, "_state");
+    if (!state_val || state_val->type != VSS_VAL_NUMBER) {
         return vss_value_new_empty();
     }
-    
-    if (!vss_socket_bind(server_fd, port)) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("Failed to bind socket.");
-        vss_socket_close(server_fd);
-        vss_network_cleanup();
+
+    VSS_VM *gen_vm = (VSS_VM *)(uintptr_t)state_val->as.number;
+    if (!gen_vm || gen_vm->frame_count == 0) {
         return vss_value_new_empty();
     }
-    
-    if (!vss_socket_listen(server_fd, 10)) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("Failed to listen on socket.");
-        vss_socket_close(server_fd);
-        vss_network_cleanup();
-        return vss_value_new_empty();
-    }
-    
-    printf("Starting VSS Web Server on port %d...\n", port);
-    
-    while (1) {
-        VSS_Socket client_fd = vss_socket_accept(server_fd);
-        if (client_fd == VSS_INVALID_SOCKET) continue;
-        
-        char buffer[2048];
-        int read_bytes = vss_socket_recv(client_fd, buffer, sizeof(buffer) - 1);
-        if (read_bytes <= 0) {
-            vss_socket_close(client_fd);
+
+    for (;;) {
+        gen_vm->prev_vm_instance = current_vm_instance;
+        vss_resume_vm = gen_vm;
+        vss_yield_target = gen_vm;
+        vss_vm_run(NULL, NULL);
+
+        if (gen_vm->yielded) {
+            VSS_Value yv = *(--gen_vm->stack_top);
+            vss_value_release(yv);
             continue;
         }
-        buffer[read_bytes] = '\0';
-        
-        char method[16], path[256];
-        if (sscanf(buffer, "%15s %255s", method, path) == 2) {
-            // Find handler for this path
-            VSS_ObjClosure *handler = NULL;
-            for (int i = 0; i < registered_route_count; i++) {
-                if (strcmp(registered_routes[i].path, path) == 0) {
-                    handler = registered_routes[i].handler;
-                    break;
-                }
-            }
-            
-            if (handler) {
-                size_t param_count = handler->function->param_count;
-                VSS_Value *h_args = NULL;
-                if (param_count > 0) {
-                    VSS_Value req_map = vss_value_new_map();
-                    VSS_ValMap *m = req_map.as.map;
-                    
-                    VSS_Value method_val = vss_value_new_string(method);
-                    VSS_Value path_val = vss_value_new_string(path);
-                    
-                    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * 2);
-                    m->entries[0].key = safe_strdup("method");
-                    m->entries[0].value = method_val;
-                    vss_value_retain(method_val);
-                    m->entries[1].key = safe_strdup("path");
-                    m->entries[1].value = path_val;
-                    vss_value_retain(path_val);
-                    m->count = 2;
-                    
-                    h_args = malloc(sizeof(VSS_Value) * 1);
-                    h_args[0] = req_map;
-                    
-                    vss_value_release(method_val);
-                    vss_value_release(path_val);
-                }
-                
-                VSS_Value res_val = vss_call_closure(handler, (int)param_count, h_args);
-                
-                if (h_args) {
-                    vss_value_release(h_args[0]);
-                    free(h_args);
-                }
-                
-                char *res_str = NULL;
-                if (res_val.type == VSS_VAL_STRING) {
-                    res_str = safe_strdup(res_val.as.string->chars);
-                } else {
-                    res_str = vss_value_to_string(res_val);
-                }
-                
-                char headers[512];
-                snprintf(headers, sizeof(headers), 
-                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", 
-                         strlen(res_str));
-                vss_socket_send(client_fd, headers, (int)strlen(headers));
-                vss_socket_send(client_fd, res_str, (int)strlen(res_str));
-                
-                free(res_str);
-                vss_value_release(res_val);
-            } else {
-                const char *res_404 = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRoute Not Found";
-                vss_socket_send(client_fd, res_404, (int)strlen(res_404));
-            }
-        }
-        vss_socket_close(client_fd);
+
+        VSS_Value ret_val = *(--gen_vm->stack_top);
+        vss_vm_free(gen_vm);
+        free(gen_vm);
+
+        gen_map_set(fields, "_done", vss_value_new_bool(true));
+        gen_map_set(fields, "_result", ret_val);
+        return ret_val;
     }
-    
-    vss_socket_close(server_fd);
-    vss_network_cleanup();
-    return vss_value_new_empty();
 }
 
+static VSS_Value builtin_async_gather(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_LIST) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("async_gather expects a list of async tasks.");
+        return vss_value_new_empty();
+    }
+    VSS_ValList *tasks = args[0].as.list;
+    size_t n = tasks->count;
+    VSS_Value res_list = vss_value_new_list();
+    if (n == 0) return res_list;
+
+    bool *done = (bool *)calloc(n, sizeof(bool));
+    VSS_Value *results = (VSS_Value *)malloc(sizeof(VSS_Value) * n);
+    for (size_t i = 0; i < n; i++) {
+        results[i] = vss_value_new_empty();
+    }
+
+    size_t remaining = n;
+    for (size_t i = 0; i < n; i++) {
+        VSS_Value t = tasks->items[i];
+        if (t.type != VSS_VAL_INSTANCE || !t.as.instance || !t.as.instance->klass ||
+            strcmp(t.as.instance->klass->name, "Generator") != 0) {
+            vss_value_retain(t);
+            results[i] = t;
+            done[i] = true;
+            remaining--;
+            continue;
+        }
+        VSS_Value *d = gen_map_get(t.as.instance->fields, "_done");
+        if (d && d->type == VSS_VAL_BOOL && d->as.boolean) {
+            VSS_Value *r = gen_map_get(t.as.instance->fields, "_result");
+            if (r) {
+                vss_value_retain(*r);
+                results[i] = *r;
+            }
+            done[i] = true;
+            remaining--;
+        }
+    }
+
+    while (remaining > 0) {
+        for (size_t i = 0; i < n; i++) {
+            if (done[i]) continue;
+            VSS_ValMap *fields = tasks->items[i].as.instance->fields;
+            VSS_Value *state_val = gen_map_get(fields, "_state");
+            if (!state_val || state_val->type != VSS_VAL_NUMBER) {
+                done[i] = true;
+                remaining--;
+                continue;
+            }
+            VSS_VM *gen_vm = (VSS_VM *)(uintptr_t)state_val->as.number;
+            if (!gen_vm || gen_vm->frame_count == 0) {
+                done[i] = true;
+                remaining--;
+                continue;
+            }
+            gen_vm->prev_vm_instance = current_vm_instance;
+            vss_resume_vm = gen_vm;
+            vss_yield_target = gen_vm;
+            vss_vm_run(NULL, NULL);
+
+            if (gen_vm->yielded) {
+                VSS_Value yv = *(--gen_vm->stack_top);
+                vss_value_release(yv);
+            } else {
+                VSS_Value ret_val = *(--gen_vm->stack_top);
+                vss_vm_free(gen_vm);
+                free(gen_vm);
+                gen_map_set(fields, "_done", vss_value_new_bool(true));
+                gen_map_set(fields, "_result", ret_val);
+                results[i] = ret_val;
+                done[i] = true;
+                remaining--;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        vss_val_list_append(res_list.as.list, results[i]);
+        vss_value_release(results[i]);
+    }
+    free(done);
+    free(results);
+    return res_list;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONTIGUOUS MEMORY BUFFERS
+// ─────────────────────────────────────────────────────────────────────────────
+static VSS_Value builtin_buffer_alloc(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_alloc expects a size number.");
+        return vss_value_new_empty();
+    }
+    size_t size = (size_t)args[0].as.number;
+    return vss_value_new_buffer(size);
+}
+
+static VSS_Value builtin_buffer_from_string(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__buffer_from_string expects a string.");
+        return vss_value_new_empty();
+    }
+    const char *str = args[0].as.string->chars;
+    size_t len = strlen(str);
+    return vss_value_new_buffer_from_data((const uint8_t*)str, len);
+}
+
+static VSS_Value builtin_buffer_to_string(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("__buffer_to_string expects a buffer.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    char *str = malloc(buf->size + 1);
+    if (buf->size > 0 && buf->data) {
+        memcpy(str, buf->data, buf->size);
+    }
+    str[buf->size] = '\0';
+    VSS_Value res = vss_value_new_string(str);
+    free(str);
+    return res;
+}
+
+static VSS_Value builtin_buffer_size(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("__buffer_size expects a buffer.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)args[0].as.buffer->size);
+}
+
+static VSS_Value builtin_buffer_get_u8(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_get_u8 expects buffer and offset.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset >= buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)buf->data[offset]);
+}
+
+static VSS_Value builtin_buffer_set_u8(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_set_u8 expects buffer, offset, and byte value.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset >= buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
+        return vss_value_new_empty();
+    }
+    buf->data[offset] = (uint8_t)((int)args[2].as.number & 0xFF);
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_buffer_get_u32(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_get_u32 expects buffer and offset.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset + 4 > buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 read.");
+        return vss_value_new_empty();
+    }
+    uint32_t val = 0;
+    memcpy(&val, buf->data + offset, 4);
+    return vss_value_new_number((double)val);
+}
+
+static VSS_Value builtin_buffer_set_u32(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_set_u32 expects buffer, offset, and u32 value.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset + 4 > buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 write.");
+        return vss_value_new_empty();
+    }
+    uint32_t val = (uint32_t)args[2].as.number;
+    memcpy(buf->data + offset, &val, 4);
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_buffer_get_f64(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_get_f64 expects buffer and offset.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset + sizeof(double) > buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 read.");
+        return vss_value_new_empty();
+    }
+    double val = 0.0;
+    memcpy(&val, buf->data + offset, sizeof(double));
+    return vss_value_new_number(val);
+}
+
+static VSS_Value builtin_buffer_set_f64(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_set_f64 expects buffer, offset, and f64 value.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t offset = (size_t)args[1].as.number;
+    if (offset + sizeof(double) > buf->size) {
+        *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 write.");
+        return vss_value_new_empty();
+    }
+    double val = args[2].as.number;
+    memcpy(buf->data + offset, &val, sizeof(double));
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_buffer_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_NUMBER || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__buffer_slice expects buffer, start, and length.");
+        return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t start = (size_t)args[1].as.number;
+    size_t len = (size_t)args[2].as.number;
+    if (start > buf->size) start = buf->size;
+    if (start + len > buf->size) len = buf->size - start;
+    return vss_value_new_buffer_from_data(buf->data + start, len);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DYNAMIC FOREIGN FUNCTION INTERFACE (FFI)
+// ─────────────────────────────────────────────────────────────────────────────
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+static VSS_Value builtin_ffi_load(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("FFI is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_ffi_find(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("FFI is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_ffi_call(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("FFI is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_ffi_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("FFI is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+#else
+static VSS_Value builtin_ffi_load(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__ffi_load expects library path string.");
+        return vss_value_new_empty();
+    }
+    const char *path = args[0].as.string->chars;
+    void *handle = NULL;
+#ifdef _WIN32
+    handle = (void*)LoadLibraryA(path);
+#else
+    handle = dlopen(path, RTLD_LAZY);
+#endif
+    if (!handle) {
+        *err = true; *msg = safe_strdup("Could not load dynamic library.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)(uintptr_t)handle);
+}
+
+static VSS_Value builtin_ffi_find(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__ffi_find expects library handle and symbol name string.");
+        return vss_value_new_empty();
+    }
+    uintptr_t raw_handle = (uintptr_t)args[0].as.number;
+    if (raw_handle == 0) {
+        *err = true; *msg = safe_strdup("__ffi_find received null library handle.");
+        return vss_value_new_empty();
+    }
+    void *handle = (void*)raw_handle;
+    const char *sym = args[1].as.string->chars;
+    void *func_ptr = NULL;
+#ifdef _WIN32
+    func_ptr = (void*)GetProcAddress((HMODULE)handle, sym);
+#else
+    func_ptr = dlsym(handle, sym);
+#endif
+    if (!func_ptr) {
+        *err = true; *msg = safe_strdup("Symbol not found in library.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)(uintptr_t)func_ptr);
+}
+
+typedef union {
+    uintptr_t u;
+    double d;
+} VssFfiArg;
+
+#define VSS_FFI_T_0 uintptr_t
+#define VSS_FFI_T_1 double
+#define VSS_FFI_V_0(a, i) (a)[i].u
+#define VSS_FFI_V_1(a, i) (a)[i].d
+
+#define VSS_FFI_CASE_EX(ret_t, fn, a, b0, b1, b2, b3, b4, b5) \
+    case ((b0) | ((b1)<<1) | ((b2)<<2) | ((b3)<<3) | ((b4)<<4) | ((b5)<<5)): { \
+        typedef ret_t (*fn_t)(VSS_FFI_T_##b0, VSS_FFI_T_##b1, VSS_FFI_T_##b2, VSS_FFI_T_##b3, VSS_FFI_T_##b4, VSS_FFI_T_##b5); \
+        fn_t f_ = NULL; memcpy(&f_, &(fn), sizeof(f_)); \
+        return f_(VSS_FFI_V_##b0(a,0), VSS_FFI_V_##b1(a,1), VSS_FFI_V_##b2(a,2), VSS_FFI_V_##b3(a,3), VSS_FFI_V_##b4(a,4), VSS_FFI_V_##b5(a,5)); \
+    }
+
+#define VSS_FFI_16(ret_t, fn, a, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,0,0,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,0,0,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,1,0,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,1,0,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,0,1,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,0,1,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,1,1,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,1,1,0, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,0,0,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,0,0,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,1,0,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,1,0,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,0,1,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,0,1,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 0,1,1,1, b4, b5) \
+    VSS_FFI_CASE_EX(ret_t, fn, a, 1,1,1,1, b4, b5)
+
+#define VSS_FFI_64(ret_t, fn, a) \
+    VSS_FFI_16(ret_t, fn, a, 0, 0) \
+    VSS_FFI_16(ret_t, fn, a, 1, 0) \
+    VSS_FFI_16(ret_t, fn, a, 0, 1) \
+    VSS_FFI_16(ret_t, fn, a, 1, 1)
+
+static uintptr_t ffi_call_int_mask(void *fn, int mask, const VssFfiArg *a) {
+    switch (mask & 0x3F) {
+        VSS_FFI_64(uintptr_t, fn, a)
+    }
+    return 0;
+}
+
+static double ffi_call_double_mask(void *fn, int mask, const VssFfiArg *a) {
+    switch (mask & 0x3F) {
+        VSS_FFI_64(double, fn, a)
+    }
+    return 0.0;
+}
+
+#undef VSS_FFI_64
+#undef VSS_FFI_16
+#undef VSS_FFI_CASE_EX
+#undef VSS_FFI_V_1
+#undef VSS_FFI_V_0
+#undef VSS_FFI_T_1
+#undef VSS_FFI_T_0
+
+static VSS_Value builtin_ffi_call(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__ffi_call expects function pointer, return type ('void'|'int'|'double'|'string'|'pointer'), optional args list, and optional arg types list.");
+        return vss_value_new_empty();
+    }
+    uintptr_t raw_fn = (uintptr_t)args[0].as.number;
+    if (raw_fn == 0) {
+        *err = true; *msg = safe_strdup("__ffi_call received null function pointer.");
+        return vss_value_new_empty();
+    }
+    void *fn = (void*)raw_fn;
+    const char *ret_type = args[1].as.string->chars;
+
+    VSS_ValList *arg_types = NULL;
+    if (arg_count >= 4 && args[3].type == VSS_VAL_LIST) {
+        arg_types = args[3].as.list;
+    }
+
+    VssFfiArg c_args[6];
+    memset(c_args, 0, sizeof(c_args));
+    int double_mask = 0;
+
+    if (arg_count >= 3 && args[2].type == VSS_VAL_LIST) {
+        VSS_ValList *list = args[2].as.list;
+        if (list->count > 6) {
+            *err = true; *msg = safe_strdup("__ffi_call supports at most 6 arguments.");
+            return vss_value_new_empty();
+        }
+        int num_c_args = (int)list->count;
+        for (int i = 0; i < num_c_args; i++) {
+            VSS_Value item = list->items[i];
+            const char *tname = (arg_types && (size_t)i < arg_types->count && arg_types->items[i].type == VSS_VAL_STRING)
+                                    ? arg_types->items[i].as.string->chars
+                                    : NULL;
+            if (tname && (strcmp(tname, "double") == 0 || strcmp(tname, "f64") == 0)) {
+                double_mask |= (1 << i);
+                c_args[i].d = (item.type == VSS_VAL_NUMBER) ? item.as.number : 0.0;
+            } else if (item.type == VSS_VAL_NUMBER) {
+                c_args[i].u = (uintptr_t)(intptr_t)item.as.number;
+            } else if (item.type == VSS_VAL_STRING) {
+                c_args[i].u = (uintptr_t)item.as.string->chars;
+            } else if (item.type == VSS_VAL_BUFFER) {
+                c_args[i].u = (uintptr_t)item.as.buffer->data;
+            } else if (item.type == VSS_VAL_BOOL) {
+                c_args[i].u = item.as.boolean ? 1 : 0;
+            } else {
+                c_args[i].u = 0;
+            }
+        }
+    }
+
+    if (strcmp(ret_type, "double") == 0) {
+        double d_res = ffi_call_double_mask(fn, double_mask, c_args);
+        return vss_value_new_number(d_res);
+    } else if (strcmp(ret_type, "string") == 0) {
+        uintptr_t ptr_res = ffi_call_int_mask(fn, double_mask, c_args);
+        if (!ptr_res) return vss_value_new_empty();
+        return vss_value_new_string((const char*)ptr_res);
+    } else if (strcmp(ret_type, "void") == 0) {
+        ffi_call_int_mask(fn, double_mask, c_args);
+        return vss_value_new_empty();
+    } else {
+        uintptr_t int_res = ffi_call_int_mask(fn, double_mask, c_args);
+        return vss_value_new_number((double)(intptr_t)int_res);
+    }
+}
+
+static VSS_Value builtin_ffi_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__ffi_close expects library handle.");
+        return vss_value_new_empty();
+    }
+    uintptr_t raw_handle = (uintptr_t)args[0].as.number;
+    if (raw_handle == 0) {
+        *err = true; *msg = safe_strdup("__ffi_close received null library handle.");
+        return vss_value_new_empty();
+    }
+    void *handle = (void*)raw_handle;
+#ifdef _WIN32
+    FreeLibrary((HMODULE)handle);
+#else
+    dlclose(handle);
+#endif
+    return vss_value_new_bool(true);
+}
+#endif
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OS PROCESS & IPC PIPES
+// ─────────────────────────────────────────────────────────────────────────────
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+static VSS_Value builtin_process_spawn(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Process spawning is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_process_wait(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Process waiting is unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_pipe_create(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Pipes are unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_pipe_write(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Pipes are unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_pipe_read(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Pipes are unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+static VSS_Value builtin_pipe_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    *err = true; *msg = safe_strdup("Pipes are unavailable in explorer/WebAssembly mode.");
+    return vss_value_new_empty();
+}
+#else
+static VSS_Value builtin_process_spawn(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__process_spawn expects command string.");
+        return vss_value_new_empty();
+    }
+    const char *cmd = args[0].as.string->chars;
+#ifdef _WIN32
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    char cmd_buf[1024];
+    strncpy(cmd_buf, cmd, sizeof(cmd_buf) - 1);
+    cmd_buf[sizeof(cmd_buf) - 1] = '\0';
+    if (!CreateProcessA(NULL, cmd_buf, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        *err = true; *msg = safe_strdup("Failed to spawn process.");
+        return vss_value_new_empty();
+    }
+    CloseHandle(pi.hThread);
+    return vss_value_new_number((double)(uintptr_t)pi.hProcess);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    } else if (pid < 0) {
+        *err = true; *msg = safe_strdup("Failed to fork process.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)pid);
+#endif
+}
+
+static VSS_Value builtin_process_wait(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__process_wait expects process handle.");
+        return vss_value_new_empty();
+    }
+#ifdef _WIN32
+    HANDLE hProc = (HANDLE)(uintptr_t)args[0].as.number;
+    WaitForSingleObject(hProc, INFINITE);
+    DWORD exit_code = 0;
+    GetExitCodeProcess(hProc, &exit_code);
+    CloseHandle(hProc);
+    return vss_value_new_number((double)exit_code);
+#else
+    pid_t pid = (pid_t)args[0].as.number;
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return vss_value_new_number((double)exit_code);
+#endif
+}
+
+static VSS_Value builtin_pipe_create(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args; (void)err; (void)msg;
+#ifdef _WIN32
+    HANDLE hRead, hWrite;
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        *err = true; *msg = safe_strdup("Failed to create pipe.");
+        return vss_value_new_empty();
+    }
+    VSS_Value res = vss_value_new_list();
+    vss_val_list_append(res.as.list, vss_value_new_number((double)(uintptr_t)hRead));
+    vss_val_list_append(res.as.list, vss_value_new_number((double)(uintptr_t)hWrite));
+    return res;
+#else
+    int fds[2];
+    if (pipe(fds) != 0) {
+        *err = true; *msg = safe_strdup("Failed to create pipe.");
+        return vss_value_new_empty();
+    }
+    VSS_Value res = vss_value_new_list();
+    vss_val_list_append(res.as.list, vss_value_new_number((double)fds[0]));
+    vss_val_list_append(res.as.list, vss_value_new_number((double)fds[1]));
+    return res;
+#endif
+}
+
+static VSS_Value builtin_pipe_write(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pipe_write expects pipe handle and data (string or buffer).");
+        return vss_value_new_empty();
+    }
+    const uint8_t *data = NULL;
+    size_t len = 0;
+    if (args[1].type == VSS_VAL_STRING) {
+        data = (const uint8_t*)args[1].as.string->chars;
+        len = strlen(args[1].as.string->chars);
+    } else if (args[1].type == VSS_VAL_BUFFER) {
+        data = args[1].as.buffer->data;
+        len = args[1].as.buffer->size;
+    } else {
+        *err = true; *msg = safe_strdup("__pipe_write data must be string or buffer.");
+        return vss_value_new_empty();
+    }
+#ifdef _WIN32
+    HANDLE hWrite = (HANDLE)(uintptr_t)args[0].as.number;
+    DWORD written = 0;
+    if (!WriteFile(hWrite, data, (DWORD)len, &written, NULL)) {
+        *err = true; *msg = safe_strdup("Pipe write failed.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)written);
+#else
+    int fd = (int)args[0].as.number;
+    ssize_t written = write(fd, data, len);
+    if (written < 0) {
+        *err = true; *msg = safe_strdup("Pipe write failed.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)written);
+#endif
+}
+
+static VSS_Value builtin_pipe_read(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pipe_read expects pipe handle and max bytes number.");
+        return vss_value_new_empty();
+    }
+    size_t max_bytes = (size_t)args[1].as.number;
+    if (max_bytes == 0) max_bytes = 4096;
+    VSS_Value buf = vss_value_new_buffer(max_bytes);
+#ifdef _WIN32
+    HANDLE hRead = (HANDLE)(uintptr_t)args[0].as.number;
+    DWORD read_bytes = 0;
+    if (!ReadFile(hRead, buf.as.buffer->data, (DWORD)max_bytes, &read_bytes, NULL)) {
+        vss_value_release(buf);
+        return vss_value_new_empty();
+    }
+    buf.as.buffer->size = read_bytes;
+    return buf;
+#else
+    int fd = (int)args[0].as.number;
+    ssize_t read_bytes = read(fd, buf.as.buffer->data, max_bytes);
+    if (read_bytes <= 0) {
+        vss_value_release(buf);
+        return vss_value_new_empty();
+    }
+    buf.as.buffer->size = (size_t)read_bytes;
+    return buf;
+#endif
+}
+
+static VSS_Value builtin_pipe_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pipe_close expects pipe handle.");
+        return vss_value_new_empty();
+    }
+#ifdef _WIN32
+    HANDLE h = (HANDLE)(uintptr_t)args[0].as.number;
+    CloseHandle(h);
+#else
+    int fd = (int)args[0].as.number;
+    close(fd);
+#endif
+    return vss_value_new_bool(true);
+}
+#endif
+
+
+static VSS_Value builtin_gc_collect(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    (void)arg_count; (void)args; (void)out_error; (void)out_error_msg;
+    size_t collected = vss_gc_collect();
+    return vss_value_new_number((double)collected);
+}
+
+static VSS_Value builtin_bit_and(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_and expects 2 numbers"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t b = (uint32_t)(int64_t)args[1].as.number;
+    return vss_value_new_number((double)(a & b));
+}
+
+static VSS_Value builtin_bit_or(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_or expects 2 numbers"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t b = (uint32_t)(int64_t)args[1].as.number;
+    return vss_value_new_number((double)(a | b));
+}
+
+static VSS_Value builtin_bit_xor(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_xor expects 2 numbers"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t b = (uint32_t)(int64_t)args[1].as.number;
+    return vss_value_new_number((double)(a ^ b));
+}
+
+static VSS_Value builtin_bit_shl(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_shl expects 2 numbers"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t s = (uint32_t)args[1].as.number & 31u;
+    return vss_value_new_number((double)(a << s));
+}
+
+static VSS_Value builtin_bit_shr(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_shr expects 2 numbers"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t s = (uint32_t)args[1].as.number & 31u;
+    return vss_value_new_number((double)(a >> s));
+}
+
+static VSS_Value builtin_crc32(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("__crc32 expects buffer [, start, len]"); return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    size_t start = (arg_count >= 2 && args[1].type == VSS_VAL_NUMBER) ? (size_t)args[1].as.number : 0;
+    size_t len = (arg_count >= 3 && args[2].type == VSS_VAL_NUMBER) ? (size_t)args[2].as.number : (buf->size > start ? buf->size - start : 0);
+    if (start > buf->size) start = buf->size;
+    if (start + len > buf->size) len = buf->size - start;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf->data[start + i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+        }
+    }
+    return vss_value_new_number((double)(crc ^ 0xFFFFFFFFu));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OS WORKER THREADS & THREAD-SAFE SYNCHRONIZED CHANNELS
+// ─────────────────────────────────────────────────────────────────────────────
+static VSS_Mutex g_compile_mutex;
+static VSS_Mutex g_chan_table_mutex;
+static bool g_threading_init = false;
+
+static void ensure_threading_init(void) {
+    if (!g_threading_init) {
+        vss_mutex_init(&g_compile_mutex);
+        vss_mutex_init(&g_chan_table_mutex);
+        g_threading_init = true;
+    }
+}
+
+#define VSS_MAX_SYNC_CHANNELS 256
+
+typedef struct {
+    bool active;
+    VSS_Mutex lock;
+    char **items;
+    size_t head;
+    size_t tail;
+    size_t count;
+    size_t capacity;
+} VssSyncChannel;
+
+static VssSyncChannel g_sync_channels[VSS_MAX_SYNC_CHANNELS];
+
+static VssSyncChannel *get_sync_channel(int id) {
+    if (id < 0 || id >= VSS_MAX_SYNC_CHANNELS) return NULL;
+    if (!g_sync_channels[id].active) return NULL;
+    return &g_sync_channels[id];
+}
+
+static VSS_Value builtin_sync_channel_create(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    ensure_threading_init();
+    vss_mutex_lock(&g_chan_table_mutex);
+    int found = -1;
+    for (int i = 0; i < VSS_MAX_SYNC_CHANNELS; i++) {
+        if (!g_sync_channels[i].active) {
+            VssSyncChannel *ch = &g_sync_channels[i];
+            ch->active = true;
+            vss_mutex_init(&ch->lock);
+            ch->capacity = 16;
+            ch->items = (char **)malloc(sizeof(char *) * ch->capacity);
+            ch->head = 0;
+            ch->tail = 0;
+            ch->count = 0;
+            found = i;
+            break;
+        }
+    }
+    vss_mutex_unlock(&g_chan_table_mutex);
+    if (found < 0) {
+        *err = true; *msg = safe_strdup("Maximum number of sync channels reached.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)found);
+}
+
+static VSS_Value builtin_sync_channel_send(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__sync_channel_send expects channel id and value.");
+        return vss_value_new_empty();
+    }
+    int id = (int)args[0].as.number;
+    VssSyncChannel *ch = get_sync_channel(id);
+    if (!ch) {
+        *err = true; *msg = safe_strdup("Invalid or closed sync channel id.");
+        return vss_value_new_empty();
+    }
+    char *str = vss_value_to_string(args[1]);
+    vss_mutex_lock(&ch->lock);
+    if (ch->count >= ch->capacity) {
+        size_t new_cap = ch->capacity * 2;
+        char **new_items = (char **)malloc(sizeof(char *) * new_cap);
+        for (size_t i = 0; i < ch->count; i++) {
+            new_items[i] = ch->items[(ch->head + i) % ch->capacity];
+        }
+        free(ch->items);
+        ch->items = new_items;
+        ch->head = 0;
+        ch->tail = ch->count;
+        ch->capacity = new_cap;
+    }
+    ch->items[ch->tail] = str ? str : safe_strdup("");
+    ch->tail = (ch->tail + 1) % ch->capacity;
+    ch->count++;
+    vss_mutex_unlock(&ch->lock);
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_sync_channel_recv(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__sync_channel_recv expects channel id.");
+        return vss_value_new_empty();
+    }
+    int id = (int)args[0].as.number;
+    VssSyncChannel *ch = get_sync_channel(id);
+    if (!ch) {
+        *err = true; *msg = safe_strdup("Invalid or closed sync channel id.");
+        return vss_value_new_empty();
+    }
+    char *popped = NULL;
+    vss_mutex_lock(&ch->lock);
+    if (ch->count > 0) {
+        popped = ch->items[ch->head];
+        ch->items[ch->head] = NULL;
+        ch->head = (ch->head + 1) % ch->capacity;
+        ch->count--;
+    }
+    vss_mutex_unlock(&ch->lock);
+    if (!popped) return vss_value_new_empty();
+    VSS_Value res = vss_value_new_string(popped);
+    free(popped);
+    return res;
+}
+
+static VSS_Value builtin_sync_channel_count(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__sync_channel_count expects channel id.");
+        return vss_value_new_empty();
+    }
+    int id = (int)args[0].as.number;
+    VssSyncChannel *ch = get_sync_channel(id);
+    if (!ch) {
+        *err = true; *msg = safe_strdup("Invalid or closed sync channel id.");
+        return vss_value_new_empty();
+    }
+    vss_mutex_lock(&ch->lock);
+    size_t c = ch->count;
+    vss_mutex_unlock(&ch->lock);
+    return vss_value_new_number((double)c);
+}
+
+static VSS_Value builtin_sync_channel_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__sync_channel_close expects channel id.");
+        return vss_value_new_empty();
+    }
+    int id = (int)args[0].as.number;
+    vss_mutex_lock(&g_chan_table_mutex);
+    VssSyncChannel *ch = get_sync_channel(id);
+    if (!ch) {
+        vss_mutex_unlock(&g_chan_table_mutex);
+        *err = true; *msg = safe_strdup("Invalid or already closed sync channel id.");
+        return vss_value_new_empty();
+    }
+    vss_mutex_lock(&ch->lock);
+    for (size_t i = 0; i < ch->count; i++) {
+        free(ch->items[(ch->head + i) % ch->capacity]);
+    }
+    free(ch->items);
+    ch->items = NULL;
+    ch->count = 0;
+    ch->active = false;
+    vss_mutex_unlock(&ch->lock);
+    vss_mutex_destroy(&ch->lock);
+    vss_mutex_unlock(&g_chan_table_mutex);
+    return vss_value_new_bool(true);
+}
+
+typedef struct {
+    char *source;
+    char *arg_str;
+    VSS_Thread thread;
+    bool success;
+} VssWorkerCtx;
+
+void vss_register_builtins(VSS_Env *env);
+
+static void vss_worker_thread_fn(void *param) {
+    VssWorkerCtx *ctx = (VssWorkerCtx *)param;
+    ctx->success = false;
+
+    vss_compile_lock();
+    VSS_Env *worker_env = vss_env_new(NULL);
+    vss_register_builtins(worker_env);
+    VSS_Value arg_val = vss_value_new_string(ctx->arg_str ? ctx->arg_str : "");
+    vss_env_define(worker_env, "THREAD_ARG", arg_val);
+    vss_value_release(arg_val);
+
+    vss_current_source = ctx->source;
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, ctx->source);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    VSS_Block ast = vss_parse_program(&parser);
+    VSS_ObjFunction *fn = NULL;
+    if (!parser.had_error && vss_semantic_analyze(ast)) {
+        fn = vss_compile_program(ast);
+    }
+    vss_block_free(ast);
+    vss_current_source = NULL;
+    vss_compile_unlock();
+
+    if (fn) {
+        ctx->success = vss_vm_run(fn, worker_env);
+        vss_function_release(fn);
+    }
+    vss_env_release(worker_env);
+    vss_gc_collect();
+}
+
+static VSS_Value builtin_thread_spawn(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__thread_spawn expects source code string and optional arg string.");
+        return vss_value_new_empty();
+    }
+    ensure_threading_init();
+    VssWorkerCtx *ctx = (VssWorkerCtx *)malloc(sizeof(VssWorkerCtx));
+    if (!ctx) {
+        *err = true; *msg = safe_strdup("Out of memory allocating worker thread context.");
+        return vss_value_new_empty();
+    }
+    ctx->source = safe_strdup(args[0].as.string->chars);
+    ctx->arg_str = (arg_count >= 2) ? vss_value_to_string(args[1]) : safe_strdup("");
+    ctx->success = false;
+
+    if (!vss_thread_create(&ctx->thread, vss_worker_thread_fn, ctx)) {
+        free(ctx->source);
+        free(ctx->arg_str);
+        free(ctx);
+        *err = true; *msg = safe_strdup("Failed to spawn OS worker thread.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)(uintptr_t)ctx);
+}
+
+static VSS_Value builtin_thread_join(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__thread_join expects thread handle.");
+        return vss_value_new_empty();
+    }
+    uintptr_t raw = (uintptr_t)args[0].as.number;
+    if (raw == 0) {
+        *err = true; *msg = safe_strdup("__thread_join received null thread handle.");
+        return vss_value_new_empty();
+    }
+    VssWorkerCtx *ctx = (VssWorkerCtx *)raw;
+    bool joined = vss_thread_join(ctx->thread);
+    bool ok = joined && ctx->success;
+    free(ctx->source);
+    free(ctx->arg_str);
+    free(ctx);
+    return vss_value_new_bool(ok);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NATIVE TCP SOCKETS
+// ─────────────────────────────────────────────────────────────────────────────
+static bool g_net_initialized = false;
+static void ensure_net_init(void) {
+    if (!g_net_initialized) {
+        vss_network_init();
+        g_net_initialized = true;
+    }
+}
+
+static VSS_Value builtin_socket_listen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_listen expects port number and optional backlog.");
+        return vss_value_new_empty();
+    }
+    int port = (int)args[0].as.number;
+    int backlog = (arg_count >= 2 && args[1].type == VSS_VAL_NUMBER) ? (int)args[1].as.number : 64;
+    ensure_net_init();
+    VSS_Socket sock = vss_socket_create();
+    if (sock == VSS_INVALID_SOCKET) {
+        *err = true; *msg = safe_strdup("Failed to create TCP socket.");
+        return vss_value_new_empty();
+    }
+    if (!vss_socket_bind(sock, port) || !vss_socket_listen(sock, backlog)) {
+        vss_socket_close(sock);
+        *err = true; *msg = safe_strdup("Failed to bind or listen on TCP port.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)(uintptr_t)sock);
+}
+
+static VSS_Value builtin_socket_accept(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_accept expects server socket handle.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket srv = (VSS_Socket)(uintptr_t)args[0].as.number;
+    VSS_Socket cli = vss_socket_accept(srv);
+    if (cli == VSS_INVALID_SOCKET) return vss_value_new_number(-1);
+    return vss_value_new_number((double)(uintptr_t)cli);
+}
+
+static VSS_Value builtin_socket_connect(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_connect expects host string and port number.");
+        return vss_value_new_empty();
+    }
+    ensure_net_init();
+    VSS_Socket sock = vss_socket_connect(args[0].as.string->chars, (int)args[1].as.number);
+    if (sock == VSS_INVALID_SOCKET) {
+        *err = true; *msg = safe_strdup("Failed to connect to TCP host.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)(uintptr_t)sock);
+}
+
+static VSS_Value builtin_socket_send(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_send expects socket handle and string/buffer.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
+    const char *data = NULL;
+    int len = 0;
+    if (args[1].type == VSS_VAL_STRING) {
+        data = args[1].as.string->chars;
+        len = (int)strlen(data);
+    } else if (args[1].type == VSS_VAL_BUFFER) {
+        data = (const char *)args[1].as.buffer->data;
+        len = (int)args[1].as.buffer->size;
+    } else {
+        *err = true; *msg = safe_strdup("__socket_send expects string or buffer payload.");
+        return vss_value_new_empty();
+    }
+    int sent = vss_socket_send(sock, data, len);
+    return vss_value_new_number((double)sent);
+}
+
+static VSS_Value builtin_socket_recv(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_recv expects socket handle and optional max bytes.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
+    int max_bytes = (arg_count >= 2 && args[1].type == VSS_VAL_NUMBER) ? (int)args[1].as.number : 8192;
+    if (max_bytes <= 0) max_bytes = 8192;
+    if (max_bytes > 1048576) max_bytes = 1048576;
+    char *buf = (char *)malloc((size_t)max_bytes + 1);
+    if (!buf) {
+        *err = true; *msg = safe_strdup("Out of memory in __socket_recv.");
+        return vss_value_new_empty();
+    }
+    int n = vss_socket_recv(sock, buf, max_bytes);
+    if (n <= 0) {
+        free(buf);
+        return vss_value_new_string("");
+    }
+    buf[n] = '\0';
+    VSS_Value res = vss_value_new_string(buf);
+    free(buf);
+    return res;
+}
+
+static VSS_Value builtin_socket_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_close expects socket handle.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
+    vss_socket_close(sock);
+    return vss_value_new_bool(true);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STREAMING FILE HANDLES (THREAD-SAFE SLOT TABLE)
+// ─────────────────────────────────────────────────────────────────────────────
+#define VSS_MAX_FILE_HANDLES 256
+static FILE *g_file_handles[VSS_MAX_FILE_HANDLES] = {0};
+static VSS_Mutex g_file_table_mutex;
+static bool g_file_table_init = false;
+
+static void ensure_file_table_init(void) {
+    if (!g_file_table_init) {
+        vss_mutex_init(&g_file_table_mutex);
+        g_file_table_init = true;
+    }
+}
+
+static VSS_Value builtin_file_open(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__file_open expects path and mode ('r', 'w', 'a').");
+        return vss_value_new_empty();
+    }
+    ensure_file_table_init();
+    const char *path = args[0].as.string->chars;
+    const char *mode = args[1].as.string->chars;
+    FILE *fp = fopen(path, mode);
+    if (!fp) {
+        *err = true; *msg = safe_strdup("Could not open file stream.");
+        return vss_value_new_empty();
+    }
+    vss_mutex_lock(&g_file_table_mutex);
+    int slot = -1;
+    for (int i = 0; i < VSS_MAX_FILE_HANDLES; i++) {
+        if (!g_file_handles[i]) {
+            g_file_handles[i] = fp;
+            slot = i;
+            break;
+        }
+    }
+    vss_mutex_unlock(&g_file_table_mutex);
+    if (slot < 0) {
+        fclose(fp);
+        *err = true; *msg = safe_strdup("Maximum open file streams reached.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)slot);
+}
+
+static VSS_Value builtin_file_read_line(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__file_read_line expects file handle.");
+        return vss_value_new_empty();
+    }
+    int slot = (int)args[0].as.number;
+    if (slot < 0 || slot >= VSS_MAX_FILE_HANDLES || !g_file_handles[slot]) {
+        *err = true; *msg = safe_strdup("Invalid or closed file handle.");
+        return vss_value_new_empty();
+    }
+    FILE *fp = g_file_handles[slot];
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { *err = true; *msg = safe_strdup("Out of memory."); return vss_value_new_empty(); }
+    int ch;
+    while ((ch = fgetc(fp)) != EOF) {
+        if (ch == '\n') break;
+        if (ch == '\r') continue;
+        if (len + 2 >= cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) { free(buf); *err = true; *msg = safe_strdup("Out of memory."); return vss_value_new_empty(); }
+            buf = nb;
+        }
+        buf[len++] = (char)ch;
+    }
+    if (len == 0 && ch == EOF) {
+        free(buf);
+        return vss_value_new_empty();
+    }
+    buf[len] = '\0';
+    VSS_Value res = vss_value_new_string(buf);
+    free(buf);
+    return res;
+}
+
+static VSS_Value builtin_file_write_str(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__file_write_str expects file handle and string.");
+        return vss_value_new_empty();
+    }
+    int slot = (int)args[0].as.number;
+    if (slot < 0 || slot >= VSS_MAX_FILE_HANDLES || !g_file_handles[slot]) {
+        *err = true; *msg = safe_strdup("Invalid or closed file handle.");
+        return vss_value_new_empty();
+    }
+    const char *s = args[1].as.string->chars;
+    size_t len = strlen(s);
+    size_t written = fwrite(s, 1, len, g_file_handles[slot]);
+    return vss_value_new_number((double)written);
+}
+
+static VSS_Value builtin_file_close(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__file_close expects file handle.");
+        return vss_value_new_empty();
+    }
+    int slot = (int)args[0].as.number;
+    ensure_file_table_init();
+    vss_mutex_lock(&g_file_table_mutex);
+    if (slot < 0 || slot >= VSS_MAX_FILE_HANDLES || !g_file_handles[slot]) {
+        vss_mutex_unlock(&g_file_table_mutex);
+        return vss_value_new_bool(false);
+    }
+    fclose(g_file_handles[slot]);
+    g_file_handles[slot] = NULL;
+    vss_mutex_unlock(&g_file_table_mutex);
+    return vss_value_new_bool(true);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST-QUANTUM CRYPTOGRAPHY (FIPS 202 / FIPS 203 ML-KEM-768 / PQ-SIG / PQ-AEAD)
+// ─────────────────────────────────────────────────────────────────────────────
+static void pqc_map_set_str(VSS_ValMap *m, const char *key, const char *val_str) {
+    VSS_Value v = vss_value_new_string(val_str);
+    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
+    m->entries[m->count].key = safe_strdup(key);
+    m->entries[m->count].value = v;
+    vss_value_retain(v);
+    m->count++;
+    vss_value_release(v);
+}
+
+static VSS_Value builtin_crypto_sha3_256(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("sha3_256 expects text string"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t digest[32];
+    char hex[65];
+    vss_sha3_256((const uint8_t *)text, strlen(text), digest);
+    vss_hex_encode(digest, 32, hex);
+    return vss_value_new_string(hex);
+}
+
+static VSS_Value builtin_crypto_sha3_512(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("sha3_512 expects text string"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t digest[64];
+    char hex[129];
+    vss_sha3_512((const uint8_t *)text, strlen(text), digest);
+    vss_hex_encode(digest, 64, hex);
+    return vss_value_new_string(hex);
+}
+
+static VSS_Value builtin_crypto_random_hex(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("random_hex expects byte count"); return vss_value_new_empty();
+    }
+    int n = (int)args[0].as.number;
+    if (n <= 0 || n > 4096) {
+        *err = true; *msg = safe_strdup("random_hex byte count must be 1..4096"); return vss_value_new_empty();
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)n);
+    char *hex = (char *)malloc((size_t)n * 2 + 1);
+    if (!buf || !hex || !vss_csprng(buf, (size_t)n)) {
+        free(buf); free(hex);
+        *err = true; *msg = safe_strdup("CSPRNG failure"); return vss_value_new_empty();
+    }
+    vss_hex_encode(buf, (size_t)n, hex);
+    VSS_Value res = vss_value_new_string(hex);
+    free(buf); free(hex);
+    return res;
+}
+
+static VSS_Value builtin_pqc_kem_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    uint8_t pk[VSS_MLKEM768_PK_BYTES], sk[VSS_MLKEM768_SK_BYTES];
+    if (!vss_mlkem768_keygen(pk, sk)) {
+        *err = true; *msg = safe_strdup("ML-KEM-768 keygen failed"); return vss_value_new_empty();
+    }
+    char *pk_hex = (char *)malloc(VSS_MLKEM768_PK_BYTES * 2 + 1);
+    char *sk_hex = (char *)malloc(VSS_MLKEM768_SK_BYTES * 2 + 1);
+    vss_hex_encode(pk, VSS_MLKEM768_PK_BYTES, pk_hex);
+    vss_hex_encode(sk, VSS_MLKEM768_SK_BYTES, sk_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    free(pk_hex); free(sk_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_kem_encaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_kem_encaps expects public_key hex"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLKEM768_PK_BYTES], ct[VSS_MLKEM768_CT_BYTES], ss[VSS_MLKEM768_SS_BYTES];
+    if (!vss_hex_decode(args[0].as.string->chars, pk, VSS_MLKEM768_PK_BYTES)) {
+        *err = true; *msg = safe_strdup("Invalid ML-KEM-768 public_key hex"); return vss_value_new_empty();
+    }
+    if (!vss_mlkem768_encaps(ct, ss, pk)) {
+        *err = true; *msg = safe_strdup("ML-KEM-768 encaps failed"); return vss_value_new_empty();
+    }
+    char *ct_hex = (char *)malloc(VSS_MLKEM768_CT_BYTES * 2 + 1);
+    char ss_hex[VSS_MLKEM768_SS_BYTES * 2 + 1];
+    vss_hex_encode(ct, VSS_MLKEM768_CT_BYTES, ct_hex);
+    vss_hex_encode(ss, VSS_MLKEM768_SS_BYTES, ss_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
+    pqc_map_set_str(m.as.map, "shared_secret", ss_hex);
+    free(ct_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_kem_decaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_kem_decaps expects ciphertext hex and secret_key hex"); return vss_value_new_empty();
+    }
+    uint8_t ct[VSS_MLKEM768_CT_BYTES], sk[VSS_MLKEM768_SK_BYTES], ss[VSS_MLKEM768_SS_BYTES];
+    if (!vss_hex_decode(args[0].as.string->chars, ct, VSS_MLKEM768_CT_BYTES) ||
+        !vss_hex_decode(args[1].as.string->chars, sk, VSS_MLKEM768_SK_BYTES)) {
+        *err = true; *msg = safe_strdup("Invalid ML-KEM-768 ciphertext or secret_key hex"); return vss_value_new_empty();
+    }
+    vss_mlkem768_decaps(ss, ct, sk);
+    char ss_hex[VSS_MLKEM768_SS_BYTES * 2 + 1];
+    vss_hex_encode(ss, VSS_MLKEM768_SS_BYTES, ss_hex);
+    return vss_value_new_string(ss_hex);
+}
+
+static VSS_Value builtin_pqc_sign_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    uint8_t pk[VSS_PQSIG_PK_BYTES], sk[VSS_PQSIG_SK_BYTES];
+    if (!vss_pqsig_keygen(pk, sk)) {
+        *err = true; *msg = safe_strdup("PQ signature keygen failed"); return vss_value_new_empty();
+    }
+    char pk_hex[VSS_PQSIG_PK_BYTES * 2 + 1], sk_hex[VSS_PQSIG_SK_BYTES * 2 + 1];
+    vss_hex_encode(pk, VSS_PQSIG_PK_BYTES, pk_hex);
+    vss_hex_encode(sk, VSS_PQSIG_SK_BYTES, sk_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_sign(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_sign expects message string and secret_key hex"); return vss_value_new_empty();
+    }
+    uint8_t sk[VSS_PQSIG_SK_BYTES];
+    if (!vss_hex_decode(args[1].as.string->chars, sk, VSS_PQSIG_SK_BYTES)) {
+        *err = true; *msg = safe_strdup("Invalid PQ signing secret_key hex"); return vss_value_new_empty();
+    }
+    uint8_t *sig = (uint8_t *)malloc(VSS_PQSIG_SIG_BYTES);
+    char *sig_hex = (char *)malloc(VSS_PQSIG_SIG_BYTES * 2 + 1);
+    if (!sig || !sig_hex) { free(sig); free(sig_hex); *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty(); }
+    const char *m = args[0].as.string->chars;
+    if (!vss_pqsig_sign(sig, (const uint8_t *)m, strlen(m), sk)) {
+        free(sig); free(sig_hex); *err = true; *msg = safe_strdup("PQ sign failed"); return vss_value_new_empty();
+    }
+    vss_hex_encode(sig, VSS_PQSIG_SIG_BYTES, sig_hex);
+    VSS_Value res = vss_value_new_string(sig_hex);
+    free(sig); free(sig_hex);
+    return res;
+}
+
+static VSS_Value builtin_pqc_verify(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_verify expects message, signature hex, and public_key hex"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_PQSIG_PK_BYTES];
+    if (!vss_hex_decode(args[2].as.string->chars, pk, VSS_PQSIG_PK_BYTES)) {
+        return vss_value_new_bool(false);
+    }
+    uint8_t *sig = (uint8_t *)malloc(VSS_PQSIG_SIG_BYTES);
+    if (!sig) return vss_value_new_bool(false);
+    if (!vss_hex_decode(args[1].as.string->chars, sig, VSS_PQSIG_SIG_BYTES)) {
+        free(sig);
+        return vss_value_new_bool(false);
+    }
+    const char *m = args[0].as.string->chars;
+    bool ok = vss_pqsig_verify(sig, (const uint8_t *)m, strlen(m), pk);
+    free(sig);
+    return vss_value_new_bool(ok);
+}
+
+static VSS_Value builtin_pqc_encrypt(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_encrypt expects 32-byte key hex, plaintext, and optional aad"); return vss_value_new_empty();
+    }
+    uint8_t key[32], nonce[24], tag[32];
+    if (!vss_hex_decode(args[0].as.string->chars, key, 32) || !vss_csprng(nonce, 24)) {
+        *err = true; *msg = safe_strdup("Invalid key hex (expected 64 hex chars) or CSPRNG error"); return vss_value_new_empty();
+    }
+    const char *pt = args[1].as.string->chars;
+    size_t pt_len = strlen(pt);
+    const char *aad = (arg_count >= 3 && args[2].type == VSS_VAL_STRING) ? args[2].as.string->chars : "";
+    uint8_t *ct = pt_len ? (uint8_t *)malloc(pt_len) : NULL;
+    char *ct_hex = (char *)malloc(pt_len * 2 + 1);
+    if ((pt_len && !ct) || !ct_hex || !vss_pqaead_encrypt(key, nonce, (const uint8_t *)pt, pt_len, (const uint8_t *)aad, strlen(aad), ct, tag)) {
+        free(ct); free(ct_hex); *err = true; *msg = safe_strdup("PQ AEAD encrypt failed"); return vss_value_new_empty();
+    }
+    vss_hex_encode(ct, pt_len, ct_hex);
+    char nonce_hex[49], tag_hex[65];
+    vss_hex_encode(nonce, 24, nonce_hex);
+    vss_hex_encode(tag, 32, tag_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "nonce", nonce_hex);
+    pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
+    pqc_map_set_str(m.as.map, "tag", tag_hex);
+    free(ct); free(ct_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_decrypt(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 4 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING ||
+        args[2].type != VSS_VAL_STRING || args[3].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_decrypt expects key_hex, nonce_hex, ct_hex, tag_hex [, aad]"); return vss_value_new_empty();
+    }
+    uint8_t key[32], nonce[24], tag[32];
+    if (!vss_hex_decode(args[0].as.string->chars, key, 32) ||
+        !vss_hex_decode(args[1].as.string->chars, nonce, 24) ||
+        !vss_hex_decode(args[3].as.string->chars, tag, 32)) {
+        *err = true; *msg = safe_strdup("Invalid key, nonce, or tag hex"); return vss_value_new_empty();
+    }
+    const char *ct_hex = args[2].as.string->chars;
+    size_t ct_hex_len = strlen(ct_hex);
+    if (ct_hex_len % 2 != 0) {
+        *err = true; *msg = safe_strdup("Invalid ciphertext hex length"); return vss_value_new_empty();
+    }
+    size_t ct_len = ct_hex_len / 2;
+    uint8_t *ct = ct_len ? (uint8_t *)malloc(ct_len) : NULL;
+    char *pt = (char *)malloc(ct_len + 1);
+    if ((ct_len && !ct) || !pt || (ct_len && !vss_hex_decode(ct_hex, ct, ct_len))) {
+        free(ct); free(pt); *err = true; *msg = safe_strdup("Invalid ciphertext hex"); return vss_value_new_empty();
+    }
+    const char *aad = (arg_count >= 5 && args[4].type == VSS_VAL_STRING) ? args[4].as.string->chars : "";
+    bool ok = vss_pqaead_decrypt(key, nonce, ct, ct_len, (const uint8_t *)aad, strlen(aad), tag, (uint8_t *)pt);
+    free(ct);
+    if (!ok) {
+        free(pt);
+        *err = true; *msg = safe_strdup("PQ AEAD authentication tag verification failed");
+        return vss_value_new_empty();
+    }
+    pt[ct_len] = '\0';
+    VSS_Value res = vss_value_new_string(pt);
+    free(pt);
+    return res;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REGISTRATION
 // ─────────────────────────────────────────────────────────────────────────────
 void vss_register_builtins(VSS_Env *env) {
+    ensure_threading_init();
     vss_env_define(env, "__size", vss_value_new_native(builtin_size));
     vss_env_define(env, "__exists", vss_value_new_native(builtin_exists));
     vss_env_define(env, "__read", vss_value_new_native(builtin_read));
     vss_env_define(env, "__write", vss_value_new_native(builtin_write));
+    vss_env_define(env, "__read_bytes", vss_value_new_native(builtin_read_bytes));
+    vss_env_define(env, "__write_bytes", vss_value_new_native(builtin_write_bytes));
     vss_env_define(env, "__add", vss_value_new_native(builtin_add));
     vss_env_define(env, "__erase", vss_value_new_native(builtin_erase));
     vss_env_define(env, "__file_list", vss_value_new_native(builtin_file_list));
-    vss_env_define(env, "__make_dir", vss_value_new_native(builtin_make_dir));
 
     // Math
     vss_env_define(env, "__math_sin", vss_value_new_native(builtin_math_sin));
@@ -1691,382 +3147,128 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__network_resolve", vss_value_new_native(builtin_network_resolve));
     vss_env_define(env, "__network_ping", vss_value_new_native(builtin_network_ping));
 
-    // Web Server
-    vss_env_define(env, "__web_route", vss_value_new_native(builtin_web_route));
-    vss_env_define(env, "__web_serve", vss_value_new_native(builtin_web_serve));
-
-    // Generators
+    // Generators & Async/Await Event Loop
     vss_env_define(env, "__generator_create", vss_value_new_native(builtin_generator_create));
     vss_env_define(env, "__generator_next", vss_value_new_native(builtin_generator_next));
+    vss_env_define(env, "__await", vss_value_new_native(builtin_await));
+    vss_env_define(env, "async_gather", vss_value_new_native(builtin_async_gather));
+
+    // Contiguous Memory Buffers
+    vss_env_define(env, "__buffer_alloc", vss_value_new_native(builtin_buffer_alloc));
+    vss_env_define(env, "__buffer_from_string", vss_value_new_native(builtin_buffer_from_string));
+    vss_env_define(env, "__buffer_to_string", vss_value_new_native(builtin_buffer_to_string));
+    vss_env_define(env, "__buffer_size", vss_value_new_native(builtin_buffer_size));
+    vss_env_define(env, "__buffer_get_u8", vss_value_new_native(builtin_buffer_get_u8));
+    vss_env_define(env, "__buffer_set_u8", vss_value_new_native(builtin_buffer_set_u8));
+    vss_env_define(env, "__buffer_get_u32", vss_value_new_native(builtin_buffer_get_u32));
+    vss_env_define(env, "__buffer_set_u32", vss_value_new_native(builtin_buffer_set_u32));
+    vss_env_define(env, "__buffer_get_f64", vss_value_new_native(builtin_buffer_get_f64));
+    vss_env_define(env, "__buffer_set_f64", vss_value_new_native(builtin_buffer_set_f64));
+    vss_env_define(env, "__buffer_slice", vss_value_new_native(builtin_buffer_slice));
+
+    // Dynamic FFI
+    vss_env_define(env, "__ffi_load", vss_value_new_native(builtin_ffi_load));
+    vss_env_define(env, "__ffi_find", vss_value_new_native(builtin_ffi_find));
+    vss_env_define(env, "__ffi_call", vss_value_new_native(builtin_ffi_call));
+    vss_env_define(env, "__ffi_close", vss_value_new_native(builtin_ffi_close));
+
+    // OS Process & IPC Pipes
+    vss_env_define(env, "__process_spawn", vss_value_new_native(builtin_process_spawn));
+    vss_env_define(env, "__process_wait", vss_value_new_native(builtin_process_wait));
+    vss_env_define(env, "__pipe_create", vss_value_new_native(builtin_pipe_create));
+    vss_env_define(env, "__pipe_write", vss_value_new_native(builtin_pipe_write));
+    vss_env_define(env, "__pipe_read", vss_value_new_native(builtin_pipe_read));
+    vss_env_define(env, "__pipe_close", vss_value_new_native(builtin_pipe_close));
+
+    // Cycle-Detecting GC
+    vss_env_define(env, "__gc_collect", vss_value_new_native(builtin_gc_collect));
+
+    // Bitwise & CRC32 Primitives
+    vss_env_define(env, "__bit_and", vss_value_new_native(builtin_bit_and));
+    vss_env_define(env, "__bit_or", vss_value_new_native(builtin_bit_or));
+    vss_env_define(env, "__bit_xor", vss_value_new_native(builtin_bit_xor));
+    vss_env_define(env, "__bit_shl", vss_value_new_native(builtin_bit_shl));
+    vss_env_define(env, "__bit_shr", vss_value_new_native(builtin_bit_shr));
+    vss_env_define(env, "__crc32", vss_value_new_native(builtin_crc32));
+
+    // OS Worker Threads & Synchronized Channels
+    vss_env_define(env, "__thread_spawn", vss_value_new_native(builtin_thread_spawn));
+    vss_env_define(env, "__thread_join", vss_value_new_native(builtin_thread_join));
+    vss_env_define(env, "__sync_channel_create", vss_value_new_native(builtin_sync_channel_create));
+    vss_env_define(env, "__sync_channel_send", vss_value_new_native(builtin_sync_channel_send));
+    vss_env_define(env, "__sync_channel_recv", vss_value_new_native(builtin_sync_channel_recv));
+    vss_env_define(env, "__sync_channel_count", vss_value_new_native(builtin_sync_channel_count));
+    vss_env_define(env, "__sync_channel_close", vss_value_new_native(builtin_sync_channel_close));
+
+    // Native TCP Sockets & DB Close & High-Res Time
+    vss_env_define(env, "__socket_listen", vss_value_new_native(builtin_socket_listen));
+    vss_env_define(env, "__socket_accept", vss_value_new_native(builtin_socket_accept));
+    vss_env_define(env, "__socket_connect", vss_value_new_native(builtin_socket_connect));
+    vss_env_define(env, "__socket_send", vss_value_new_native(builtin_socket_send));
+    vss_env_define(env, "__socket_recv", vss_value_new_native(builtin_socket_recv));
+    vss_env_define(env, "__socket_close", vss_value_new_native(builtin_socket_close));
+    vss_env_define(env, "__db_close", vss_value_new_native(builtin_db_close));
+    vss_env_define(env, "__time_ms", vss_value_new_native(builtin_time_ms));
+
+    // Streaming File I/O
+    vss_env_define(env, "__file_open", vss_value_new_native(builtin_file_open));
+    vss_env_define(env, "__file_read_line", vss_value_new_native(builtin_file_read_line));
+    vss_env_define(env, "__file_write_str", vss_value_new_native(builtin_file_write_str));
+    vss_env_define(env, "__file_close", vss_value_new_native(builtin_file_close));
+
+    // Post-Quantum Cryptography (FIPS 202 / FIPS 203 ML-KEM-768 / PQ Signatures / PQ AEAD)
+    vss_env_define(env, "__crypto_sha3_256", vss_value_new_native(builtin_crypto_sha3_256));
+    vss_env_define(env, "__crypto_sha3_512", vss_value_new_native(builtin_crypto_sha3_512));
+    vss_env_define(env, "__crypto_random_hex", vss_value_new_native(builtin_crypto_random_hex));
+    vss_env_define(env, "__pqc_kem_keygen", vss_value_new_native(builtin_pqc_kem_keygen));
+    vss_env_define(env, "__pqc_kem_encaps", vss_value_new_native(builtin_pqc_kem_encaps));
+    vss_env_define(env, "__pqc_kem_decaps", vss_value_new_native(builtin_pqc_kem_decaps));
+    vss_env_define(env, "__pqc_sign_keygen", vss_value_new_native(builtin_pqc_sign_keygen));
+    vss_env_define(env, "__pqc_sign", vss_value_new_native(builtin_pqc_sign));
+    vss_env_define(env, "__pqc_verify", vss_value_new_native(builtin_pqc_verify));
+    vss_env_define(env, "__pqc_encrypt", vss_value_new_native(builtin_pqc_encrypt));
+    vss_env_define(env, "__pqc_decrypt", vss_value_new_native(builtin_pqc_decrypt));
 
     // Load VSS Standard Library
     static const char *stdlib_source =
-        "\n"
-        "note --- MODULE: math ---\n"
-        "namespace math\n"
-        "    note VSS Math Standard Library\n"
-        "    task sin needs x\n"
-        "        send __math_sin(x)\n"
+        "object Generator\n"
+        "    field _state\n"
+        "    field _done\n"
+        "    field _result\n"
+        "    task create needs state\n"
+        "        mine._state becomes state\n"
+        "        mine._done becomes no\n"
+        "        mine._result becomes empty\n"
         "    finish\n"
-        "\n"
-        "    task cos needs x\n"
-        "        send __math_cos(x)\n"
-        "    finish\n"
-        "\n"
-        "    task tan needs x\n"
-        "        send __math_tan(x)\n"
-        "    finish\n"
-        "\n"
-        "    task sqrt needs x\n"
-        "        send __math_sqrt(x)\n"
-        "    finish\n"
-        "\n"
-        "    task log needs x\n"
-        "        send __math_log(x)\n"
-        "    finish\n"
-        "\n"
-        "    task ceil needs x\n"
-        "        send __math_ceil(x)\n"
-        "    finish\n"
-        "\n"
-        "    task floor needs x\n"
-        "        send __math_floor(x)\n"
-        "    finish\n"
-        "\n"
-        "    task pow needs base, exp\n"
-        "        send __math_pow(base, exp)\n"
+        "    task next needs\n"
+        "        send __generator_next(mine._state)\n"
         "    finish\n"
         "finish\n"
         "\n"
-        "note --- MODULE: string ---\n"
-        "namespace string\n"
-        "    note VSS String Standard Library\n"
-        "    task length needs s\n"
-        "        send __string_length(s)\n"
+        "task map_list needs list, fn\n"
+        "    make res becomes []\n"
+        "    repeat each x in list\n"
+        "        put fn(x) into res\n"
         "    finish\n"
-        "\n"
-        "    task lower needs s\n"
-        "        send __string_lower(s)\n"
-        "    finish\n"
-        "\n"
-        "    task upper needs s\n"
-        "        send __string_upper(s)\n"
-        "    finish\n"
-        "\n"
-        "    task trim needs s\n"
-        "        send __string_trim(s)\n"
-        "    finish\n"
-        "\n"
-        "    task substring needs s, start, len\n"
-        "        send __string_substring(s, start, len)\n"
-        "    finish\n"
-        "\n"
-        "    task find needs s, sub\n"
-        "        send __string_find(s, sub)\n"
-        "    finish\n"
-        "\n"
-        "    task replace needs s, old, new\n"
-        "        send __string_replace(s, old, new)\n"
-        "    finish\n"
-        "\n"
-        "    task split needs s, sep\n"
-        "        send __string_split(s, sep)\n"
-        "    finish\n"
-        "\n"
-        "    task join needs list, sep\n"
-        "        send __string_join(list, sep)\n"
-        "    finish\n"
+        "    send res\n"
         "finish\n"
         "\n"
-        "note --- MODULE: collections ---\n"
-        "namespace collections\n"
-        "    note VSS Collections Standard Library\n"
-        "    shape Queue\n"
-        "        field items\n"
-        "        task init needs\n"
-        "            mine.items becomes []\n"
-        "        finish\n"
-        "        task push needs x\n"
-        "            put x into mine.items\n"
-        "        finish\n"
-        "        task pop needs\n"
-        "            when size of mine.items above 0\n"
-        "                make first becomes mine.items[0]\n"
-        "                note erase first element (simulated in dynamic list)\n"
-        "                send first\n"
-        "            finish\n"
-        "            send empty\n"
+        "task filter needs list, fn\n"
+        "    make res becomes []\n"
+        "    repeat each x in list\n"
+        "        when fn(x) same_as yes\n"
+        "            put x into res\n"
         "        finish\n"
         "    finish\n"
-        "\n"
-        "    shape Stack\n"
-        "        field items\n"
-        "        task init needs\n"
-        "            mine.items becomes []\n"
-        "        finish\n"
-        "        task push needs x\n"
-        "            put x into mine.items\n"
-        "        finish\n"
-        "        task pop needs\n"
-        "            make sz becomes size of mine.items\n"
-        "            when sz above 0\n"
-        "                make last becomes mine.items[sz - 1]\n"
-        "                send last\n"
-        "            finish\n"
-        "            send empty\n"
-        "        finish\n"
-        "    finish\n"
-        "\n"
-        "    task set_union needs s1, s2\n"
-        "        make union becomes {}\n"
-        "        repeat each x in s1\n"
-        "            put x into union\n"
-        "        finish\n"
-        "        repeat each x in s2\n"
-        "            put x into union\n"
-        "        finish\n"
-        "        send union\n"
-        "    finish\n"
+        "    send res\n"
         "finish\n"
         "\n"
-        "note --- MODULE: filesystem ---\n"
-        "namespace filesystem\n"
-        "    note VSS Filesystem Standard Library\n"
-        "    task exists_file needs path\n"
-        "        send __exists(path)\n"
+        "task reduce needs list, initial, fn\n"
+        "    make acc becomes initial\n"
+        "    repeat each x in list\n"
+        "        acc becomes fn(acc, x)\n"
         "    finish\n"
-        "\n"
-        "    task read_file needs path\n"
-        "        send __read(path)\n"
-        "    finish\n"
-        "\n"
-        "    task write_file needs path, content\n"
-        "        send __write(content, path)\n"
-        "    finish\n"
-        "\n"
-        "    task files needs dir\n"
-        "        send __file_list(dir)\n"
-        "    finish\n"
-        "\n"
-        "    task create_directory needs path\n"
-        "        send __make_dir(path)\n"
-        "    finish\n"
-        "\n"
-        "    task delete_file needs path\n"
-        "        send __erase(path)\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: json ---\n"
-        "namespace json\n"
-        "    note VSS JSON Standard Library\n"
-        "    task parse needs s\n"
-        "        send __json_parse(s)\n"
-        "    finish\n"
-        "\n"
-        "    task stringify needs v\n"
-        "        send __json_stringify(v)\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: xml ---\n"
-        "namespace xml\n"
-        "    note VSS XML Standard Library\n"
-        "    task parse_simple needs xml_str\n"
-        "        note Simple key-value XML parser\n"
-        "        make result becomes map []\n"
-        "        make lines becomes __string_split(xml_str, \"\\n\")\n"
-        "        repeat each line in lines\n"
-        "            make trimmed becomes __string_trim(line)\n"
-        "            when __string_find(trimmed, \"<\") same_as 0\n"
-        "                make closing becomes __string_find(trimmed, \">\")\n"
-        "                when closing above 0\n"
-        "                    make tag becomes __string_substring(trimmed, 1, closing - 1)\n"
-        "                    make closing_tag becomes \"</\" + tag + \">\"\n"
-        "                    make end_idx becomes __string_find(trimmed, closing_tag)\n"
-        "                    when end_idx above 0\n"
-        "                        make val_start becomes closing + 1\n"
-        "                        make val_len becomes end_idx - val_start\n"
-        "                        make val becomes __string_substring(trimmed, val_start, val_len)\n"
-        "                        put val into result[tag]\n"
-        "                    finish\n"
-        "                finish\n"
-        "            finish\n"
-        "        finish\n"
-        "        send result\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: yaml ---\n"
-        "namespace yaml\n"
-        "    note VSS YAML Standard Library\n"
-        "    task parse needs yaml_str\n"
-        "        make result becomes map []\n"
-        "        make lines becomes __string_split(yaml_str, \"\\n\")\n"
-        "        repeat each line in lines\n"
-        "            make trimmed becomes __string_trim(line)\n"
-        "            make colon_idx becomes __string_find(trimmed, \":\")\n"
-        "            when colon_idx above 0\n"
-        "                make key becomes __string_trim(__string_substring(trimmed, 0, colon_idx))\n"
-        "                make val becomes __string_trim(__string_substring(trimmed, colon_idx + 1, __string_length(trimmed) - colon_idx - 1))\n"
-        "                put val into result[key]\n"
-        "            finish\n"
-        "        finish\n"
-        "        send result\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: csv ---\n"
-        "namespace csv\n"
-        "    note VSS CSV Standard Library\n"
-        "    task parse needs csv_str\n"
-        "        make result becomes []\n"
-        "        make lines becomes __string_split(csv_str, \"\\n\")\n"
-        "        when size of lines above 0\n"
-        "            make headers becomes __string_split(lines[0], \",\")\n"
-        "            repeat each line in lines\n"
-        "                note Skip header line\n"
-        "                when line same_as lines[0]\n"
-        "                    skip\n"
-        "                finish\n"
-        "                make row becomes __string_split(line, \",\")\n"
-        "                when size of row same_as size of headers\n"
-        "                    make obj becomes map []\n"
-        "                    make i becomes 0\n"
-        "                    repeat each header in headers\n"
-        "                        put row[i] into obj[header]\n"
-        "                        i becomes i + 1\n"
-        "                    finish\n"
-        "                    put obj into result\n"
-        "                finish\n"
-        "            finish\n"
-        "        finish\n"
-        "        send result\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: http ---\n"
-        "namespace http\n"
-        "    note VSS HTTP Standard Library\n"
-        "    task request needs method, url, headers, body\n"
-        "        send __http_request(method, url, headers, body)\n"
-        "    finish\n"
-        "\n"
-        "    task get needs url\n"
-        "        send request(\"GET\", url, map [], \"\")\n"
-        "    finish\n"
-        "\n"
-        "    task post needs url, body\n"
-        "        send request(\"POST\", url, map [ \"Content-Type\": \"application/json\" ], body)\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: database ---\n"
-        "namespace database\n"
-        "    note VSS Database Unified ORM & Driver Library\n"
-        "    task open needs filepath\n"
-        "        send __db_open(filepath)\n"
-        "    finish\n"
-        "\n"
-        "    task execute needs db, sql\n"
-        "        send __db_execute(db, sql)\n"
-        "    finish\n"
-        "\n"
-        "    task query needs db, sql\n"
-        "        send __db_query(db, sql)\n"
-        "    finish\n"
-        "\n"
-        "    shape QueryBuilder\n"
-        "        field _db\n"
-        "        field _table\n"
-        "        field _where\n"
-        "        task init needs db, table\n"
-        "            mine._db becomes db\n"
-        "            mine._table becomes table\n"
-        "            mine._where becomes \"\"\n"
-        "        finish\n"
-        "        task where needs field_name, value\n"
-        "            mine._where becomes \" WHERE \" + field_name + \" = '\" + value + \"'\"\n"
-        "        finish\n"
-        "        task get needs\n"
-        "            make sql becomes \"SELECT * FROM \" + mine._table + mine._where\n"
-        "            send __db_query(mine._db, sql)\n"
-        "        finish\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: crypto ---\n"
-        "namespace crypto\n"
-        "    note VSS Crypto & Hashing Standard Library\n"
-        "    task md5 needs text\n"
-        "        send __crypto_md5(text)\n"
-        "    finish\n"
-        "\n"
-        "    task sha256 needs text\n"
-        "        send __crypto_sha256(text)\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: gui ---\n"
-        "namespace gui\n"
-        "    note VSS Native Cross-Platform WebView GUI Framework\n"
-        "    task create_window needs title, width, height, html_content\n"
-        "        note Runs the local browser/WebView interface\n"
-        "        make temp_file becomes \"vss_temp_ui.html\"\n"
-        "        __write(html_content, temp_file)\n"
-        "        note Start WebView process\n"
-        "        __system_run(\"start \" + temp_file)\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: ai ---\n"
-        "namespace ai\n"
-        "    note VSS AI Framework SDK\n"
-        "    task gemini_chat needs api_key, model, prompt\n"
-        "        make url becomes \"https://generativelanguage.googleapis.com/v1beta/models/\" + model + \":generateContent?key=\" + api_key\n"
-        "        make body becomes __json_stringify(map [ \"contents\": [ map [ \"parts\": [ map [ \"text\": prompt ] ] ] ] ])\n"
-        "        make res becomes __http_request(\"POST\", url, map [ \"Content-Type\": \"application/json\" ], body)\n"
-        "        send res\n"
-        "    finish\n"
-        "\n"
-        "    task openai_chat needs api_key, model, prompt\n"
-        "        make url becomes \"https://api.openai.com/v1/chat/completions\"\n"
-        "        make body becomes __json_stringify(map [ \"model\": model, \"messages\": [ map [ \"role\": \"user\", \"content\": prompt ] ] ])\n"
-        "        make headers becomes map [ \"Content-Type\": \"application/json\", \"Authorization\": \"Bearer \" + api_key ]\n"
-        "        make res becomes __http_request(\"POST\", url, headers, body)\n"
-        "        send res\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: testing ---\n"
-        "namespace testing\n"
-        "    note VSS Unit Testing Framework\n"
-        "    task assert_equal needs actual, expected, message\n"
-        "        when actual same_as expected\n"
-        "            say \"  [PASS] \" + message\n"
-        "        otherwise\n"
-        "            say \"  [FAIL] \" + message + \" (Expected \" + expected + \", got \" + actual + \")\"\n"
-        "        finish\n"
-        "    finish\n"
-        "\n"
-        "    task run_suite needs name, tests_list\n"
-        "        say \"Running Test Suite: \" + name\n"
-        "        repeat each t in tests_list\n"
-        "            t()\n"
-        "        finish\n"
-        "    finish\n"
-        "finish\n"
-        "\n"
-        "note --- MODULE: web ---\n"
-        "namespace web\n"
-        "    note VSS Web Framework\n"
-        "    task route needs path, handler\n"
-        "        __web_route(path, handler)\n"
-        "    finish\n"
-        "\n"
-        "    task serve needs port\n"
-        "        __web_serve(port)\n"
-        "    finish\n"
+        "    send acc\n"
         "finish\n";
 
     VSS_Lexer lexer;

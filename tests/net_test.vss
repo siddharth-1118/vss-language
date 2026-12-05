@@ -1,0 +1,50 @@
+grab net
+grab thread
+grab database
+
+make port becomes 18945
+make srv becomes net.listen(port, 8)
+
+note Spawn a client worker thread to connect, send PING, and expect PONG
+make client_src becomes "grab net\ngrab thread\ngrab json\nmake s becomes net.connect(\"127.0.0.1\", 18945)\nnet.send_data(s, \"PING\")\nmake reply becomes net.recv_data(s, 1024)\nnet.close(s)\nthread.channel_send(json.parse(THREAD_ARG), reply)\n"
+
+make ch becomes thread.channel_create()
+make t0 becomes __time_ms()
+make h becomes thread.spawn(client_src, ch)
+
+make cli becomes net.accept(srv)
+when cli below 0
+    say "FAIL: accept returned < 0"
+    __system_exit(1)
+finish
+make req becomes net.recv_data(cli, 1024)
+when req not_same_as "PING"
+    say "FAIL: expected PING, got " + req
+    __system_exit(1)
+finish
+net.send_data(cli, "PONG")
+net.close(cli)
+net.close(srv)
+
+make ok becomes thread.join(h)
+when ok not_same_as yes
+    say "FAIL: client thread failed"
+    __system_exit(1)
+finish
+make got becomes thread.channel_recv(ch)
+when got not_same_as "PONG"
+    say "FAIL: expected PONG, got " + got
+    __system_exit(1)
+finish
+thread.channel_close(ch)
+make elapsed becomes __time_ms() + -t0
+when elapsed below 0
+    say "FAIL: negative elapsed time"
+    __system_exit(1)
+finish
+
+note Also test database.close
+make db becomes database.open(":memory:")
+database.close(db)
+
+say "PASS: Native TCP loopback + thread + time_ms + db.close verified!"

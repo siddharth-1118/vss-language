@@ -1,19 +1,12 @@
-task request(method, url, headers, body)
+note VSS HTTP Standard Library
+task request needs method, url, headers, body
     send __http_request(method, url, headers, body)
-end
+finish
 
-task get(url)
-    send request("GET", url, {}, "")
-end
+task get needs url
+    send request("GET", url, map [], "")
+finish
 
-task post(url, body)
-    send request("POST", url, {}, body)
-end
-
-task put(url, body)
-    send request("PUT", url, {}, body)
-end
-
-task delete(url)
-    send request("DELETE", url, {}, "")
-end
+task post needs url, body
+    send request("POST", url, map [ "Content-Type": "application/json" ], body)
+finish

@@ -15,6 +15,8 @@ typedef struct VSS_Env {
     VSS_Binding *items;
     size_t count;
     size_t capacity;
+    size_t *buckets;        // Hash index storing (item_index + 1); 0 means empty
+    size_t bucket_capacity; // Always power of 2 when allocated
     struct VSS_Env *parent;
 } VSS_Env;
 

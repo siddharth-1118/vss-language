@@ -17,6 +17,8 @@ VSS_ObjFunction *vss_function_new(const char *name, size_t param_count) {
     func->ref_count = 1;
     func->name = safe_strdup(name);
     func->param_count = param_count;
+    func->min_param_count = param_count;
+    func->has_gather = false;
     func->upvalue_count = 0;
     vss_chunk_init(&func->chunk);
     return func;
@@ -82,7 +84,6 @@ VSS_ObjClosure *vss_closure_new(VSS_ObjFunction *func) {
 void vss_closure_retain(VSS_ObjClosure *closure) {
     if (!closure) return;
     closure->ref_count++;
-    vss_value_retain(closure->receiver);
 }
 
 void vss_closure_release(VSS_ObjClosure *closure) {

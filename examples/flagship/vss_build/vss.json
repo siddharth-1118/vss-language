@@ -1,0 +1,9 @@
+{
+  "name": "vss_build",
+  "version": "1.0.0",
+  "entry": "vss_build.vss",
+  "dependencies": {
+    "json": "^1.0.0",
+    "process": "^1.0.0"
+  }
+}

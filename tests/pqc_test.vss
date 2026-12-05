@@ -1,0 +1,60 @@
+note Post-Quantum Cryptography (PQC) Standard Library & Negative Tests
+grab crypto
+grab pqc
+grab string
+
+note 1. FIPS 202 SHA3-256("") official vector
+make h0 becomes crypto.sha3_256("")
+when h0 not_same_as "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    say "FAIL SHA3-256 empty vector: " + h0
+    __system_exit(1)
+finish
+
+make rnd becomes crypto.random_hex(32)
+when string.length(rnd) not_same_as 64
+    say "FAIL random_hex length"
+    __system_exit(1)
+finish
+
+note 2. FIPS 203 ML-KEM-768 Key Encapsulation
+make kp becomes pqc.kem_keygen()
+make enc becomes pqc.kem_encaps(kp.public_key)
+make ss_dec becomes pqc.kem_decaps(enc.ciphertext, kp.secret_key)
+when enc.shared_secret not_same_as ss_dec
+    say "FAIL ML-KEM-768 shared secret mismatch"
+    __system_exit(1)
+finish
+
+note 3. Stateless Hash-Based PQ Signatures
+make skp becomes pqc.sign_keygen()
+make msg becomes "VSS post-quantum signed release v1"
+make sig becomes pqc.sign(msg, skp.secret_key)
+when pqc.verify(msg, sig, skp.public_key) not_same_as yes
+    say "FAIL PQ signature verify"
+    __system_exit(1)
+finish
+when pqc.verify("Tampered release", sig, skp.public_key) not_same_as no
+    say "FAIL PQ signature accepted tampered message"
+    __system_exit(1)
+finish
+
+note 4. PQ AEAD using ML-KEM shared secret
+make box becomes pqc.encrypt(ss_dec, "Confidential quantum-safe payload", "vss-aad")
+make pt becomes pqc.decrypt(enc.shared_secret, box.nonce, box.ciphertext, box.tag, "vss-aad")
+when pt not_same_as "Confidential quantum-safe payload"
+    say "FAIL PQ AEAD decrypt: " + pt
+    __system_exit(1)
+finish
+
+make caught_tamper becomes no
+attempt
+    pqc.decrypt(enc.shared_secret, box.nonce, box.ciphertext, box.tag, "wrong-aad")
+rescue err
+    caught_tamper becomes yes
+finish
+when caught_tamper not_same_as yes
+    say "FAIL PQ AEAD accepted wrong AAD"
+    __system_exit(1)
+finish
+
+say "PASS: Post-Quantum Cryptography (ML-KEM-768, PQ-Sig, SHA3, PQ-AEAD) verified!"

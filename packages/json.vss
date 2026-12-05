@@ -1,0 +1,8 @@
+note VSS JSON Standard Library
+task parse needs json_str
+    send __json_parse(json_str)
+finish
+
+task stringify needs val
+    send __json_stringify(val)
+finish

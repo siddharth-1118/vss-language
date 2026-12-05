@@ -251,9 +251,9 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             VSS_Value col;
             VSS_FlowResult res = eval_expr(expr->as.item_access.list, env, &col);
             if (res.type != VSS_FLOW_NORMAL) return res;
-            if (col.type != VSS_VAL_LIST) {
+            if (col.type != VSS_VAL_LIST && col.type != VSS_VAL_STRING && col.type != VSS_VAL_BUFFER) {
                 vss_value_release(col);
-                return flow_error(expr->line, expr->column, "Item access expects list.");
+                return flow_error(expr->line, expr->column, "Item access expects list, string, or buffer.");
             }
             VSS_Value idx;
             res = eval_expr(expr->as.item_access.index, env, &idx);
@@ -263,20 +263,217 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             }
             if (idx.type != VSS_VAL_NUMBER) {
                 vss_value_release(col); vss_value_release(idx);
-                return flow_error(expr->line, expr->column, "List index must be a number.");
+                return flow_error(expr->line, expr->column, "Index must be a number.");
             }
             long long index = (long long)idx.as.number;
             vss_value_release(idx);
 
-            VSS_ValList *l = col.as.list;
-            if (index < 0 || (size_t)index >= l->count) {
+            if (col.type == VSS_VAL_LIST) {
+                VSS_ValList *l = col.as.list;
+                long long eff_index = index < 0 ? (long long)l->count + index : index;
+                if (eff_index < 0 || (size_t)eff_index >= l->count) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "List index out of range: got %lld but size is %zu.", index, l->count);
+                }
+                *out_val = l->items[eff_index];
+                vss_value_retain(*out_val);
                 vss_value_release(col);
-                return flow_error(expr->line, expr->column, "List index out of range: got %lld but size is %zu.", index, l->count);
+                return flow_normal();
+            } else if (col.type == VSS_VAL_BUFFER) {
+                VSS_ValBuffer *b = col.as.buffer;
+                long long eff_index = index < 0 ? (long long)b->size + index : index;
+                if (eff_index < 0 || (size_t)eff_index >= b->size) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Buffer index out of range: got %lld but size is %zu.", index, b->size);
+                }
+                *out_val = vss_value_new_number((double)b->data[eff_index]);
+                vss_value_release(col);
+                return flow_normal();
+            } else {
+                VSS_ValString *s = col.as.string;
+                size_t len = s->chars ? strlen(s->chars) : 0;
+                long long eff_index = index < 0 ? (long long)len + index : index;
+                if (eff_index < 0 || (size_t)eff_index >= len) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "String index out of range: got %lld but length is %zu.", index, len);
+                }
+                char ch_buf[2] = { s->chars[eff_index], '\0' };
+                *out_val = vss_value_new_string(ch_buf);
+                vss_value_release(col);
+                return flow_normal();
             }
-            *out_val = l->items[index];
-            vss_value_retain(*out_val);
-            vss_value_release(col);
-            return flow_normal();
+        }
+        case VSS_EXPR_REAR_ACCESS: {
+            VSS_Value col;
+            VSS_FlowResult res = eval_expr(expr->as.rear_access.sequence, env, &col);
+            if (res.type != VSS_FLOW_NORMAL) return res;
+            if (col.type != VSS_VAL_LIST && col.type != VSS_VAL_STRING && col.type != VSS_VAL_BUFFER) {
+                vss_value_release(col);
+                return flow_error(expr->line, expr->column, "Rear access expects list, string, or buffer.");
+            }
+            VSS_Value off_val;
+            res = eval_expr(expr->as.rear_access.offset, env, &off_val);
+            if (res.type != VSS_FLOW_NORMAL) {
+                vss_value_release(col);
+                return res;
+            }
+            if (off_val.type != VSS_VAL_NUMBER) {
+                vss_value_release(col); vss_value_release(off_val);
+                return flow_error(expr->line, expr->column, "Rear offset must be a number.");
+            }
+            long long offset = (long long)off_val.as.number;
+            vss_value_release(off_val);
+            if (offset <= 0) {
+                vss_value_release(col);
+                return flow_error(expr->line, expr->column, "Rear offset must be at least 1 (got %lld).", offset);
+            }
+
+            if (col.type == VSS_VAL_LIST) {
+                VSS_ValList *l = col.as.list;
+                if ((size_t)offset > l->count) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Rear offset %lld exceeds list size %zu.", offset, l->count);
+                }
+                size_t index = l->count - (size_t)offset;
+                *out_val = l->items[index];
+                vss_value_retain(*out_val);
+                vss_value_release(col);
+                return flow_normal();
+            } else if (col.type == VSS_VAL_BUFFER) {
+                VSS_ValBuffer *b = col.as.buffer;
+                if ((size_t)offset > b->size) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Rear offset %lld exceeds buffer size %zu.", offset, b->size);
+                }
+                size_t index = b->size - (size_t)offset;
+                *out_val = vss_value_new_number((double)b->data[index]);
+                vss_value_release(col);
+                return flow_normal();
+            } else {
+                VSS_ValString *s = col.as.string;
+                size_t len = s->chars ? strlen(s->chars) : 0;
+                if ((size_t)offset > len) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Rear offset %lld exceeds string length %zu.", offset, len);
+                }
+                size_t index = len - (size_t)offset;
+                char ch_buf[2] = { s->chars[index], '\0' };
+                *out_val = vss_value_new_string(ch_buf);
+                vss_value_release(col);
+                return flow_normal();
+            }
+        }
+        case VSS_EXPR_PORTION: {
+            VSS_Value col;
+            VSS_FlowResult res = eval_expr(expr->as.portion.sequence, env, &col);
+            if (res.type != VSS_FLOW_NORMAL) return res;
+            if (col.type != VSS_VAL_LIST && col.type != VSS_VAL_STRING && col.type != VSS_VAL_BUFFER) {
+                vss_value_release(col);
+                return flow_error(expr->line, expr->column, "Portion expression expects list, string, or buffer.");
+            }
+            VSS_Value start_val;
+            res = eval_expr(expr->as.portion.start, env, &start_val);
+            if (res.type != VSS_FLOW_NORMAL) {
+                vss_value_release(col);
+                return res;
+            }
+            if (start_val.type != VSS_VAL_NUMBER) {
+                vss_value_release(col); vss_value_release(start_val);
+                return flow_error(expr->line, expr->column, "Portion start index must be a number.");
+            }
+            long long start_idx = (long long)start_val.as.number;
+            vss_value_release(start_val);
+
+            long long stop_idx = 0;
+            bool has_stop = (expr->as.portion.stop != NULL);
+            if (has_stop) {
+                VSS_Value stop_val;
+                res = eval_expr(expr->as.portion.stop, env, &stop_val);
+                if (res.type != VSS_FLOW_NORMAL) {
+                    vss_value_release(col);
+                    return res;
+                }
+                if (stop_val.type != VSS_VAL_NUMBER) {
+                    vss_value_release(col); vss_value_release(stop_val);
+                    return flow_error(expr->line, expr->column, "Portion stop index must be a number.");
+                }
+                stop_idx = (long long)stop_val.as.number;
+                vss_value_release(stop_val);
+            }
+
+            if (col.type == VSS_VAL_LIST) {
+                VSS_ValList *l = col.as.list;
+                size_t count = l->count;
+                long long eff_start = start_idx < 0 ? (long long)count + start_idx : start_idx;
+                if (eff_start < 0) eff_start = 0;
+                if ((size_t)eff_start > count) eff_start = (long long)count;
+
+                long long eff_stop = (long long)count;
+                if (has_stop) {
+                    eff_stop = stop_idx < 0 ? (long long)count + stop_idx : stop_idx;
+                    if (expr->as.portion.is_inclusive) eff_stop += 1;
+                    if (eff_stop < 0) eff_stop = 0;
+                    if ((size_t)eff_stop > count) eff_stop = (long long)count;
+                }
+                if (eff_stop < eff_start) eff_stop = eff_start;
+
+                VSS_Value sub_list = vss_value_new_list();
+                size_t sub_count = (size_t)(eff_stop - eff_start);
+                for (size_t i = 0; i < sub_count; i++) {
+                    VSS_Value item = l->items[(size_t)eff_start + i];
+                    vss_value_retain(item);
+                    vss_val_list_append(sub_list.as.list, item);
+                }
+                *out_val = sub_list;
+                vss_value_release(col);
+                return flow_normal();
+            } else if (col.type == VSS_VAL_BUFFER) {
+                VSS_ValBuffer *b = col.as.buffer;
+                size_t len = b->size;
+                long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
+                if (eff_start < 0) eff_start = 0;
+                if ((size_t)eff_start > len) eff_start = (long long)len;
+
+                long long eff_stop = (long long)len;
+                if (has_stop) {
+                    eff_stop = stop_idx < 0 ? (long long)len + stop_idx : stop_idx;
+                    if (expr->as.portion.is_inclusive) eff_stop += 1;
+                    if (eff_stop < 0) eff_stop = 0;
+                    if ((size_t)eff_stop > len) eff_stop = (long long)len;
+                }
+                if (eff_stop < eff_start) eff_stop = eff_start;
+
+                size_t sub_len = (size_t)(eff_stop - eff_start);
+                *out_val = vss_value_new_buffer_from_data(b->data + eff_start, sub_len);
+                vss_value_release(col);
+                return flow_normal();
+            } else {
+                VSS_ValString *s = col.as.string;
+                size_t len = s->chars ? strlen(s->chars) : 0;
+                long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
+                if (eff_start < 0) eff_start = 0;
+                if ((size_t)eff_start > len) eff_start = (long long)len;
+
+                long long eff_stop = (long long)len;
+                if (has_stop) {
+                    eff_stop = stop_idx < 0 ? (long long)len + stop_idx : stop_idx;
+                    if (expr->as.portion.is_inclusive) eff_stop += 1;
+                    if (eff_stop < 0) eff_stop = 0;
+                    if ((size_t)eff_stop > len) eff_stop = (long long)len;
+                }
+                if (eff_stop < eff_start) eff_stop = eff_start;
+
+                size_t sub_len = (size_t)(eff_stop - eff_start);
+                char *buf = malloc(sub_len + 1);
+                if (sub_len > 0 && s->chars) {
+                    memcpy(buf, s->chars + eff_start, sub_len);
+                }
+                buf[sub_len] = '\0';
+                *out_val = vss_value_new_string(buf);
+                free(buf);
+                vss_value_release(col);
+                return flow_normal();
+            }
         }
         case VSS_EXPR_FIELD_ACCESS: {
             VSS_Value col;
@@ -340,17 +537,51 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
 
             if (callee.type == VSS_VAL_TASK) {
                 VSS_ValTask *task = callee.as.task;
-                if (expr->as.call.count != task->param_count) {
+                if (expr->as.call.count < task->min_param_count) {
                     vss_value_release(callee);
                     for (size_t i = 0; i < expr->as.call.count; i++) vss_value_release(args[i]);
                     free(args);
-                    return flow_error(expr->line, expr->column, "Expected %zu arguments but got %zu.", task->param_count, expr->as.call.count);
+                    return flow_error(expr->line, expr->column, "Expected at least %zu arguments but got %zu.", task->min_param_count, expr->as.call.count);
+                }
+                if (!task->has_gather && expr->as.call.count > task->param_count) {
+                    vss_value_release(callee);
+                    for (size_t i = 0; i < expr->as.call.count; i++) vss_value_release(args[i]);
+                    free(args);
+                    return flow_error(expr->line, expr->column, "Expected at most %zu arguments but got %zu.", task->param_count, expr->as.call.count);
                 }
 
                 // Create environment for call using closure environment
                 VSS_Env *call_env = vss_env_new(task->closure);
-                for (size_t i = 0; i < task->param_count; i++) {
-                    vss_env_define(call_env, task->params[i], args[i]);
+                size_t fixed_count = task->has_gather ? (task->param_count - 1) : task->param_count;
+                for (size_t i = 0; i < fixed_count; i++) {
+                    if (i < expr->as.call.count) {
+                        vss_env_define(call_env, task->params[i], args[i]);
+                    } else if (task->defaults && task->defaults[i]) {
+                        VSS_Value def_val;
+                        VSS_FlowResult def_res = eval_expr(task->defaults[i], env, &def_val);
+                        if (def_res.type != VSS_FLOW_NORMAL) {
+                            vss_env_release(call_env);
+                            vss_value_release(callee);
+                            for (size_t j = 0; j < expr->as.call.count; j++) vss_value_release(args[j]);
+                            free(args);
+                            return def_res;
+                        }
+                        vss_env_define(call_env, task->params[i], def_val);
+                        vss_value_release(def_val);
+                    } else {
+                        VSS_Value emp = vss_value_new_empty();
+                        vss_env_define(call_env, task->params[i], emp);
+                        vss_value_release(emp);
+                    }
+                }
+                if (task->has_gather) {
+                    VSS_Value gather_list = vss_value_new_list();
+                    for (size_t i = fixed_count; i < expr->as.call.count; i++) {
+                        vss_value_retain(args[i]);
+                        vss_val_list_append(gather_list.as.list, args[i]);
+                    }
+                    vss_env_define(call_env, task->params[task->param_count - 1], gather_list);
+                    vss_value_release(gather_list);
                 }
 
                 VSS_Block body;
@@ -424,6 +655,8 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
         }
         case VSS_EXPR_STRUCT_LITERAL:
         case VSS_EXPR_CLOSURE:
+        case VSS_EXPR_LIST_COMP:
+        case VSS_EXPR_MAP_COMP:
             return flow_error(expr->line, expr->column, "Not implemented in tree-walk interpreter.");
     }
 
@@ -468,6 +701,36 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             vss_value_release(val);
             return flow_normal();
         }
+        case VSS_STMT_UNPACK: {
+            VSS_Value init_val;
+            VSS_FlowResult res = eval_expr(stmt->as.unpack.initializer, env, &init_val);
+            if (res.type != VSS_FLOW_NORMAL) return res;
+            if (init_val.type != VSS_VAL_LIST) {
+                vss_value_release(init_val);
+                return flow_error(stmt->line, stmt->column, "Destructuring requires a list.");
+            }
+            VSS_ValList *list = init_val.as.list;
+            if (list->count < stmt->as.unpack.name_count) {
+                vss_value_release(init_val);
+                return flow_error(stmt->line, stmt->column, "Not enough values to unpack (expected %zu, got %zu).", stmt->as.unpack.name_count, list->count);
+            }
+            for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                VSS_Value item = list->items[i];
+                if (stmt->as.unpack.is_declaration) {
+                    if (!vss_env_define(env, stmt->as.unpack.names[i], item)) {
+                        vss_value_release(init_val);
+                        return flow_error(stmt->line, stmt->column, "Variable '%s' is already defined in this scope.", stmt->as.unpack.names[i]);
+                    }
+                } else {
+                    if (!vss_env_assign(env, stmt->as.unpack.names[i], item)) {
+                        vss_value_release(init_val);
+                        return flow_error(stmt->line, stmt->column, "Cannot reassign to '%s' (either constant or undefined variable).", stmt->as.unpack.names[i]);
+                    }
+                }
+            }
+            vss_value_release(init_val);
+            return flow_normal();
+        }
         case VSS_STMT_SAY: {
             VSS_Value val;
             VSS_FlowResult res = eval_expr(stmt->as.say.expression, env, &val);
@@ -509,7 +772,8 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
         case VSS_STMT_TASK: {
             // Define task
             VSS_Value task_val = vss_value_new_task(
-                stmt->as.task.params, stmt->as.task.param_count,
+                stmt->as.task.params, stmt->as.task.defaults,
+                stmt->as.task.param_count, stmt->as.task.min_param_count, stmt->as.task.has_gather,
                 stmt->as.task.body.statements, stmt->as.task.body.count,
                 env
             );
@@ -787,6 +1051,8 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             printf("</body>\n</html>\n");
             return flow_normal();
         }
+        case VSS_STMT_RAISE:
+            return flow_error(stmt->line, stmt->column, "Unhandled raise in legacy tree-walk interpreter.");
         case VSS_STMT_EXPR: {
             VSS_Value val;
             VSS_FlowResult res = eval_expr(stmt->as.expr_stmt.expression, env, &val);
@@ -801,6 +1067,10 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             FILE *f = fopen(filepath, "rb");
             if (!f) {
                 snprintf(filepath, sizeof(filepath), "packages/%s.vss", stmt->as.grab.module_name);
+                f = fopen(filepath, "rb");
+            }
+            if (!f) {
+                snprintf(filepath, sizeof(filepath), "browser/%s.vss", stmt->as.grab.module_name);
                 f = fopen(filepath, "rb");
             }
             if (!f) {
@@ -886,6 +1156,7 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
         case VSS_STMT_SHAPE:
         case VSS_STMT_FIELD:
         case VSS_STMT_YIELD:
+        case VSS_STMT_SET_ITEM:
             return flow_normal();
     }
 

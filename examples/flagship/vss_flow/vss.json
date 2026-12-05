@@ -1,0 +1,11 @@
+{
+  "name": "vss_flow",
+  "version": "1.0.0",
+  "entry": "flow.vss",
+  "dependencies": {
+    "filesystem": "^1.0.0",
+    "string": "^1.0.0",
+    "json": "^1.0.0",
+    "thread": "^1.0.0"
+  }
+}

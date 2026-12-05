@@ -1,0 +1,20 @@
+note VSS Crypto Standard Library (Quantum-Resistant SHA-3 + Legacy Hashes)
+task md5 needs text
+    send __crypto_md5(text)
+finish
+
+task sha256 needs text
+    send __crypto_sha256(text)
+finish
+
+task sha3_256 needs text
+    send __crypto_sha3_256(text)
+finish
+
+task sha3_512 needs text
+    send __crypto_sha3_512(text)
+finish
+
+task random_hex needs byte_count becomes 32
+    send __crypto_random_hex(byte_count)
+finish

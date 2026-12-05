@@ -1,0 +1,18 @@
+note VSS Go-Style Formatting (fmt) Package
+
+task sprintf needs template, val
+    grab string
+    send string.replace(template, "%s", "" + val)
+finish
+
+task printf needs template, val
+    make formatted becomes fmt.sprintf(template, val)
+    say formatted
+finish
+
+task errorf needs template, val
+    grab cli
+    make msg becomes fmt.sprintf(template, val)
+    cli.error(msg)
+    send msg
+finish

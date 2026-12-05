@@ -2,34 +2,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include "compiler.h"
-
-static char declared_namespaces[64][128];
-static int declared_namespace_count = 0;
-static char current_namespace[128] = "";
-
-static bool is_known_namespace(const char *name) {
-    for (int i = 0; i < declared_namespace_count; i++) {
-        if (strcmp(declared_namespaces[i], name) == 0) return true;
-    }
-    return false;
-}
-
-static bool is_stdlib_module(const char *name) {
-    return strcmp(name, "math") == 0 || strcmp(name, "string") == 0 ||
-           strcmp(name, "collections") == 0 || strcmp(name, "filesystem") == 0 ||
-           strcmp(name, "json") == 0 || strcmp(name, "xml") == 0 ||
-           strcmp(name, "yaml") == 0 || strcmp(name, "csv") == 0 ||
-           strcmp(name, "http") == 0 || strcmp(name, "database") == 0 ||
-           strcmp(name, "crypto") == 0 || strcmp(name, "gui") == 0 ||
-           strcmp(name, "ai") == 0 || strcmp(name, "testing") == 0 ||
-           strcmp(name, "web") == 0;
-}
-
 #include "chunk.h"
+#include "explorer.h"
 
 static void compile_expr(VSS_Expr *expr);
 static void compile_stmt(VSS_Stmt *stmt);
+static void compile_expr_inner(VSS_Expr *expr);
+static void compile_stmt_inner(VSS_Stmt *stmt);
 static void compile_closure_expr(VSS_Expr *expr);
+static void compile_comprehension(VSS_Expr *expr, bool is_map);
 
 // Scope & Local tracking
 typedef struct {
@@ -60,6 +41,8 @@ struct Compiler {
     UpvalueInfo upvalues[256];
     
     int scope_depth;
+    int owner_ast_id;
+    int owner_token_id;
 };
 
 // Loop tracking
@@ -86,6 +69,11 @@ static void compiler_init(Compiler *compiler, const char *name, FunctionType typ
     compiler->type = type;
     compiler->local_count = 0;
     compiler->scope_depth = 0;
+    compiler->owner_ast_id = -1;
+    compiler->owner_token_id = -1;
+    if (vss_explorer_is_active()) {
+        vss_explorer_get_current_provenance(&compiler->owner_ast_id, &compiler->owner_token_id);
+    }
     
     current_compiler = compiler;
     
@@ -105,6 +93,9 @@ static void compiler_init(Compiler *compiler, const char *name, FunctionType typ
 
 static VSS_ObjFunction *compiler_end(void) {
     VSS_ObjFunction *func = current_compiler->function;
+    if (vss_explorer_is_active()) {
+        vss_explorer_record_function(func, current_compiler->owner_ast_id, current_compiler->owner_token_id);
+    }
     
     // Free the local 0 name
     if (current_compiler->local_count > 0) {
@@ -151,6 +142,75 @@ static void emit_constant(VSS_Value value, int line) {
     }
 }
 
+static void emit_get_global(int name_const, int line) {
+    if (name_const <= 255) {
+        emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, line);
+    } else {
+        emit_byte(VSS_OP_GET_GLOBAL_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_define_global(int name_const, bool is_const, int line) {
+    if (name_const <= 255) {
+        emit_byte(VSS_OP_DEFINE_GLOBAL, line);
+        emit_byte((uint8_t)name_const, line);
+        emit_byte(is_const ? 1 : 0, line);
+    } else {
+        emit_byte(VSS_OP_DEFINE_GLOBAL_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+        emit_byte(is_const ? 1 : 0, line);
+    }
+}
+
+static void emit_set_global(int name_const, int line) {
+    if (name_const <= 255) {
+        emit_bytes(VSS_OP_SET_GLOBAL, (uint8_t)name_const, line);
+    } else {
+        emit_byte(VSS_OP_SET_GLOBAL_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_grab(int name_const, int line) {
+    if (name_const <= 255) {
+        emit_bytes(VSS_OP_GRAB, (uint8_t)name_const, line);
+    } else {
+        emit_byte(VSS_OP_GRAB_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_class(int name_const, int line) {
+    if (name_const <= 255) {
+        emit_bytes(VSS_OP_CLASS, (uint8_t)name_const, line);
+    } else {
+        emit_byte(VSS_OP_CLASS_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_closure_op(int func_const, int line) {
+    if (func_const <= 255) {
+        emit_bytes(VSS_OP_CLOSURE, (uint8_t)func_const, line);
+    } else {
+        emit_byte(VSS_OP_CLOSURE_LONG, line);
+        emit_byte(func_const & 0xff, line);
+        emit_byte((func_const >> 8) & 0xff, line);
+        emit_byte((func_const >> 16) & 0xff, line);
+    }
+}
+
 static int emit_jump(uint8_t instruction, int line) {
     emit_byte(instruction, line);
     emit_byte(0xff, line);
@@ -158,9 +218,22 @@ static int emit_jump(uint8_t instruction, int line) {
     return current_chunk()->count - 2;
 }
 
+static void compile_error(int line, const char *message) {
+    if (vss_explorer_is_active()) {
+        vss_explorer_report_error(VSS_STAGE_COMPILER, line, 0, message);
+    } else {
+        fprintf(stderr, "%s\n", message);
+    }
+}
+
 static void patch_jump(int offset) {
     int jump = current_chunk()->count - offset - 2;
     if (jump > 65535) {
+        if (vss_explorer_is_active()) {
+            compile_error(current_chunk()->count > 0 ? current_chunk()->lines[current_chunk()->count - 1] : 0,
+                          "Too much code to jump over.");
+            return;
+        }
         fprintf(stderr, "Too much code to jump over.\n");
         exit(1);
     }
@@ -173,6 +246,10 @@ static void emit_loop(int loop_start, int line) {
     
     int offset = current_chunk()->count + 2 - loop_start;
     if (offset > 65535) {
+        if (vss_explorer_is_active()) {
+            compile_error(line, "Loop body too large.");
+            return;
+        }
         fprintf(stderr, "Loop body too large.\n");
         exit(1);
     }
@@ -198,7 +275,7 @@ static void end_scope(int line) {
 static void add_local(const char *name, bool is_const, int line) {
     (void)line;
     if (current_compiler->local_count >= 256) {
-        fprintf(stderr, "Too many local variables in function.\n");
+        compile_error(line, "Too many local variables in function.");
         return;
     }
     
@@ -206,7 +283,9 @@ static void add_local(const char *name, bool is_const, int line) {
         Local *local = &current_compiler->locals[i];
         if (local->depth < current_compiler->scope_depth) break;
         if (strcmp(local->name, name) == 0) {
-            fprintf(stderr, "Variable '%s' already defined in this scope.\n", name);
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Variable '%s' already defined in this scope.", name);
+            compile_error(line, msg);
             return;
         }
     }
@@ -239,7 +318,7 @@ static int add_upvalue(Compiler *compiler, uint8_t index, bool is_local) {
     }
     
     if (count >= 256) {
-        fprintf(stderr, "Too many closure variables in function.\n");
+        compile_error(0, "Too many closure variables in function.");
         return 0;
     }
     
@@ -272,6 +351,20 @@ static void compile_expr(VSS_Expr *expr);
 static void compile_block(VSS_Block block, bool new_scope, int line);
 
 static void compile_expr(VSS_Expr *expr) {
+    int prev_ast = -1;
+    int prev_tok = -1;
+    bool track = (expr != NULL) && vss_explorer_is_active();
+    if (track) {
+        vss_explorer_get_current_provenance(&prev_ast, &prev_tok);
+        vss_explorer_set_current_provenance(expr->id, expr->token_id >= 0 ? expr->token_id : prev_tok);
+    }
+    compile_expr_inner(expr);
+    if (track) {
+        vss_explorer_set_current_provenance(prev_ast, prev_tok);
+    }
+}
+
+static void compile_expr_inner(VSS_Expr *expr) {
     if (!expr) {
         emit_byte(VSS_OP_EMPTY, 0);
         return;
@@ -291,23 +384,25 @@ static void compile_expr(VSS_Expr *expr) {
             emit_byte(VSS_OP_EMPTY, expr->line);
             break;
         case VSS_EXPR_NAME: {
-            char resolved_name[256];
-            strcpy(resolved_name, expr->as.name);
-            if (current_namespace[0] != '\0' && strncmp(expr->as.name, "__", 2) != 0 && !is_stdlib_module(expr->as.name) && resolve_local(current_compiler, expr->as.name) == -1 && resolve_upvalue(current_compiler, expr->as.name) == -1) {
-                snprintf(resolved_name, sizeof(resolved_name), "%s_%s", current_namespace, expr->as.name);
-            }
-            int arg = resolve_local(current_compiler, resolved_name);
+            int arg = resolve_local(current_compiler, expr->as.name);
             if (arg != -1) {
                 emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)arg, expr->line);
-            } else if ((arg = resolve_upvalue(current_compiler, resolved_name)) != -1) {
+            } else if ((arg = resolve_upvalue(current_compiler, expr->as.name)) != -1) {
                 emit_bytes(VSS_OP_GET_UPVALUE, (uint8_t)arg, expr->line);
             } else {
-                int name_const = make_constant(vss_value_new_string(resolved_name), expr->line);
-                emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, expr->line);
+                int name_const = make_constant(vss_value_new_string(expr->as.name), expr->line);
+                emit_get_global(name_const, expr->line);
             }
             break;
         }
         case VSS_EXPR_UNARY: {
+            if (expr->as.unary.op == VSS_TOKEN_AWAIT) {
+                int await_const = make_constant(vss_value_new_string("__await"), expr->line);
+                emit_get_global(await_const, expr->line);
+                compile_expr(expr->as.unary.operand);
+                emit_bytes(VSS_OP_CALL, 1, expr->line);
+                break;
+            }
             compile_expr(expr->as.unary.operand);
             if (expr->as.unary.op == VSS_TOKEN_MINUS) {
                 emit_byte(VSS_OP_NEGATE, expr->line);
@@ -350,19 +445,11 @@ static void compile_expr(VSS_Expr *expr) {
                 case VSS_TOKEN_AT_MOST:      emit_byte(VSS_OP_AT_MOST, expr->line); break;
                 case VSS_TOKEN_SAME_AS:      emit_byte(VSS_OP_SAME_AS, expr->line); break;
                 case VSS_TOKEN_NOT_SAME_AS:  emit_byte(VSS_OP_NOT_SAME_AS, expr->line); break;
+                case VSS_TOKEN_IN:           emit_byte(VSS_OP_IN, expr->line); break;
                 default: break;
             }
             break;
         }
-
-        case VSS_EXPR_SET: {
-            for (size_t i = 0; i < expr->as.list.count; i++) {
-                compile_expr(expr->as.list.elements[i]);
-            }
-            emit_bytes(VSS_OP_BUILD_SET, (uint8_t)expr->as.list.count, expr->line);
-            break;
-        }
-
         case VSS_EXPR_LIST: {
             for (size_t i = 0; i < expr->as.list.count; i++) {
                 compile_expr(expr->as.list.elements[i]);
@@ -384,6 +471,24 @@ static void compile_expr(VSS_Expr *expr) {
             emit_byte(VSS_OP_GET_ITEM, expr->line);
             break;
         }
+        case VSS_EXPR_PORTION: {
+            compile_expr(expr->as.portion.sequence);
+            compile_expr(expr->as.portion.start);
+            if (expr->as.portion.stop != NULL) {
+                compile_expr(expr->as.portion.stop);
+                uint8_t flag = expr->as.portion.is_inclusive ? 1 : 0;
+                emit_bytes(VSS_OP_PORTION, flag, expr->line);
+            } else {
+                emit_bytes(VSS_OP_PORTION, 2, expr->line); // 2 = onward
+            }
+            break;
+        }
+        case VSS_EXPR_REAR_ACCESS: {
+            compile_expr(expr->as.rear_access.sequence);
+            compile_expr(expr->as.rear_access.offset);
+            emit_byte(VSS_OP_GET_REAR, expr->line);
+            break;
+        }
         case VSS_EXPR_MINE: {
             int arg = resolve_local(current_compiler, "mine");
             if (arg != -1) {
@@ -392,7 +497,7 @@ static void compile_expr(VSS_Expr *expr) {
                 emit_bytes(VSS_OP_GET_UPVALUE, (uint8_t)arg, expr->line);
             } else {
                 int name_const = make_constant(vss_value_new_string("mine"), expr->line);
-                emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, expr->line);
+                emit_get_global(name_const, expr->line);
             }
             break;
         }
@@ -404,7 +509,7 @@ static void compile_expr(VSS_Expr *expr) {
                 emit_bytes(VSS_OP_GET_UPVALUE, (uint8_t)arg, expr->line);
             } else {
                 int name_const = make_constant(vss_value_new_string("mine"), expr->line);
-                emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, expr->line);
+                emit_get_global(name_const, expr->line);
             }
             break;
         }
@@ -417,7 +522,7 @@ static void compile_expr(VSS_Expr *expr) {
                     emit_bytes(VSS_OP_GET_UPVALUE, (uint8_t)arg, expr->line);
                 } else {
                     int name_const = make_constant(vss_value_new_string("mine"), expr->line);
-                    emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, expr->line);
+                    emit_get_global(name_const, expr->line);
                 }
                 compile_expr(expr->as.field_access.field);
                 emit_byte(VSS_OP_GET_PARENT, expr->line);
@@ -438,7 +543,7 @@ static void compile_expr(VSS_Expr *expr) {
         }
         case VSS_EXPR_STRUCT_LITERAL: {
             int name_const = make_constant(vss_value_new_string(expr->as.struct_literal.name), expr->line);
-            emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)name_const, expr->line);
+            emit_get_global(name_const, expr->line);
             emit_bytes(VSS_OP_CALL, 0, expr->line);
             
             begin_scope();
@@ -462,7 +567,95 @@ static void compile_expr(VSS_Expr *expr) {
             compile_closure_expr(expr);
             break;
         }
+        case VSS_EXPR_LIST_COMP: {
+            compile_comprehension(expr, false);
+            break;
+        }
+        case VSS_EXPR_MAP_COMP: {
+            compile_comprehension(expr, true);
+            break;
+        }
     }
+}
+
+static void compile_comprehension(VSS_Expr *expr, bool is_map) {
+    int line = expr->line;
+    VSS_Expr *collection = is_map ? expr->as.map_comp.collection : expr->as.list_comp.collection;
+    VSS_Expr *condition = is_map ? expr->as.map_comp.condition : expr->as.list_comp.condition;
+    const char *var_name = is_map ? expr->as.map_comp.var_name : expr->as.list_comp.var_name;
+
+    begin_scope();
+    emit_bytes(is_map ? VSS_OP_BUILD_MAP : VSS_OP_BUILD_LIST, 0, line);
+    add_local("$comp_res", true, line);
+    int res_slot = resolve_local(current_compiler, "$comp_res");
+
+    begin_scope();
+    compile_expr(collection);
+    add_local("$comp_list", true, line);
+    emit_constant(vss_value_new_number(0.0), line);
+    add_local("$comp_idx", false, line);
+
+    int list_slot = resolve_local(current_compiler, "$comp_list");
+    int idx_slot = resolve_local(current_compiler, "$comp_idx");
+
+    int loop_start = current_chunk()->count;
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
+    emit_byte(VSS_OP_SIZE_OF, line);
+    emit_byte(VSS_OP_BELOW, line);
+
+    int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
+    emit_byte(VSS_OP_POP, line);
+
+    begin_scope();
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
+    emit_byte(VSS_OP_GET_ITEM, line);
+    add_local(var_name, false, line);
+
+    int skip_filter = -1;
+    if (condition != NULL) {
+        compile_expr(condition);
+        skip_filter = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
+        emit_byte(VSS_OP_POP, line);
+    }
+
+    if (is_map) {
+        emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)res_slot, line);
+        compile_expr(expr->as.map_comp.key_expr);
+        compile_expr(expr->as.map_comp.value_expr);
+        emit_byte(VSS_OP_SET_FIELD, line);
+    } else {
+        compile_expr(expr->as.list_comp.expr);
+        emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)res_slot, line);
+        emit_byte(VSS_OP_PUT_ITEM, line);
+    }
+
+    if (condition != NULL) {
+        int after_filter = emit_jump(VSS_OP_JUMP, line);
+        patch_jump(skip_filter);
+        emit_byte(VSS_OP_POP, line);
+        patch_jump(after_filter);
+    }
+
+    end_scope(line);
+
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
+    emit_constant(vss_value_new_number(1.0), line);
+    emit_byte(VSS_OP_ADD, line);
+    emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)idx_slot, line);
+    emit_byte(VSS_OP_POP, line);
+
+    emit_loop(loop_start, line);
+
+    patch_jump(exit_jump);
+    emit_byte(VSS_OP_POP, line);
+
+    end_scope(line);
+
+    current_compiler->scope_depth--;
+    free(current_compiler->locals[current_compiler->local_count - 1].name);
+    current_compiler->local_count--;
 }
 
 static void compile_block(VSS_Block block, bool new_scope, int line) {
@@ -477,10 +670,32 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
     Compiler body_compiler;
     compiler_init(&body_compiler, "<coroutine_body>", TYPE_TASK);
     body_compiler.function->param_count = stmt->as.task.param_count;
+    body_compiler.function->min_param_count = stmt->as.task.min_param_count;
+    body_compiler.function->has_gather = stmt->as.task.has_gather;
     
     begin_scope();
     for (size_t i = 0; i < stmt->as.task.param_count; i++) {
         add_local(stmt->as.task.params[i], false, stmt->line);
+    }
+
+    for (size_t i = 0; i < stmt->as.task.param_count; i++) {
+        if (stmt->as.task.defaults && stmt->as.task.defaults[i] != NULL) {
+            int slot = resolve_local(&body_compiler, stmt->as.task.params[i]);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)slot, stmt->line);
+            emit_byte(VSS_OP_EMPTY, stmt->line);
+            emit_byte(VSS_OP_SAME_AS, stmt->line);
+            int skip_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            
+            compile_expr(stmt->as.task.defaults[i]);
+            emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)slot, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            
+            int end_jump = emit_jump(VSS_OP_JUMP, stmt->line);
+            patch_jump(skip_jump);
+            emit_byte(VSS_OP_POP, stmt->line);
+            patch_jump(end_jump);
+        }
     }
     
     compile_block(stmt->as.task.body, false, stmt->line);
@@ -491,6 +706,8 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
     Compiler outer_compiler;
     compiler_init(&outer_compiler, stmt->as.task.name, TYPE_TASK);
     outer_compiler.function->param_count = stmt->as.task.param_count;
+    outer_compiler.function->min_param_count = stmt->as.task.min_param_count;
+    outer_compiler.function->has_gather = stmt->as.task.has_gather;
     
     begin_scope();
     for (size_t i = 0; i < stmt->as.task.param_count; i++) {
@@ -499,18 +716,15 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
     
     // 1. Push Generator class
     int gen_class_const = make_constant(vss_value_new_string("Generator"), stmt->line);
-    emit_byte(VSS_OP_GET_GLOBAL, stmt->line);
-    emit_byte((uint8_t)gen_class_const, stmt->line);
+    emit_get_global(gen_class_const, stmt->line);
     
     // 2. Push __generator_create
     int gen_create_const = make_constant(vss_value_new_string("__generator_create"), stmt->line);
-    emit_byte(VSS_OP_GET_GLOBAL, stmt->line);
-    emit_byte((uint8_t)gen_create_const, stmt->line);
+    emit_get_global(gen_create_const, stmt->line);
     
     // 3. Push body_closure
     int body_const = make_constant(vss_value_new_function(compiled_body), stmt->line);
-    emit_byte(VSS_OP_CLOSURE, stmt->line);
-    emit_byte((uint8_t)body_const, stmt->line);
+    emit_closure_op(body_const, stmt->line);
     for (int i = 0; i < compiled_body->upvalue_count; i++) {
         emit_byte(body_compiler.upvalues[i].is_local ? 1 : 0, stmt->line);
         emit_byte((uint8_t)body_compiler.upvalues[i].index, stmt->line);
@@ -534,8 +748,7 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
     
     VSS_ObjFunction *compiled_outer = compiler_end();
     int outer_const = make_constant(vss_value_new_function(compiled_outer), stmt->line);
-    emit_byte(VSS_OP_CLOSURE, stmt->line);
-    emit_byte((uint8_t)outer_const, stmt->line);
+    emit_closure_op(outer_const, stmt->line);
     for (int i = 0; i < compiled_outer->upvalue_count; i++) {
         emit_byte(outer_compiler.upvalues[i].is_local ? 1 : 0, stmt->line);
         emit_byte((uint8_t)outer_compiler.upvalues[i].index, stmt->line);
@@ -547,10 +760,32 @@ static void compile_task_closure(VSS_Stmt *stmt) {
     Compiler task_compiler;
     compiler_init(&task_compiler, stmt->as.task.name, TYPE_TASK);
     task_compiler.function->param_count = stmt->as.task.param_count;
+    task_compiler.function->min_param_count = stmt->as.task.min_param_count;
+    task_compiler.function->has_gather = stmt->as.task.has_gather;
     
     begin_scope();
     for (size_t i = 0; i < stmt->as.task.param_count; i++) {
         add_local(stmt->as.task.params[i], false, stmt->line);
+    }
+
+    for (size_t i = 0; i < stmt->as.task.param_count; i++) {
+        if (stmt->as.task.defaults && stmt->as.task.defaults[i] != NULL) {
+            int slot = resolve_local(&task_compiler, stmt->as.task.params[i]);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)slot, stmt->line);
+            emit_byte(VSS_OP_EMPTY, stmt->line);
+            emit_byte(VSS_OP_SAME_AS, stmt->line);
+            int skip_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            
+            compile_expr(stmt->as.task.defaults[i]);
+            emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)slot, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            
+            int end_jump = emit_jump(VSS_OP_JUMP, stmt->line);
+            patch_jump(skip_jump);
+            emit_byte(VSS_OP_POP, stmt->line);
+            patch_jump(end_jump);
+        }
     }
     
     VSS_Block body;
@@ -564,8 +799,7 @@ static void compile_task_closure(VSS_Stmt *stmt) {
     int func_const = make_constant(vss_value_new_function(compiled_func), stmt->line);
     vss_function_release(compiled_func);
     
-    emit_byte(VSS_OP_CLOSURE, stmt->line);
-    emit_byte((uint8_t)func_const, stmt->line);
+    emit_closure_op(func_const, stmt->line);
     
     for (int i = 0; i < compiled_func->upvalue_count; i++) {
         emit_byte(task_compiler.upvalues[i].is_local ? 1 : 0, stmt->line);
@@ -591,8 +825,7 @@ static void compile_closure_expr(VSS_Expr *expr) {
     int func_const = make_constant(vss_value_new_function(compiled_func), expr->line);
     vss_function_release(compiled_func);
     
-    emit_byte(VSS_OP_CLOSURE, expr->line);
-    emit_byte((uint8_t)func_const, expr->line);
+    emit_closure_op(func_const, expr->line);
     
     for (int i = 0; i < compiled_func->upvalue_count; i++) {
         emit_byte(task_compiler.upvalues[i].is_local ? 1 : 0, expr->line);
@@ -601,6 +834,20 @@ static void compile_closure_expr(VSS_Expr *expr) {
 }
 
 static void compile_stmt(VSS_Stmt *stmt) {
+    int prev_ast = -1;
+    int prev_tok = -1;
+    bool track = (stmt != NULL) && vss_explorer_is_active();
+    if (track) {
+        vss_explorer_get_current_provenance(&prev_ast, &prev_tok);
+        vss_explorer_set_current_provenance(stmt->id, stmt->token_id >= 0 ? stmt->token_id : prev_tok);
+    }
+    compile_stmt_inner(stmt);
+    if (track) {
+        vss_explorer_set_current_provenance(prev_ast, prev_tok);
+    }
+}
+
+static void compile_stmt_inner(VSS_Stmt *stmt) {
     if (!stmt) return;
     
     switch (stmt->kind) {
@@ -610,16 +857,8 @@ static void compile_stmt(VSS_Stmt *stmt) {
             compile_expr(stmt->as.make.initializer);
             
             if (current_compiler->scope_depth == 0) {
-                char resolved_name[256];
-            if (current_namespace[0] != '\0') {
-                snprintf(resolved_name, sizeof(resolved_name), "%s_%s", current_namespace, stmt->as.make.name);
-            } else {
-                strcpy(resolved_name, stmt->as.make.name);
-            }
-            int name_const = make_constant(vss_value_new_string(resolved_name), stmt->line);
-                emit_byte(VSS_OP_DEFINE_GLOBAL, stmt->line);
-                emit_byte((uint8_t)name_const, stmt->line);
-                emit_byte(is_const ? 1 : 0, stmt->line);
+                int name_const = make_constant(vss_value_new_string(stmt->as.make.name), stmt->line);
+                emit_define_global(name_const, is_const, stmt->line);
             } else {
                 add_local(stmt->as.make.name, is_const, stmt->line);
             }
@@ -634,9 +873,61 @@ static void compile_stmt(VSS_Stmt *stmt) {
                 emit_bytes(VSS_OP_SET_UPVALUE, (uint8_t)arg, stmt->line);
             } else {
                 int name_const = make_constant(vss_value_new_string(stmt->as.assign.name), stmt->line);
-                emit_bytes(VSS_OP_SET_GLOBAL, (uint8_t)name_const, stmt->line);
+                emit_set_global(name_const, stmt->line);
             }
             emit_byte(VSS_OP_POP, stmt->line);
+            break;
+        }
+        case VSS_STMT_UNPACK: {
+            static int unpack_id = 0;
+            char temp_name[64];
+            snprintf(temp_name, sizeof(temp_name), "$destruct_%d", unpack_id++);
+            compile_expr(stmt->as.unpack.initializer);
+            if (stmt->as.unpack.is_declaration) {
+                if (current_compiler->scope_depth == 0) {
+                    int temp_const = make_constant(vss_value_new_string(temp_name), stmt->line);
+                    emit_define_global(temp_const, false, stmt->line);
+
+                    for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                        emit_get_global(temp_const, stmt->line);
+                        emit_constant(vss_value_new_number((double)i), stmt->line);
+                        emit_byte(VSS_OP_GET_ITEM, stmt->line);
+                        int name_const = make_constant(vss_value_new_string(stmt->as.unpack.names[i]), stmt->line);
+                        emit_define_global(name_const, false, stmt->line);
+                    }
+                } else {
+                    add_local(temp_name, true, stmt->line);
+                    int temp_slot = resolve_local(current_compiler, temp_name);
+
+                    for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                        emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)temp_slot, stmt->line);
+                        emit_constant(vss_value_new_number((double)i), stmt->line);
+                        emit_byte(VSS_OP_GET_ITEM, stmt->line);
+                        add_local(stmt->as.unpack.names[i], false, stmt->line);
+                    }
+                }
+            } else {
+                begin_scope();
+                add_local(temp_name, true, stmt->line);
+                int temp_slot = resolve_local(current_compiler, temp_name);
+
+                for (size_t i = 0; i < stmt->as.unpack.name_count; i++) {
+                    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)temp_slot, stmt->line);
+                    emit_constant(vss_value_new_number((double)i), stmt->line);
+                    emit_byte(VSS_OP_GET_ITEM, stmt->line);
+                    int arg = resolve_local(current_compiler, stmt->as.unpack.names[i]);
+                    if (arg != -1) {
+                        emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)arg, stmt->line);
+                    } else if ((arg = resolve_upvalue(current_compiler, stmt->as.unpack.names[i])) != -1) {
+                        emit_bytes(VSS_OP_SET_UPVALUE, (uint8_t)arg, stmt->line);
+                    } else {
+                        int name_const = make_constant(vss_value_new_string(stmt->as.unpack.names[i]), stmt->line);
+                        emit_set_global(name_const, stmt->line);
+                    }
+                    emit_byte(VSS_OP_POP, stmt->line);
+                }
+                end_scope(stmt->line);
+            }
             break;
         }
         case VSS_STMT_SAY: {
@@ -970,7 +1261,7 @@ static void compile_stmt(VSS_Stmt *stmt) {
         }
         case VSS_STMT_LEAVE: {
             if (current_loop == NULL) {
-                fprintf(stderr, "Leave statement outside loop.\n");
+                compile_error(stmt->line, "Leave statement outside loop.");
                 break;
             }
             int jump = emit_jump(VSS_OP_JUMP, stmt->line);
@@ -984,7 +1275,7 @@ static void compile_stmt(VSS_Stmt *stmt) {
         }
         case VSS_STMT_SKIP: {
             if (current_loop == NULL) {
-                fprintf(stderr, "Skip statement outside loop.\n");
+                compile_error(stmt->line, "Skip statement outside loop.");
                 break;
             }
             if (current_loop->is_during) {
@@ -1000,39 +1291,54 @@ static void compile_stmt(VSS_Stmt *stmt) {
             break;
         }
         case VSS_STMT_TASK: {
-            if (stmt->as.task.is_coroutine) {
+            if (stmt->as.task.is_coroutine || stmt->as.task.is_async) {
                 compile_coroutine_task(stmt);
             } else {
                 compile_task_closure(stmt);
             }
             if (current_compiler->scope_depth == 0) {
-                char resolved_name[256];
-            if (current_namespace[0] != '\0') {
-                snprintf(resolved_name, sizeof(resolved_name), "%s_%s", current_namespace, stmt->as.task.name);
-            } else {
-                strcpy(resolved_name, stmt->as.task.name);
-            }
-            int name_const = make_constant(vss_value_new_string(resolved_name), stmt->line);
-                emit_byte(VSS_OP_DEFINE_GLOBAL, stmt->line);
-                emit_byte((uint8_t)name_const, stmt->line);
-                emit_byte(0, stmt->line);
+                int name_const = make_constant(vss_value_new_string(stmt->as.task.name), stmt->line);
+                emit_define_global(name_const, false, stmt->line);
             } else {
                 add_local(stmt->as.task.name, false, stmt->line);
             }
             break;
         }
+        case VSS_STMT_RAISE: {
+            compile_expr(stmt->as.raise_stmt.expression);
+            emit_byte(VSS_OP_RAISE, stmt->line);
+            break;
+        }
         case VSS_STMT_ATTEMPT: {
-            int rescue_jump = emit_jump(VSS_OP_ATTEMPT, stmt->line);
+            int rescue_jump;
+            if (stmt->as.attempt.error_type != NULL) {
+                int type_const = make_constant(vss_value_new_string(stmt->as.attempt.error_type), stmt->line);
+                rescue_jump = emit_jump(VSS_OP_ATTEMPT_TYPED, stmt->line);
+                emit_byte((uint8_t)type_const, stmt->line);
+            } else {
+                rescue_jump = emit_jump(VSS_OP_ATTEMPT, stmt->line);
+            }
             compile_block(stmt->as.attempt.try_body, true, stmt->line);
             emit_byte(VSS_OP_END_ATTEMPT, stmt->line);
+            if (stmt->as.attempt.always_body.count > 0) {
+                compile_block(stmt->as.attempt.always_body, true, stmt->line);
+            }
             int end_jump = emit_jump(VSS_OP_JUMP, stmt->line);
             
             patch_jump(rescue_jump);
+            if (stmt->as.attempt.error_type != NULL) {
+                // Note: patch_jump patches the 2-byte offset right after opcode;
+                // VSS_OP_ATTEMPT_TYPED also has 1-byte type_const after the 2-byte offset,
+                // so the VM advances ip past the 1-byte type_const before adding offset.
+            }
             
             begin_scope();
             add_local(stmt->as.attempt.problem_var, true, stmt->line);
             compile_block(stmt->as.attempt.rescue_body, false, stmt->line);
             end_scope(stmt->line);
+            if (stmt->as.attempt.always_body.count > 0) {
+                compile_block(stmt->as.attempt.always_body, true, stmt->line);
+            }
             
             patch_jump(end_jump);
             break;
@@ -1090,6 +1396,13 @@ static void compile_stmt(VSS_Stmt *stmt) {
             emit_byte(VSS_OP_SET_FIELD, stmt->line);
             break;
         }
+        case VSS_STMT_SET_ITEM: {
+            compile_expr(stmt->as.set_item.list);
+            compile_expr(stmt->as.set_item.index);
+            compile_expr(stmt->as.set_item.value);
+            emit_byte(VSS_OP_SET_ITEM, stmt->line);
+            break;
+        }
         case VSS_STMT_HI_HTMVSS: {
             emit_byte(VSS_OP_HI_HTMVSS, stmt->line);
             break;
@@ -1105,7 +1418,7 @@ static void compile_stmt(VSS_Stmt *stmt) {
         }
         case VSS_STMT_GRAB: {
             int name_const = make_constant(vss_value_new_string(stmt->as.grab.module_name), stmt->line);
-            emit_bytes(VSS_OP_GRAB, (uint8_t)name_const, stmt->line);
+            emit_grab(name_const, stmt->line);
             break;
         }
         case VSS_STMT_CHOICES: {
@@ -1117,9 +1430,7 @@ static void compile_stmt(VSS_Stmt *stmt) {
             emit_byte((uint8_t)stmt->as.choices_decl.member_count, stmt->line);
             
             if (current_compiler->scope_depth == 0) {
-                emit_byte(VSS_OP_DEFINE_GLOBAL, stmt->line);
-                emit_byte((uint8_t)name_const, stmt->line);
-                emit_byte(0, stmt->line);
+                emit_define_global(name_const, true, stmt->line);
             } else {
                 add_local(stmt->as.choices_decl.name, false, stmt->line);
             }
@@ -1131,12 +1442,12 @@ static void compile_stmt(VSS_Stmt *stmt) {
         case VSS_STMT_OBJECT: {
             if (stmt->as.object_decl.parent_name) {
                 int parent_const = make_constant(vss_value_new_string(stmt->as.object_decl.parent_name), stmt->line);
-                emit_bytes(VSS_OP_GET_GLOBAL, (uint8_t)parent_const, stmt->line);
+                emit_get_global(parent_const, stmt->line);
             } else {
                 emit_byte(VSS_OP_EMPTY, stmt->line);
             }
             int name_const = make_constant(vss_value_new_string(stmt->as.object_decl.name), stmt->line);
-            emit_bytes(VSS_OP_CLASS, (uint8_t)name_const, stmt->line);
+            emit_class(name_const, stmt->line);
             
             for (size_t i = 0; i < stmt->as.object_decl.member_count; i++) {
                 VSS_Stmt *m = stmt->as.object_decl.members[i];
@@ -1148,34 +1459,19 @@ static void compile_stmt(VSS_Stmt *stmt) {
             }
             
             if (current_compiler->scope_depth == 0) {
-                emit_byte(VSS_OP_DEFINE_GLOBAL, stmt->line);
-                emit_byte((uint8_t)name_const, stmt->line);
-                emit_byte(0, stmt->line);
+                emit_define_global(name_const, false, stmt->line);
             } else {
                 add_local(stmt->as.object_decl.name, false, stmt->line);
             }
             break;
         }
-        case VSS_STMT_NAMESPACE: {
-            strcpy(declared_namespaces[declared_namespace_count++], stmt->as.namespace_decl.name);
-            char prev_ns[128];
-            strcpy(prev_ns, current_namespace);
-            strcpy(current_namespace, stmt->as.namespace_decl.name);
-            for (size_t i = 0; i < stmt->as.namespace_decl.body.count; i++) {
-                compile_stmt(stmt->as.namespace_decl.body.statements[i]);
-            }
-            strcpy(current_namespace, prev_ns);
-            break;
-        }
         case VSS_STMT_SHAPE: {
             emit_byte(VSS_OP_EMPTY, stmt->line);
             int name_const = make_constant(vss_value_new_string(stmt->as.shape_decl.name), stmt->line);
-            emit_bytes(VSS_OP_CLASS, (uint8_t)name_const, stmt->line);
+            emit_class(name_const, stmt->line);
             
             if (current_compiler->scope_depth == 0) {
-                emit_byte(VSS_OP_DEFINE_GLOBAL, stmt->line);
-                emit_byte((uint8_t)name_const, stmt->line);
-                emit_byte(0, stmt->line);
+                emit_define_global(name_const, false, stmt->line);
             } else {
                 add_local(stmt->as.shape_decl.name, false, stmt->line);
             }
@@ -1189,6 +1485,9 @@ static void compile_stmt(VSS_Stmt *stmt) {
 }
 
 VSS_ObjFunction *vss_compile_program(VSS_Block program) {
+    if (vss_explorer_is_active()) {
+        vss_explorer_set_current_provenance(-1, -1);
+    }
     Compiler compiler;
     compiler_init(&compiler, "__main__", TYPE_MAIN);
     

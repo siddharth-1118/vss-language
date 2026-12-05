@@ -3,6 +3,90 @@
 #include <string.h>
 
 #include "parser.h"
+#include "explorer.h"
+
+/* Helper to tag an AST expression with its primary token ID and token ID span */
+static VSS_Expr *tag_expr(VSS_Expr *expr, int tok_id, int start_id, int end_id) {
+    if (!expr) return NULL;
+    if (expr->token_id < 0) expr->token_id = tok_id;
+    if (expr->token_start_id < 0 || (start_id >= 0 && start_id < expr->token_start_id)) {
+        expr->token_start_id = start_id;
+    }
+    if (expr->token_end_id < 0 || end_id > expr->token_end_id) {
+        expr->token_end_id = end_id;
+    }
+    return expr;
+}
+
+/* Fill missing token IDs recursively for inner interpolation sub-expressions */
+static void fill_missing_expr_tokens(VSS_Expr *expr, int tok_id) {
+    if (!expr || tok_id < 0) return;
+    if (expr->token_id < 0) expr->token_id = tok_id;
+    if (expr->token_start_id < 0) expr->token_start_id = tok_id;
+    if (expr->token_end_id < 0) expr->token_end_id = tok_id;
+    switch (expr->kind) {
+        case VSS_EXPR_BINARY:
+            fill_missing_expr_tokens(expr->as.binary.left, tok_id);
+            fill_missing_expr_tokens(expr->as.binary.right, tok_id);
+            break;
+        case VSS_EXPR_UNARY:
+            fill_missing_expr_tokens(expr->as.unary.operand, tok_id);
+            break;
+        case VSS_EXPR_LIST:
+            for (size_t i = 0; i < expr->as.list.count; i++) {
+                fill_missing_expr_tokens(expr->as.list.elements[i], tok_id);
+            }
+            break;
+        case VSS_EXPR_MAP:
+            for (size_t i = 0; i < expr->as.map.count; i++) {
+                fill_missing_expr_tokens(expr->as.map.values[i], tok_id);
+            }
+            break;
+        case VSS_EXPR_ITEM_ACCESS:
+            fill_missing_expr_tokens(expr->as.item_access.list, tok_id);
+            fill_missing_expr_tokens(expr->as.item_access.index, tok_id);
+            break;
+        case VSS_EXPR_FIELD_ACCESS:
+            fill_missing_expr_tokens(expr->as.field_access.map, tok_id);
+            fill_missing_expr_tokens(expr->as.field_access.field, tok_id);
+            break;
+        case VSS_EXPR_CALL:
+            fill_missing_expr_tokens(expr->as.call.callee, tok_id);
+            for (size_t i = 0; i < expr->as.call.count; i++) {
+                fill_missing_expr_tokens(expr->as.call.args[i], tok_id);
+            }
+            break;
+        case VSS_EXPR_LIST_COMP:
+            fill_missing_expr_tokens(expr->as.list_comp.expr, tok_id);
+            fill_missing_expr_tokens(expr->as.list_comp.collection, tok_id);
+            if (expr->as.list_comp.condition) {
+                fill_missing_expr_tokens(expr->as.list_comp.condition, tok_id);
+            }
+            break;
+        case VSS_EXPR_MAP_COMP:
+            fill_missing_expr_tokens(expr->as.map_comp.key_expr, tok_id);
+            fill_missing_expr_tokens(expr->as.map_comp.value_expr, tok_id);
+            fill_missing_expr_tokens(expr->as.map_comp.collection, tok_id);
+            if (expr->as.map_comp.condition) {
+                fill_missing_expr_tokens(expr->as.map_comp.condition, tok_id);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+/* Peek the next token after parser->current without disturbing lexer or token IDs */
+static VSS_Token peek_next_token(VSS_Parser *parser) {
+    if (parser->tokens != NULL) {
+        if (parser->token_pos < parser->token_count) {
+            return parser->tokens[parser->token_pos];
+        }
+        return parser->tokens[parser->token_count - 1];
+    }
+    VSS_Lexer temp = *parser->lexer;
+    return vss_lexer_next(&temp);
+}
 
 static const char *get_suggestion(VSS_Token *token) {
     if (token->type == VSS_TOKEN_IDENTIFIER) {
@@ -56,6 +140,32 @@ static void error_at(VSS_Parser *parser, VSS_Token *token, const char *message) 
     if (parser->panic_mode) return;
     parser->panic_mode = true;
     parser->had_error = true;
+
+    vss_diag_last_line = token ? token->line : 1;
+    vss_diag_last_col = token ? token->column : 1;
+    snprintf(vss_diag_last_msg, sizeof(vss_diag_last_msg), "%s", message ? message : "Syntax error");
+
+    if (vss_explorer_is_active()) {
+        char msg_buf[512];
+        const char *suggestion = get_suggestion(token);
+        if (token->type == VSS_TOKEN_EOF) {
+            if (suggestion) {
+                snprintf(msg_buf, sizeof(msg_buf), "at end of file: %s (hint: %s)", message, suggestion);
+            } else {
+                snprintf(msg_buf, sizeof(msg_buf), "at end of file: %s", message);
+            }
+        } else if (token->type == VSS_TOKEN_ERROR) {
+            snprintf(msg_buf, sizeof(msg_buf), "%s", message);
+        } else {
+            if (suggestion) {
+                snprintf(msg_buf, sizeof(msg_buf), "at '%.*s': %s (hint: %s)", (int)token->length, token->start, message, suggestion);
+            } else {
+                snprintf(msg_buf, sizeof(msg_buf), "at '%.*s': %s", (int)token->length, token->start, message);
+            }
+        }
+        vss_explorer_report_error(VSS_STAGE_PARSER, token->line, token->column, msg_buf);
+        return;
+    }
 
     fprintf(stderr, "\033[1;31merror:\033[0m line %d, col %d: ", token->line, token->column);
     if (token->type == VSS_TOKEN_EOF) {
@@ -118,6 +228,15 @@ static void error_at(VSS_Parser *parser, VSS_Token *token, const char *message) 
 
 static void advance(VSS_Parser *parser) {
     parser->previous = parser->current;
+
+    if (parser->tokens != NULL) {
+        if (parser->token_pos < parser->token_count) {
+            parser->current = parser->tokens[parser->token_pos++];
+        } else if (parser->token_count > 0) {
+            parser->current = parser->tokens[parser->token_count - 1];
+        }
+        return;
+    }
 
     for (;;) {
         parser->current = vss_lexer_next(parser->lexer);
@@ -302,6 +421,8 @@ static VSS_Block parse_block(VSS_Parser *parser) {
            !check(parser, VSS_TOKEN_OTHERWISE) && 
            !check(parser, VSS_TOKEN_CASE) && 
            !check(parser, VSS_TOKEN_RESCUE) && 
+           !check(parser, VSS_TOKEN_ALWAYS) && 
+           !check(parser, VSS_TOKEN_FINALLY) && 
            !check(parser, VSS_TOKEN_EOF)) {
         VSS_Stmt *stmt = parse_statement(parser);
         if (stmt) {
@@ -337,7 +458,9 @@ static VSS_Expr *parse_or(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_OR)) {
         VSS_Token op = parser->previous;
         VSS_Expr *right = parse_and(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+        int start_id = expr ? expr->token_start_id : op.id;
+        int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+        expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
     }
     return expr;
 }
@@ -347,7 +470,9 @@ static VSS_Expr *parse_and(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_AND)) {
         VSS_Token op = parser->previous;
         VSS_Expr *right = parse_equality(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+        int start_id = expr ? expr->token_start_id : op.id;
+        int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+        expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
     }
     return expr;
 }
@@ -357,18 +482,39 @@ static VSS_Expr *parse_equality(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_SAME_AS) || match(parser, VSS_TOKEN_NOT_SAME_AS)) {
         VSS_Token op = parser->previous;
         VSS_Expr *right = parse_comparison(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+        int start_id = expr ? expr->token_start_id : op.id;
+        int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+        expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
     }
     return expr;
 }
 
 static VSS_Expr *parse_comparison(VSS_Parser *parser) {
     VSS_Expr *expr = parse_term(parser);
-    while (match(parser, VSS_TOKEN_ABOVE) || match(parser, VSS_TOKEN_BELOW) ||
-           match(parser, VSS_TOKEN_AT_LEAST) || match(parser, VSS_TOKEN_AT_MOST)) {
-        VSS_Token op = parser->previous;
-        VSS_Expr *right = parse_term(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+    for (;;) {
+        if (match(parser, VSS_TOKEN_ABOVE) || match(parser, VSS_TOKEN_BELOW) ||
+            match(parser, VSS_TOKEN_AT_LEAST) || match(parser, VSS_TOKEN_AT_MOST) ||
+            match(parser, VSS_TOKEN_IN)) {
+            VSS_Token op = parser->previous;
+            VSS_Expr *right = parse_term(parser);
+            int start_id = expr ? expr->token_start_id : op.id;
+            int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+            expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
+        } else if (check(parser, VSS_TOKEN_NOT) && peek_next_token(parser).type == VSS_TOKEN_IN) {
+            VSS_Token not_tok = parser->current;
+            advance(parser); // consume 'not'
+            advance(parser); // consume 'in'
+            VSS_Token in_tok = parser->previous;
+            VSS_Expr *right = parse_term(parser);
+            int start_id = expr ? expr->token_start_id : not_tok.id;
+            int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+            VSS_Expr *in_expr = tag_expr(vss_expr_new_binary(VSS_TOKEN_IN, expr, right, in_tok.line, in_tok.column),
+                                         in_tok.id, start_id, end_id);
+            expr = tag_expr(vss_expr_new_unary(VSS_TOKEN_NOT, in_expr, not_tok.line, not_tok.column),
+                            not_tok.id, start_id, end_id);
+        } else {
+            break;
+        }
     }
     return expr;
 }
@@ -378,7 +524,9 @@ static VSS_Expr *parse_term(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_PLUS) || match(parser, VSS_TOKEN_MINUS)) {
         VSS_Token op = parser->previous;
         VSS_Expr *right = parse_factor(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+        int start_id = expr ? expr->token_start_id : op.id;
+        int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+        expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
     }
     return expr;
 }
@@ -388,7 +536,9 @@ static VSS_Expr *parse_factor(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_STAR) || match(parser, VSS_TOKEN_SLASH) || match(parser, VSS_TOKEN_PERCENT)) {
         VSS_Token op = parser->previous;
         VSS_Expr *right = parse_unary(parser);
-        expr = vss_expr_new_binary(op.type, expr, right, op.line, op.column);
+        int start_id = expr ? expr->token_start_id : op.id;
+        int end_id = right && right->token_end_id >= 0 ? right->token_end_id : parser->previous.id;
+        expr = tag_expr(vss_expr_new_binary(op.type, expr, right, op.line, op.column), op.id, start_id, end_id);
     }
     return expr;
 }
@@ -397,22 +547,50 @@ static VSS_Expr *parse_unary(VSS_Parser *parser) {
     if (match(parser, VSS_TOKEN_NOT) || match(parser, VSS_TOKEN_MINUS) || match(parser, VSS_TOKEN_AWAIT)) {
         VSS_Token op = parser->previous;
         VSS_Expr *operand = parse_unary(parser);
-        return vss_expr_new_unary(op.type, operand, op.line, op.column);
+        int end_id = operand && operand->token_end_id >= 0 ? operand->token_end_id : op.id;
+        return tag_expr(vss_expr_new_unary(op.type, operand, op.line, op.column), op.id, op.id, end_id);
     }
     return parse_postfix(parser);
 }
 
 static VSS_Expr *parse_postfix(VSS_Parser *parser) {
     VSS_Expr *expr = parse_primary(parser);
+    if (!expr) return NULL;
     for (;;) {
         if (match(parser, VSS_TOKEN_ITEM)) {
             VSS_Token op = parser->previous;
             VSS_Expr *index = parse_unary(parser);
-            expr = vss_expr_new_item_access(expr, index, op.line, op.column);
+            expr = tag_expr(vss_expr_new_item_access(expr, index, op.line, op.column),
+                            op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
+        } else if (match(parser, VSS_TOKEN_PORTION)) {
+            VSS_Token op = parser->previous;
+            VSS_Expr *start = parse_unary(parser);
+            VSS_Expr *stop = NULL;
+            bool is_inclusive = false;
+            if (match(parser, VSS_TOKEN_ONWARD)) {
+                stop = NULL;
+                is_inclusive = false;
+            } else if (match(parser, VSS_TOKEN_THROUGH)) {
+                stop = parse_unary(parser);
+                is_inclusive = true;
+            } else if (match(parser, VSS_TOKEN_TO)) {
+                stop = parse_unary(parser);
+                is_inclusive = false;
+            } else {
+                error_at(parser, &parser->current, "Expected 'to', 'through', or 'onward' after start index in portion expression.");
+            }
+            expr = tag_expr(vss_expr_new_portion(expr, start, stop, is_inclusive, op.line, op.column),
+                            op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
+        } else if (match(parser, VSS_TOKEN_REAR)) {
+            VSS_Token op = parser->previous;
+            VSS_Expr *offset = parse_unary(parser);
+            expr = tag_expr(vss_expr_new_rear_access(expr, offset, op.line, op.column),
+                            op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
         } else if (match(parser, VSS_TOKEN_FIELD)) {
             VSS_Token op = parser->previous;
             VSS_Expr *field = parse_unary(parser);
-            expr = vss_expr_new_field_access(expr, field, op.line, op.column);
+            expr = tag_expr(vss_expr_new_field_access(expr, field, op.line, op.column),
+                            op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
         } else if (match(parser, VSS_TOKEN_DOT)) {
             VSS_Token op = parser->previous;
             VSS_TokenType type = parser->current.type;
@@ -425,9 +603,11 @@ static VSS_Expr *parse_postfix(VSS_Parser *parser) {
             }
             advance(parser);
             char *field_name = parse_string_value(parser->previous.start, parser->previous.length);
-            VSS_Expr *field = vss_expr_new_string(field_name, parser->previous.line, parser->previous.column);
+            VSS_Expr *field = tag_expr(vss_expr_new_string(field_name, parser->previous.line, parser->previous.column),
+                                       parser->previous.id, parser->previous.id, parser->previous.id);
             free(field_name);
-            expr = vss_expr_new_field_access(expr, field, op.line, op.column);
+            expr = tag_expr(vss_expr_new_field_access(expr, field, op.line, op.column),
+                            parser->previous.id, expr ? expr->token_start_id : op.id, parser->previous.id);
         } else if (match(parser, VSS_TOKEN_LEFT_PAREN)) {
             VSS_Token op = parser->previous;
             VSS_Expr **args = NULL;
@@ -440,35 +620,37 @@ static VSS_Expr *parse_postfix(VSS_Parser *parser) {
                 } while (match(parser, VSS_TOKEN_COMMA));
             }
             consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after arguments.");
-            expr = vss_expr_new_call(expr, args, count, op.line, op.column);
+            expr = tag_expr(vss_expr_new_call(expr, args, count, op.line, op.column),
+                            expr ? expr->token_id : op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
         } else if (match(parser, VSS_TOKEN_WITH)) {
             VSS_Token op = parser->previous;
             VSS_Expr **args = NULL;
             size_t count = 0;
             // Parse arguments as space-separated unary expressions
-            while (can_start_unary(parser->current.type) && !is_newline_or_eof(parser)) {
+            while (can_start_unary(parser->current.type) && !is_newline_or_eof(parser) &&
+                   !(parser->current.type == VSS_TOKEN_NOT && peek_next_token(parser).type == VSS_TOKEN_IN)) {
                 VSS_Expr *arg = parse_unary(parser);
                 args = realloc(args, sizeof(VSS_Expr*) * (count + 1));
                 args[count++] = arg;
             }
-            expr = vss_expr_new_call(expr, args, count, op.line, op.column);
+            expr = tag_expr(vss_expr_new_call(expr, args, count, op.line, op.column),
+                            expr ? expr->token_id : op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
         } else if (can_start_unary(parser->current.type) && !is_newline_or_eof(parser) &&
-                   expr->kind != VSS_EXPR_NUMBER &&
-                   expr->kind != VSS_EXPR_STRING &&
-                   expr->kind != VSS_EXPR_BOOL &&
-                   expr->kind != VSS_EXPR_EMPTY &&
-                   expr->kind != VSS_EXPR_LIST &&
-                   expr->kind != VSS_EXPR_MAP) {
+                   parser->current.type != VSS_TOKEN_MINUS &&
+                   !(parser->current.type == VSS_TOKEN_NOT && peek_next_token(parser).type == VSS_TOKEN_IN) &&
+                   (expr->kind == VSS_EXPR_NAME || expr->kind == VSS_EXPR_FIELD_ACCESS)) {
             VSS_Expr **args = NULL;
             size_t count = 0;
             int line = parser->current.line;
             int col = parser->current.column;
-            while (can_start_unary(parser->current.type) && !is_newline_or_eof(parser)) {
+            while (can_start_unary(parser->current.type) && !is_newline_or_eof(parser) &&
+                   !(parser->current.type == VSS_TOKEN_NOT && peek_next_token(parser).type == VSS_TOKEN_IN)) {
                 VSS_Expr *arg = parse_unary(parser);
                 args = realloc(args, sizeof(VSS_Expr*) * (count + 1));
                 args[count++] = arg;
             }
-            expr = vss_expr_new_call(expr, args, count, line, col);
+            expr = tag_expr(vss_expr_new_call(expr, args, count, line, col),
+                            expr ? expr->token_id : parser->previous.id, expr ? expr->token_start_id : parser->previous.id, parser->previous.id);
         } else {
             break;
         }
@@ -477,6 +659,37 @@ static VSS_Expr *parse_postfix(VSS_Parser *parser) {
 }
 
 // Parse string characters, handling escape sequences
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static double parse_number_literal(const char *start, size_t length) {
+    char buf[128];
+    size_t j = 0;
+    for (size_t i = 0; i < length && j < sizeof(buf) - 1; i++) {
+        if (start[i] != '_') {
+            buf[j++] = start[i];
+        }
+    }
+    buf[j] = '\0';
+
+    if (j >= 2 && buf[0] == '0') {
+        if (buf[1] == 'x' || buf[1] == 'X') {
+            return (double)strtoull(buf + 2, NULL, 16);
+        }
+        if (buf[1] == 'b' || buf[1] == 'B') {
+            return (double)strtoull(buf + 2, NULL, 2);
+        }
+        if (buf[1] == 'o' || buf[1] == 'O') {
+            return (double)strtoull(buf + 2, NULL, 8);
+        }
+    }
+    return strtod(buf, NULL);
+}
+
 static char *parse_string_value(const char *start, size_t length) {
     // Strip double quotes
     if (length >= 2 && start[0] == '"' && start[length - 1] == '"') {
@@ -490,9 +703,49 @@ static char *parse_string_value(const char *start, size_t length) {
             i++;
             switch (start[i]) {
                 case 'n': result[r++] = '\n'; break;
+                case 'r': result[r++] = '\r'; break;
                 case 't': result[r++] = '\t'; break;
+                case '0': result[r++] = '\0'; break;
                 case '"': result[r++] = '"'; break;
                 case '\\': result[r++] = '\\'; break;
+                case 'x': {
+                    if (i + 2 < length) {
+                        int h1 = hex_val(start[i + 1]);
+                        int h2 = hex_val(start[i + 2]);
+                        if (h1 >= 0 && h2 >= 0) {
+                            result[r++] = (char)((h1 << 4) | h2);
+                            i += 2;
+                            break;
+                        }
+                    }
+                    result[r++] = 'x';
+                    break;
+                }
+                case 'u': {
+                    if (i + 4 < length) {
+                        int h1 = hex_val(start[i + 1]);
+                        int h2 = hex_val(start[i + 2]);
+                        int h3 = hex_val(start[i + 3]);
+                        int h4 = hex_val(start[i + 4]);
+                        if (h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0) {
+                            uint32_t cp = (uint32_t)((h1 << 12) | (h2 << 8) | (h3 << 4) | h4);
+                            if (cp < 0x80) {
+                                result[r++] = (char)cp;
+                            } else if (cp < 0x800) {
+                                result[r++] = (char)(0xC0 | (cp >> 6));
+                                result[r++] = (char)(0x80 | (cp & 0x3F));
+                            } else {
+                                result[r++] = (char)(0xE0 | (cp >> 12));
+                                result[r++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                                result[r++] = (char)(0x80 | (cp & 0x3F));
+                            }
+                            i += 4;
+                            break;
+                        }
+                    }
+                    result[r++] = 'u';
+                    break;
+                }
                 default: result[r++] = start[i]; break;
             }
         } else {
@@ -504,8 +757,24 @@ static char *parse_string_value(const char *start, size_t length) {
 }
 
 static bool has_arrow_before_brace(VSS_Parser *parser) {
-    VSS_Lexer temp = *parser->lexer;
     int brace_depth = 1;
+    if (parser->tokens != NULL) {
+        size_t idx = parser->token_pos;
+        while (idx < parser->token_count) {
+            VSS_Token tok = parser->tokens[idx++];
+            if (tok.type == VSS_TOKEN_EOF) break;
+            if (tok.type == VSS_TOKEN_LEFT_BRACE) brace_depth++;
+            if (tok.type == VSS_TOKEN_RIGHT_BRACE) {
+                brace_depth--;
+                if (brace_depth == 0) break;
+            }
+            if (tok.type == VSS_TOKEN_ARROW && brace_depth == 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+    VSS_Lexer temp = *parser->lexer;
     for (;;) {
         VSS_Token tok = vss_lexer_next(&temp);
         if (tok.type == VSS_TOKEN_EOF) break;
@@ -593,20 +862,27 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                 body = parse_closure_block(parser);
             } else {
                 VSS_Expr *expr = parse_expression(parser);
-                VSS_Stmt *send_stmt = vss_stmt_new_send(expr, expr->line, expr->column);
-                VSS_Stmt **stmts = malloc(sizeof(VSS_Stmt*));
-                stmts[0] = send_stmt;
-                body.statements = stmts;
-                body.count = 1;
+                VSS_Stmt *send_stmt = expr ? vss_stmt_new_send(expr, expr->line, expr->column) : NULL;
+                if (send_stmt && expr) {
+                    send_stmt->token_id = expr->token_id;
+                    send_stmt->token_start_id = expr->token_start_id;
+                    send_stmt->token_end_id = expr->token_end_id;
+                }
+                if (send_stmt) {
+                    VSS_Stmt **stmts = malloc(sizeof(VSS_Stmt*));
+                    stmts[0] = send_stmt;
+                    body.statements = stmts;
+                    body.count = 1;
+                }
             }
         }
         consume(parser, VSS_TOKEN_RIGHT_BRACE, "Expected '}' to close closure.");
-        return vss_expr_new_closure(params, param_count, body, op.line, op.column);
+        return tag_expr(vss_expr_new_closure(params, param_count, body, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
 
     if (check(parser, VSS_TOKEN_IDENTIFIER)) {
-        VSS_Lexer temp = *parser->lexer;
-        VSS_Token next = vss_lexer_next(&temp);
+        VSS_Token next = peek_next_token(parser);
         if (next.type == VSS_TOKEN_LEFT_BRACE) {
             VSS_Token name_tok = parser->current;
             advance(parser); // Consume identifier
@@ -632,52 +908,63 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                 if (!match(parser, VSS_TOKEN_COMMA)) break;
             }
             consume(parser, VSS_TOKEN_RIGHT_BRACE, "Expected '}' to close shape literal.");
-            return vss_expr_new_struct_literal(struct_name, keys, values, count, name_tok.line, name_tok.column);
+            return tag_expr(vss_expr_new_struct_literal(struct_name, keys, values, count, name_tok.line, name_tok.column),
+                            name_tok.id, name_tok.id, parser->previous.id);
         }
     }
 
     if (match(parser, VSS_TOKEN_LEFT_PAREN)) {
+        VSS_Token open_tok = parser->previous;
         VSS_Expr *expr = parse_expression(parser);
         consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after expression.");
-        return expr;
+        return tag_expr(expr, open_tok.id, open_tok.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_NUMBER)) {
-        double val = strtod(parser->previous.start, NULL);
-        return vss_expr_new_number(val, parser->previous.line, parser->previous.column);
+        double val = parse_number_literal(parser->previous.start, parser->previous.length);
+        return tag_expr(vss_expr_new_number(val, parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_STRING)) {
-        char *str = parse_string_value(parser->previous.start, parser->previous.length);
+        VSS_Token str_tok = parser->previous;
+        char *str = parse_string_value(str_tok.start, str_tok.length);
         VSS_Expr *expr = NULL;
         if (strchr(str, '{')) {
-            expr = parse_interpolated_string(parser, str, parser->previous.line, parser->previous.column);
+            expr = parse_interpolated_string(parser, str, str_tok.line, str_tok.column);
+            fill_missing_expr_tokens(expr, str_tok.id);
         } else {
-            expr = vss_expr_new_string(str, parser->previous.line, parser->previous.column);
+            expr = vss_expr_new_string(str, str_tok.line, str_tok.column);
         }
         free(str);
-        return expr;
+        return tag_expr(expr, str_tok.id, str_tok.id, str_tok.id);
     }
     if (match(parser, VSS_TOKEN_MINE)) {
-        return vss_expr_new_mine(parser->previous.line, parser->previous.column);
+        return tag_expr(vss_expr_new_mine(parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_PARENT)) {
-        return vss_expr_new_parent(parser->previous.line, parser->previous.column);
+        return tag_expr(vss_expr_new_parent(parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_YES)) {
-        return vss_expr_new_bool(true, parser->previous.line, parser->previous.column);
+        return tag_expr(vss_expr_new_bool(true, parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_NO)) {
-        return vss_expr_new_bool(false, parser->previous.line, parser->previous.column);
+        return tag_expr(vss_expr_new_bool(false, parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_EMPTY)) {
-        return vss_expr_new_empty(parser->previous.line, parser->previous.column);
+        return tag_expr(vss_expr_new_empty(parser->previous.line, parser->previous.column),
+                        parser->previous.id, parser->previous.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_IDENTIFIER)) {
-        char *name = malloc(parser->previous.length + 1);
-        memcpy(name, parser->previous.start, parser->previous.length);
-        name[parser->previous.length] = '\0';
-        VSS_Expr *expr = vss_expr_new_name(name, parser->previous.line, parser->previous.column);
+        VSS_Token id_tok = parser->previous;
+        char *name = malloc(id_tok.length + 1);
+        memcpy(name, id_tok.start, id_tok.length);
+        name[id_tok.length] = '\0';
+        VSS_Expr *expr = vss_expr_new_name(name, id_tok.line, id_tok.column);
         free(name);
-        return expr;
+        return tag_expr(expr, id_tok.id, id_tok.id, id_tok.id);
     }
     
     // Built-ins desugared directly
@@ -687,24 +974,30 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
         VSS_Expr *collection = parse_unary(parser);
         VSS_Expr **args = malloc(sizeof(VSS_Expr*));
         args[0] = collection;
-        return vss_expr_new_call(vss_expr_new_name("__size", op.line, op.column), args, 1, op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__size", op.line, op.column), op.id, op.id, op.id);
+        return tag_expr(vss_expr_new_call(callee, args, 1, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_EXISTS)) {
         VSS_Token op = parser->previous;
         VSS_Expr *path = parse_unary(parser);
         VSS_Expr **args = malloc(sizeof(VSS_Expr*));
         args[0] = path;
-        return vss_expr_new_call(vss_expr_new_name("__exists", op.line, op.column), args, 1, op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__exists", op.line, op.column), op.id, op.id, op.id);
+        return tag_expr(vss_expr_new_call(callee, args, 1, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
     if (match(parser, VSS_TOKEN_READ)) {
         VSS_Token op = parser->previous;
         VSS_Expr *path = parse_unary(parser);
         VSS_Expr **args = malloc(sizeof(VSS_Expr*));
         args[0] = path;
-        return vss_expr_new_call(vss_expr_new_name("__read", op.line, op.column), args, 1, op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__read", op.line, op.column), op.id, op.id, op.id);
+        return tag_expr(vss_expr_new_call(callee, args, 1, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
     
-    // List Literal
+    // List Literal or List Comprehension
     if (match(parser, VSS_TOKEN_LEFT_BRACKET)) {
         VSS_Token op = parser->previous;
         VSS_Expr **elements = NULL;
@@ -712,22 +1005,50 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
         
         while (match(parser, VSS_TOKEN_NEWLINE)); // Skip newlines inside bracket
         
-        if (!check(parser, VSS_TOKEN_RIGHT_BRACKET)) {
-            do {
+        if (!check(parser, VSS_TOKEN_RIGHT_BRACKET) && !check(parser, VSS_TOKEN_EOF)) {
+            VSS_Expr *first_elem = parse_expression(parser);
+            while (match(parser, VSS_TOKEN_NEWLINE));
+            
+            if (match(parser, VSS_TOKEN_EACH)) {
+                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in list comprehension.");
+                char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
+                consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in list comprehension.");
+                VSS_Expr *collection = parse_expression(parser);
+                VSS_Expr *cond = NULL;
                 while (match(parser, VSS_TOKEN_NEWLINE));
+                if (match(parser, VSS_TOKEN_WHEN)) {
+                    cond = parse_expression(parser);
+                    while (match(parser, VSS_TOKEN_NEWLINE));
+                }
+                consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of list comprehension.");
+                VSS_Expr *comp = tag_expr(
+                    vss_expr_new_list_comp(first_elem, var_name, collection, cond, op.line, op.column),
+                    op.id, op.id, parser->previous.id
+                );
+                free(var_name);
+                return comp;
+            }
+            
+            elements = realloc(elements, sizeof(VSS_Expr*) * (count + 1));
+            elements[count++] = first_elem;
+            
+            while (match(parser, VSS_TOKEN_COMMA)) {
+                while (match(parser, VSS_TOKEN_NEWLINE));
+                if (check(parser, VSS_TOKEN_RIGHT_BRACKET)) break;
                 VSS_Expr *elem = parse_expression(parser);
                 elements = realloc(elements, sizeof(VSS_Expr*) * (count + 1));
                 elements[count++] = elem;
                 while (match(parser, VSS_TOKEN_NEWLINE));
-            } while (match(parser, VSS_TOKEN_COMMA));
+            }
         }
         
         while (match(parser, VSS_TOKEN_NEWLINE));
         consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of list literal.");
-        return vss_expr_new_list(elements, count, op.line, op.column);
+        return tag_expr(vss_expr_new_list(elements, count, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
     
-    // Map Literal
+    // Map Literal or Map Comprehension
     if (match(parser, VSS_TOKEN_MAP)) {
         VSS_Token op = parser->previous;
         consume(parser, VSS_TOKEN_LEFT_BRACKET, "Expected '[' after 'map'.");
@@ -738,36 +1059,116 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
         
         while (match(parser, VSS_TOKEN_NEWLINE));
         
-        while (!check(parser, VSS_TOKEN_RIGHT_BRACKET) && !check(parser, VSS_TOKEN_EOF)) {
-            consume(parser, VSS_TOKEN_STRING, "Expected string key in map literal.");
-            char *key = parse_string_value(parser->previous.start, parser->previous.length);
-            
+        if (!check(parser, VSS_TOKEN_RIGHT_BRACKET) && !check(parser, VSS_TOKEN_EOF)) {
+            VSS_Expr *first_key = parse_expression(parser);
             consume(parser, VSS_TOKEN_COLON, "Expected ':' after key in map entry.");
-            VSS_Expr *val = parse_expression(parser);
-            
-            keys = realloc(keys, sizeof(char*) * (count + 1));
-            values = realloc(values, sizeof(VSS_Expr*) * (count + 1));
-            keys[count] = key;
-            values[count] = val;
-            count++;
-            
+            VSS_Expr *first_val = parse_expression(parser);
             while (match(parser, VSS_TOKEN_NEWLINE));
+            
+            if (match(parser, VSS_TOKEN_EACH)) {
+                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in map comprehension.");
+                char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
+                consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in map comprehension.");
+                VSS_Expr *collection = parse_expression(parser);
+                VSS_Expr *cond = NULL;
+                while (match(parser, VSS_TOKEN_NEWLINE));
+                if (match(parser, VSS_TOKEN_WHEN)) {
+                    cond = parse_expression(parser);
+                    while (match(parser, VSS_TOKEN_NEWLINE));
+                }
+                consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of map comprehension.");
+                VSS_Expr *comp = tag_expr(
+                    vss_expr_new_map_comp(first_key, first_val, var_name, collection, cond, op.line, op.column),
+                    op.id, op.id, parser->previous.id
+                );
+                free(var_name);
+                return comp;
+            }
+            
+            if (!first_key || first_key->kind != VSS_EXPR_STRING) {
+                error_at(parser, &parser->previous, "Expected string key in map literal.");
+                vss_expr_free(first_key);
+                vss_expr_free(first_val);
+            } else {
+                keys = realloc(keys, sizeof(char*) * (count + 1));
+                values = realloc(values, sizeof(VSS_Expr*) * (count + 1));
+                keys[count] = safe_strdup(first_key->as.string);
+                values[count] = first_val;
+                count++;
+                vss_expr_free(first_key);
+            }
+            
+            match(parser, VSS_TOKEN_COMMA);
+            while (match(parser, VSS_TOKEN_NEWLINE));
+            
+            while (!check(parser, VSS_TOKEN_RIGHT_BRACKET) && !check(parser, VSS_TOKEN_EOF)) {
+                if (!match(parser, VSS_TOKEN_STRING)) {
+                    error_at(parser, &parser->current, "Expected string key in map literal.");
+                    break;
+                }
+                char *key = parse_string_value(parser->previous.start, parser->previous.length);
+                
+                consume(parser, VSS_TOKEN_COLON, "Expected ':' after key in map entry.");
+                VSS_Expr *val = parse_expression(parser);
+                
+                keys = realloc(keys, sizeof(char*) * (count + 1));
+                values = realloc(values, sizeof(VSS_Expr*) * (count + 1));
+                keys[count] = key;
+                values[count] = val;
+                count++;
+                
+                match(parser, VSS_TOKEN_COMMA);
+                while (match(parser, VSS_TOKEN_NEWLINE));
+            }
         }
         
         consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of map literal.");
-        return vss_expr_new_map(keys, values, count, op.line, op.column);
+        return tag_expr(vss_expr_new_map(keys, values, count, op.line, op.column),
+                        op.id, op.id, parser->previous.id);
     }
     
     error_at(parser, &parser->current, "Expected expression.");
     return NULL;
 }
 
+static VSS_Stmt *parse_statement_inner(VSS_Parser *parser);
+
 static VSS_Stmt *parse_statement(VSS_Parser *parser) {
+    VSS_Token start_tok = parser->current;
+    VSS_Stmt *stmt = parse_statement_inner(parser);
+    if (stmt) {
+        int end_id = parser->previous.id >= start_tok.id ? parser->previous.id : start_tok.id;
+        if (stmt->token_id < 0) stmt->token_id = start_tok.id;
+        if (stmt->token_start_id < 0) stmt->token_start_id = start_tok.id;
+        if (stmt->token_end_id < 0) stmt->token_end_id = end_id;
+    }
+    return stmt;
+}
+
+static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
     // Variable definition: make
     if (match(parser, VSS_TOKEN_MAKE)) {
         VSS_Token op = parser->previous;
         consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'make'.");
         char *name = parse_string_value(parser->previous.start, parser->previous.length);
+        
+        if (match(parser, VSS_TOKEN_COMMA)) {
+            // Destructuring declaration: make x, y, ... becomes expr
+            char **names = malloc(sizeof(char*) * 2);
+            names[0] = name;
+            size_t count = 1;
+            do {
+                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name in destructuring declaration.");
+                char *next_name = parse_string_value(parser->previous.start, parser->previous.length);
+                names = realloc(names, sizeof(char*) * (count + 1));
+                names[count++] = next_name;
+            } while (match(parser, VSS_TOKEN_COMMA));
+            
+            consume_becomes_or_equal(parser, "Expected 'becomes' or '=' after variable names.");
+            VSS_Expr *init = parse_expression(parser);
+            return vss_stmt_new_unpack(names, count, init, true, op.line, op.column);
+        }
+
         char *type_name = NULL;
         if (match(parser, VSS_TOKEN_COLON)) {
             consume(parser, VSS_TOKEN_IDENTIFIER, "Expected type name after ':'.");
@@ -810,6 +1211,18 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
     if (match(parser, VSS_TOKEN_SEND)) {
         VSS_Token op = parser->previous;
         VSS_Expr *expr = parse_expression(parser);
+        if (match(parser, VSS_TOKEN_COMMA)) {
+            // Multiple return values: send a, b, ...
+            VSS_Expr **items = malloc(sizeof(VSS_Expr*) * 2);
+            items[0] = expr;
+            size_t count = 1;
+            do {
+                VSS_Expr *next_item = parse_expression(parser);
+                items = realloc(items, sizeof(VSS_Expr*) * (count + 1));
+                items[count++] = next_item;
+            } while (match(parser, VSS_TOKEN_COMMA));
+            expr = vss_expr_new_list(items, count, op.line, op.column);
+        }
         return vss_stmt_new_send(expr, op.line, op.column);
     }
     
@@ -826,7 +1239,13 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
     // Import: grab
     if (match(parser, VSS_TOKEN_GRAB)) {
         VSS_Token op = parser->previous;
-        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected module name after 'grab'.");
+        if (match(parser, VSS_TOKEN_STRING)) {
+            char *name = parse_string_value(parser->previous.start, parser->previous.length);
+            VSS_Stmt *stmt = vss_stmt_new_grab(name, op.line, op.column);
+            free(name);
+            return stmt;
+        }
+        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected module name or path string after 'grab'.");
         char *name = parse_string_value(parser->previous.start, parser->previous.length);
         VSS_Stmt *stmt = vss_stmt_new_grab(name, op.line, op.column);
         free(name);
@@ -842,7 +1261,8 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
         VSS_Expr **args = malloc(sizeof(VSS_Expr*) * 2);
         args[0] = content;
         args[1] = path;
-        return vss_stmt_new_expr(vss_expr_new_call(vss_expr_new_name("__write", op.line, op.column), args, 2, op.line, op.column), op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__write", op.line, op.column), op.id, op.id, op.id);
+        return vss_stmt_new_expr(tag_expr(vss_expr_new_call(callee, args, 2, op.line, op.column), op.id, op.id, parser->previous.id), op.line, op.column);
     }
     if (match(parser, VSS_TOKEN_ADD)) {
         VSS_Token op = parser->previous;
@@ -852,14 +1272,16 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
         VSS_Expr **args = malloc(sizeof(VSS_Expr*) * 2);
         args[0] = content;
         args[1] = path;
-        return vss_stmt_new_expr(vss_expr_new_call(vss_expr_new_name("__add", op.line, op.column), args, 2, op.line, op.column), op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__add", op.line, op.column), op.id, op.id, op.id);
+        return vss_stmt_new_expr(tag_expr(vss_expr_new_call(callee, args, 2, op.line, op.column), op.id, op.id, parser->previous.id), op.line, op.column);
     }
     if (match(parser, VSS_TOKEN_ERASE)) {
         VSS_Token op = parser->previous;
         VSS_Expr *path = parse_expression(parser);
         VSS_Expr **args = malloc(sizeof(VSS_Expr*));
         args[0] = path;
-        return vss_stmt_new_expr(vss_expr_new_call(vss_expr_new_name("__erase", op.line, op.column), args, 1, op.line, op.column), op.line, op.column);
+        VSS_Expr *callee = tag_expr(vss_expr_new_name("__erase", op.line, op.column), op.id, op.id, op.id);
+        return vss_stmt_new_expr(tag_expr(vss_expr_new_call(callee, args, 1, op.line, op.column), op.id, op.id, parser->previous.id), op.line, op.column);
     }
     
     // List collection update: put
@@ -871,19 +1293,34 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
         return vss_stmt_new_put(val, list, op.line, op.column);
     }
     
-    // Map collection update: set
+    // Map/List collection update: set
     if (match(parser, VSS_TOKEN_SET)) {
         VSS_Token op = parser->previous;
         VSS_Expr *target = parse_expression(parser);
-        if (target->kind != VSS_EXPR_FIELD_ACCESS) {
-            error_at(parser, &parser->previous, "Expected map field access after 'set'.");
+        if (!target) return NULL;
+        if (target->kind == VSS_EXPR_FIELD_ACCESS) {
+            consume_becomes_or_equal(parser, "Expected 'becomes' or '=' after map field access in 'set' statement.");
+            VSS_Expr *val = parse_expression(parser);
+            VSS_Expr *map = target->as.field_access.map;
+            VSS_Expr *field = target->as.field_access.field;
+            target->as.field_access.map = NULL;
+            target->as.field_access.field = NULL;
+            vss_expr_free(target);
+            return vss_stmt_new_set_field(map, field, val, op.line, op.column);
+        } else if (target->kind == VSS_EXPR_ITEM_ACCESS) {
+            consume_becomes_or_equal(parser, "Expected 'becomes' or '=' after item access in 'set' statement.");
+            VSS_Expr *val = parse_expression(parser);
+            VSS_Expr *list = target->as.item_access.list;
+            VSS_Expr *index = target->as.item_access.index;
+            target->as.item_access.list = NULL;
+            target->as.item_access.index = NULL;
+            vss_expr_free(target);
+            return vss_stmt_new_set_item(list, index, val, op.line, op.column);
+        } else {
+            error_at(parser, &parser->previous, "Expected map field or list item access after 'set'.");
+            vss_expr_free(target);
+            return NULL;
         }
-        consume_becomes_or_equal(parser, "Expected 'becomes' or '=' after map field access in 'set' statement.");
-        VSS_Expr *val = parse_expression(parser);
-        VSS_Expr *map = target->as.field_access.map;
-        VSS_Expr *field = target->as.field_access.field;
-        free(target);
-        return vss_stmt_new_set_field(map, field, val, op.line, op.column);
     }
     
     if (match(parser, VSS_TOKEN_HI)) {
@@ -960,6 +1397,7 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
             // The next token is `times`. We do NOT match `through`. So we fall back to count loop!
             // This is absolutely brilliant and doesn't require looking ahead in the token stream at all!
             VSS_Expr *first_expr = parse_expression(parser);
+            if (!first_expr) return NULL;
             if (first_expr->kind == VSS_EXPR_NAME && match(parser, VSS_TOKEN_THROUGH)) {
                 char *var_name = safe_strdup(first_expr->as.name);
                 vss_expr_free(first_expr);
@@ -1016,16 +1454,40 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
         char *name = parse_string_value(parser->previous.start, parser->previous.length);
         
         char **params = NULL;
+        VSS_Expr **defaults = NULL;
         size_t count = 0;
+        size_t min_param_count = 0;
+        bool has_gather = false;
+
         if (match(parser, VSS_TOKEN_NEEDS)) {
-            while (check(parser, VSS_TOKEN_IDENTIFIER)) {
+            while (check(parser, VSS_TOKEN_IDENTIFIER) || check(parser, VSS_TOKEN_GATHER)) {
+                bool is_gather = false;
+                if (match(parser, VSS_TOKEN_GATHER)) {
+                    is_gather = true;
+                    has_gather = true;
+                }
+
                 consume(parser, VSS_TOKEN_IDENTIFIER, "Expected parameter name.");
                 char *p = parse_string_value(parser->previous.start, parser->previous.length);
                 params = realloc(params, sizeof(char*) * (count + 1));
-                params[count++] = p;
+                defaults = realloc(defaults, sizeof(VSS_Expr*) * (count + 1));
+                params[count] = p;
+                defaults[count] = NULL;
                 
                 if (match(parser, VSS_TOKEN_COLON)) {
                     consume(parser, VSS_TOKEN_IDENTIFIER, "Expected type name after ':'.");
+                }
+
+                if (!is_gather && match_becomes_or_equal(parser)) {
+                    defaults[count] = parse_expression(parser);
+                } else if (!is_gather) {
+                    min_param_count++;
+                }
+                count++;
+
+                if (is_gather) {
+                    match(parser, VSS_TOKEN_COMMA);
+                    break;
                 }
                 match(parser, VSS_TOKEN_COMMA);
             }
@@ -1037,23 +1499,47 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
         
         VSS_Block body = parse_block(parser);
         consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end task definition.");
-        VSS_Stmt *stmt = vss_stmt_new_task(name, params, count, body, op.line, op.column);
+        VSS_Stmt *stmt = vss_stmt_new_task(name, params, defaults, count, min_param_count, has_gather, body, op.line, op.column);
         stmt->as.task.is_coroutine = is_coroutine;
         stmt->as.task.is_async = is_async;
         free(name);
         return stmt;
     }
     
+    // Error Handling: raise
+    if (match(parser, VSS_TOKEN_RAISE)) {
+        VSS_Token op = parser->previous;
+        VSS_Expr *expr = parse_expression(parser);
+        return vss_stmt_new_raise(expr, op.line, op.column);
+    }
+
     // Error Handling: attempt
     if (match(parser, VSS_TOKEN_ATTEMPT)) {
         VSS_Token op = parser->previous;
         VSS_Block try_body = parse_block(parser);
         consume(parser, VSS_TOKEN_RESCUE, "Expected 'rescue' after 'attempt' block.");
-        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected problem variable name after 'rescue'.");
-        char *prob_var = parse_string_value(parser->previous.start, parser->previous.length);
+        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected error type or variable name after 'rescue'.");
+        char *first_id = parse_string_value(parser->previous.start, parser->previous.length);
+        char *error_type = NULL;
+        char *prob_var = NULL;
+        if (check(parser, VSS_TOKEN_IDENTIFIER) &&
+            parser->current.length == 2 &&
+            strncmp(parser->current.start, "as", 2) == 0) {
+            advance(parser); // consume 'as'
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'as'.");
+            error_type = first_id;
+            prob_var = parse_string_value(parser->previous.start, parser->previous.length);
+        } else {
+            prob_var = first_id;
+        }
         VSS_Block rescue_body = parse_block(parser);
+        VSS_Block always_body = {NULL, 0};
+        if (match(parser, VSS_TOKEN_ALWAYS) || match(parser, VSS_TOKEN_FINALLY)) {
+            always_body = parse_block(parser);
+        }
         consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'attempt' block.");
-        VSS_Stmt *stmt = vss_stmt_new_attempt(try_body, prob_var, rescue_body, op.line, op.column);
+        VSS_Stmt *stmt = vss_stmt_new_attempt_full(try_body, error_type, prob_var, rescue_body, always_body, op.line, op.column);
+        free(error_type);
         free(prob_var);
         return stmt;
     }
@@ -1210,7 +1696,12 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
                 consume(parser, VSS_TOKEN_IDENTIFIER, "Expected return type name after '->'.");
             }
             VSS_Block empty_body = {NULL, 0};
-            VSS_Stmt *task_decl = vss_stmt_new_task(task_name, params, param_count, empty_body, task_op.line, task_op.column);
+            VSS_Stmt *task_decl = vss_stmt_new_task(task_name, params, NULL, param_count, param_count, false, empty_body, task_op.line, task_op.column);
+            if (task_decl) {
+                task_decl->token_id = task_op.id;
+                task_decl->token_start_id = task_op.id;
+                task_decl->token_end_id = parser->previous.id;
+            }
             free(task_name);
             task_decls = realloc(task_decls, sizeof(VSS_Stmt*) * (count + 1));
             task_decls[count++] = task_decl;
@@ -1221,10 +1712,19 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
     }
 
     if (check(parser, VSS_TOKEN_IDENTIFIER)) {
-        VSS_Lexer temp = *parser->lexer;
-        VSS_Token next = vss_lexer_next(&temp);
-        while (next.type == VSS_TOKEN_NEWLINE) {
+        VSS_Token next;
+        if (parser->tokens != NULL) {
+            size_t idx = parser->token_pos;
+            next = (idx < parser->token_count) ? parser->tokens[idx++] : parser->tokens[parser->token_count - 1];
+            while (next.type == VSS_TOKEN_NEWLINE && idx < parser->token_count) {
+                next = parser->tokens[idx++];
+            }
+        } else {
+            VSS_Lexer temp = *parser->lexer;
             next = vss_lexer_next(&temp);
+            while (next.type == VSS_TOKEN_NEWLINE) {
+                next = vss_lexer_next(&temp);
+            }
         }
         if (next.type == VSS_TOKEN_TASK) {
             advance(parser);
@@ -1255,7 +1755,12 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
                     consume(parser, VSS_TOKEN_IDENTIFIER, "Expected return type name after '->'.");
                 }
                 VSS_Block empty_body = {NULL, 0};
-                VSS_Stmt *task_decl = vss_stmt_new_task(task_name, params, param_count, empty_body, task_op.line, task_op.column);
+                VSS_Stmt *task_decl = vss_stmt_new_task(task_name, params, NULL, param_count, param_count, false, empty_body, task_op.line, task_op.column);
+                if (task_decl) {
+                    task_decl->token_id = task_op.id;
+                    task_decl->token_start_id = task_op.id;
+                    task_decl->token_end_id = parser->previous.id;
+                }
                 free(task_name);
                 task_decls = realloc(task_decls, sizeof(VSS_Stmt*) * (count + 1));
                 task_decls[count++] = task_decl;
@@ -1308,6 +1813,26 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
 
     // Assignment or Expression Statement
     VSS_Expr *expr = parse_expression(parser);
+    if (!expr) return NULL;
+    if (expr->kind == VSS_EXPR_NAME && match(parser, VSS_TOKEN_COMMA)) {
+        // Destructuring assignment: x, y, ... becomes expr
+        char **names = malloc(sizeof(char*) * 2);
+        names[0] = safe_strdup(expr->as.name);
+        size_t count = 1;
+        int line = expr->line;
+        int col = expr->column;
+        vss_expr_free(expr);
+        do {
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name in destructuring assignment.");
+            char *next_name = parse_string_value(parser->previous.start, parser->previous.length);
+            names = realloc(names, sizeof(char*) * (count + 1));
+            names[count++] = next_name;
+        } while (match(parser, VSS_TOKEN_COMMA));
+        
+        consume_becomes_or_equal(parser, "Expected 'becomes' or '=' after variable names.");
+        VSS_Expr *val = parse_expression(parser);
+        return vss_stmt_new_unpack(names, count, val, false, line, col);
+    }
     if (match_becomes_or_equal(parser)) {
         VSS_Expr *val = parse_expression(parser);
         if (expr->kind == VSS_EXPR_NAME) {
@@ -1325,6 +1850,15 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
             expr->as.field_access.field = NULL;
             vss_expr_free(expr);
             return vss_stmt_new_set_field(map, field, val, line, col);
+        } else if (expr->kind == VSS_EXPR_ITEM_ACCESS) {
+            VSS_Expr *list = expr->as.item_access.list;
+            VSS_Expr *index = expr->as.item_access.index;
+            int line = expr->line;
+            int col = expr->column;
+            expr->as.item_access.list = NULL;
+            expr->as.item_access.index = NULL;
+            vss_expr_free(expr);
+            return vss_stmt_new_set_item(list, index, val, line, col);
         } else {
             error_at(parser, &parser->previous, "Invalid assignment target.");
             vss_expr_free(expr);
@@ -1338,9 +1872,22 @@ static VSS_Stmt *parse_statement(VSS_Parser *parser) {
 
 void vss_parser_init(VSS_Parser *parser, VSS_Lexer *lexer) {
     parser->lexer = lexer;
+    parser->tokens = NULL;
+    parser->token_count = 0;
+    parser->token_pos = 0;
     parser->had_error = false;
     parser->panic_mode = false;
     advance(parser); // Populate current token
+}
+
+void vss_parser_init_tokens(VSS_Parser *parser, const VSS_Token *tokens, size_t token_count) {
+    parser->lexer = NULL;
+    parser->tokens = tokens;
+    parser->token_count = token_count;
+    parser->token_pos = 0;
+    parser->had_error = false;
+    parser->panic_mode = false;
+    advance(parser); // Populate first token with its stable pre-lexed ID
 }
 
 static void synchronize(VSS_Parser *parser) {
@@ -1376,6 +1923,7 @@ VSS_Block vss_parse_program(VSS_Parser *parser) {
     while (match(parser, VSS_TOKEN_NEWLINE));
     
     while (!check(parser, VSS_TOKEN_EOF)) {
+        if (vss_explorer_is_active() && vss_explorer_has_error()) break;
         VSS_Stmt *stmt = parse_statement(parser);
         if (stmt) {
             statements = realloc(statements, sizeof(VSS_Stmt*) * (count + 1));
@@ -1385,6 +1933,7 @@ VSS_Block vss_parse_program(VSS_Parser *parser) {
         }
         
         if (check(parser, VSS_TOKEN_EOF)) break;
+        if (vss_explorer_is_active() && vss_explorer_has_error()) break;
         
         // Statements must end with newlines
         if (!match(parser, VSS_TOKEN_NEWLINE)) {

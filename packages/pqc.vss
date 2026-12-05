@@ -1,0 +1,37 @@
+note VSS Post-Quantum Cryptography (PQC) Standard Library
+note Quantum-resistant primitives (NO RSA / NO ECC):
+note   - ML-KEM-768 (NIST FIPS 203) Key Encapsulation Mechanism
+note   - Stateless Hash-Based Signatures (FORS + WOTS+ Hypertree over SHAKE256)
+note   - SHAKE256-CTR + HMAC-SHA3-256 Authenticated Encryption (AEAD)
+
+task kem_keygen
+    send __pqc_kem_keygen()
+finish
+
+task kem_encaps needs public_key_hex
+    send __pqc_kem_encaps(public_key_hex)
+finish
+
+task kem_decaps needs ciphertext_hex, secret_key_hex
+    send __pqc_kem_decaps(ciphertext_hex, secret_key_hex)
+finish
+
+task sign_keygen
+    send __pqc_sign_keygen()
+finish
+
+task sign needs message, secret_key_hex
+    send __pqc_sign(message, secret_key_hex)
+finish
+
+task verify needs message, signature_hex, public_key_hex
+    send __pqc_verify(message, signature_hex, public_key_hex)
+finish
+
+task encrypt needs key_hex, plaintext, aad becomes ""
+    send __pqc_encrypt(key_hex, plaintext, aad)
+finish
+
+task decrypt needs key_hex, nonce_hex, ciphertext_hex, tag_hex, aad becomes ""
+    send __pqc_decrypt(key_hex, nonce_hex, ciphertext_hex, tag_hex, aad)
+finish
