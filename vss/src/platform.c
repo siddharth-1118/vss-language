@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "common.h"
 #include "platform.h"
 #include <stdio.h>
@@ -553,7 +556,8 @@ void vss_launch_browser(int port, const char *filename) {
 #else
     snprintf(launch_cmd, sizeof(launch_cmd), "xdg-open http://localhost:%d/%s 2>/dev/null &", port, filename);
 #endif
-    system(launch_cmd);
+    int rc = system(launch_cmd);
+    (void)rc;
 }
 
 int vss_execute_cmd(const char *cmd) {
@@ -578,17 +582,6 @@ bool vss_get_exe_dir(char *buf, size_t size) {
 #endif
     buf[0] = '\0';
     return false;
-}
-
-bool vss_get_exe_dir(char *buf, size_t size) {
-    if (!buf || size == 0) return false;
-    DWORD len = GetModuleFileNameA(NULL, buf, (DWORD)size);
-    if (len == 0 || len >= size) return false;
-    char *sep1 = strrchr(buf, '\\');
-    char *sep2 = strrchr(buf, '/');
-    char *sep = (sep1 > sep2) ? sep1 : sep2;
-    if (sep) *sep = '\0';
-    return true;
 }
 
 typedef struct {

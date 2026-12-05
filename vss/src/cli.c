@@ -1438,13 +1438,12 @@ static int resolve_packages(void) {
 
             if (strncmp(constraint, "file:", 5) == 0) {
                 const char *local_ref = constraint + 5;
-                char cand1[512], cand2[512];
+                char cand1[512], cand2[512], cand3[512];
                 snprintf(cand1, sizeof(cand1), "%s", local_ref);
                 snprintf(cand2, sizeof(cand2), "%s/%s.vss", local_ref, pkg_name);
                 const char *chosen = vss_file_exists(cand1) && !vss_dir_exists(cand1) ? cand1 :
                                      (vss_file_exists(cand2) ? cand2 : NULL);
                 if (!chosen) {
-                    char cand3[512];
                     snprintf(cand3, sizeof(cand3), "%s/main.vss", local_ref);
                     if (vss_file_exists(cand3)) chosen = cand3;
                     if (!chosen) {
@@ -1482,7 +1481,7 @@ static int resolve_packages(void) {
                         snprintf(source_desc, sizeof(source_desc), "%s", local_pkg);
                     }
                 } else if (!vss_file_exists(dest_pkg)) {
-                    char cmd[512];
+                    char cmd[1024];
                     snprintf(cmd, sizeof(cmd),
                         "curl -sSfL \"https://raw.githubusercontent.com/siddharth-1118/vss-language/main/packages/%s.vss\" -o \"%s\"",
                         pkg_name, dest_pkg);
