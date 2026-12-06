@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +11,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
 #endif
 #include "platform.h"
 #include "version.h"
@@ -2068,7 +2072,8 @@ static int run_dev_watch(const char *exe_path, const char *target_file) {
             _exit(127);
         }
         for (;;) {
-            usleep(350000);
+            struct timespec ts = {0, 350000000L};
+            nanosleep(&ts, NULL);
             int status = 0;
             pid_t done = waitpid(pid, &status, WNOHANG);
             uint64_t cur_sig = scan_vss_mtime_sig(".", 0);
@@ -2083,7 +2088,8 @@ static int run_dev_watch(const char *exe_path, const char *target_file) {
             }
             if (done > 0) {
                 for (;;) {
-                    usleep(350000);
+                    struct timespec ts2 = {0, 350000000L};
+                    nanosleep(&ts2, NULL);
                     uint64_t next_sig = scan_vss_mtime_sig(".", 0);
                     if (next_sig != last_sig) {
                         last_sig = next_sig;
