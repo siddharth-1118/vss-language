@@ -28,6 +28,7 @@
 #include "vm.h"
 #include "explorer.h"
 #include "pqc.h"
+#include "vss_regex.h"
 
 #if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
 #  ifdef _WIN32
@@ -3075,6 +3076,347 @@ static VSS_Value builtin_pqc_decrypt(size_t arg_count, VSS_Value *args, bool *er
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// REGULAR EXPRESSIONS (Pure C99 Regex Engine)
+// ─────────────────────────────────────────────────────────────────────────────
+static bool regex_map_set(VSS_ValMap *m, const char *key, VSS_Value val) {
+    if (!m || !key) {
+        vss_value_release(val);
+        return false;
+    }
+    if (m->count >= m->capacity) {
+        size_t new_cap = m->capacity == 0 ? 8 : m->capacity * 2;
+        VSS_ValMapEntry *next = (VSS_ValMapEntry *)realloc(m->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        if (!next) {
+            vss_value_release(val);
+            return false;
+        }
+        m->entries = next;
+        m->capacity = new_cap;
+    }
+    char *kcopy = safe_strdup(key);
+    if (!kcopy) {
+        vss_value_release(val);
+        return false;
+    }
+    m->entries[m->count].key = kcopy;
+    m->entries[m->count].value = val;
+    m->count++;
+    return true;
+}
+
+static VSS_Value regex_substr_val(const char *text, size_t start, size_t end) {
+    size_t len = (end >= start) ? (end - start) : 0;
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) return vss_value_new_empty();
+    if (len > 0) memcpy(buf, text + start, len);
+    buf[len] = '\0';
+    VSS_Value v = vss_value_new_string(buf);
+    free(buf);
+    return v;
+}
+
+static VSS_Value regex_build_match_map(const char *text, const VssRegexMatch *m, bool *oom) {
+    *oom = false;
+    VSS_Value map_val = vss_value_new_map();
+    if (!map_val.as.map) { *oom = true; return vss_value_new_empty(); }
+
+    VSS_Value full_str = regex_substr_val(text, m->groups[0].start, m->groups[0].end);
+    if (full_str.type == VSS_VAL_EMPTY) { vss_value_release(map_val); *oom = true; return vss_value_new_empty(); }
+
+    VSS_Value groups_list = vss_value_new_list();
+    if (!groups_list.as.list) {
+        vss_value_release(full_str);
+        vss_value_release(map_val);
+        *oom = true;
+        return vss_value_new_empty();
+    }
+    for (size_t g = 1; g < m->group_count; g++) {
+        if (m->groups[g].matched) {
+            VSS_Value gs = regex_substr_val(text, m->groups[g].start, m->groups[g].end);
+            if (gs.type == VSS_VAL_EMPTY) {
+                vss_value_release(groups_list);
+                vss_value_release(full_str);
+                vss_value_release(map_val);
+                *oom = true;
+                return vss_value_new_empty();
+            }
+            vss_val_list_append(groups_list.as.list, gs);
+        } else {
+            vss_val_list_append(groups_list.as.list, vss_value_new_empty());
+        }
+    }
+
+    if (!regex_map_set(map_val.as.map, "match", full_str) ||
+        !regex_map_set(map_val.as.map, "start", vss_value_new_number((double)m->groups[0].start)) ||
+        !regex_map_set(map_val.as.map, "end", vss_value_new_number((double)m->groups[0].end)) ||
+        !regex_map_set(map_val.as.map, "groups", groups_list)) {
+        vss_value_release(map_val);
+        *oom = true;
+        return vss_value_new_empty();
+    }
+    return map_val;
+}
+
+static bool regex_compile_args(size_t arg_count, VSS_Value *args, size_t expected_min, size_t expected_max,
+                               size_t flags_idx, const char *fn_name, VssRegex **out_re, bool *err, char **msg) {
+    if (arg_count < expected_min || arg_count > expected_max) {
+        *err = true;
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%s expects %zu..%zu arguments", fn_name, expected_min, expected_max);
+        *msg = safe_strdup(buf);
+        return false;
+    }
+    for (size_t i = 0; i < arg_count; i++) {
+        if (args[i].type != VSS_VAL_STRING) {
+            *err = true;
+            char buf[160];
+            snprintf(buf, sizeof(buf), "%s expects string arguments", fn_name);
+            *msg = safe_strdup(buf);
+            return false;
+        }
+    }
+    const char *flags = (arg_count > flags_idx) ? args[flags_idx].as.string->chars : "";
+    char err_buf[256];
+    if (!vss_regex_compile(args[0].as.string->chars, flags, out_re, err_buf, sizeof(err_buf))) {
+        *err = true;
+        *msg = safe_strdup(err_buf);
+        return false;
+    }
+    return true;
+}
+
+static VSS_Value builtin_regex_is_valid(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || arg_count > 2 || args[0].type != VSS_VAL_STRING ||
+        (arg_count == 2 && args[1].type != VSS_VAL_STRING)) {
+        *err = true; *msg = safe_strdup("__regex_is_valid expects pattern string [, flags]");
+        return vss_value_new_empty();
+    }
+    const char *flags = (arg_count == 2) ? args[1].as.string->chars : "";
+    VssRegex *re = NULL;
+    char err_buf[256];
+    bool ok = vss_regex_compile(args[0].as.string->chars, flags, &re, err_buf, sizeof(err_buf));
+    vss_regex_free(re);
+    return vss_value_new_bool(ok);
+}
+
+static VSS_Value builtin_regex_is_match(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    VssRegex *re = NULL;
+    if (!regex_compile_args(arg_count, args, 2, 3, 2, "__regex_is_match", &re, err, msg)) {
+        return vss_value_new_empty();
+    }
+    const char *text = args[1].as.string->chars;
+    char err_buf[256];
+    int rc = vss_regex_exec(re, text, strlen(text), 0, false, NULL, err_buf, sizeof(err_buf));
+    vss_regex_free(re);
+    if (rc < 0) {
+        *err = true; *msg = safe_strdup(err_buf); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(rc == 1);
+}
+
+static VSS_Value builtin_regex_match_impl(size_t arg_count, VSS_Value *args, int mode, const char *fn_name, bool *err, char **msg) {
+    /* mode: 0 = match at start, 1 = search anywhere, 2 = full_match */
+    VssRegex *re = NULL;
+    if (!regex_compile_args(arg_count, args, 2, 3, 2, fn_name, &re, err, msg)) {
+        return vss_value_new_empty();
+    }
+    const char *text = args[1].as.string->chars;
+    size_t text_len = strlen(text);
+    VssRegexMatch m;
+    char err_buf[256];
+    int rc = (mode == 2)
+        ? vss_regex_full_match(re, text, text_len, &m, err_buf, sizeof(err_buf))
+        : vss_regex_exec(re, text, text_len, 0, (mode == 0), &m, err_buf, sizeof(err_buf));
+    vss_regex_free(re);
+    if (rc < 0) {
+        *err = true; *msg = safe_strdup(err_buf); return vss_value_new_empty();
+    }
+    if (rc == 0) return vss_value_new_empty();
+    bool oom = false;
+    VSS_Value res = regex_build_match_map(text, &m, &oom);
+    if (oom) {
+        *err = true; *msg = safe_strdup("Out of memory building regex match"); return vss_value_new_empty();
+    }
+    return res;
+}
+
+static VSS_Value builtin_regex_match(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_match_impl(arg_count, args, 0, "__regex_match", err, msg);
+}
+
+static VSS_Value builtin_regex_search(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_match_impl(arg_count, args, 1, "__regex_search", err, msg);
+}
+
+static VSS_Value builtin_regex_full_match(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_match_impl(arg_count, args, 2, "__regex_full_match", err, msg);
+}
+
+static VSS_Value builtin_regex_find_all_impl(size_t arg_count, VSS_Value *args, bool return_maps, const char *fn_name, bool *err, char **msg) {
+    VssRegex *re = NULL;
+    if (!regex_compile_args(arg_count, args, 2, 3, 2, fn_name, &re, err, msg)) {
+        return vss_value_new_empty();
+    }
+    const char *text = args[1].as.string->chars;
+    size_t text_len = strlen(text);
+    VSS_Value list = vss_value_new_list();
+    if (!list.as.list) {
+        vss_regex_free(re);
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+
+    size_t pos = 0;
+    char err_buf[256];
+    while (pos <= text_len) {
+        VssRegexMatch m;
+        int rc = vss_regex_exec(re, text, text_len, pos, false, &m, err_buf, sizeof(err_buf));
+        if (rc < 0) {
+            vss_regex_free(re);
+            vss_value_release(list);
+            *err = true; *msg = safe_strdup(err_buf);
+            return vss_value_new_empty();
+        }
+        if (rc == 0) break;
+
+        size_t ms = m.groups[0].start;
+        size_t me = m.groups[0].end;
+        bool oom = false;
+        VSS_Value item = return_maps
+            ? regex_build_match_map(text, &m, &oom)
+            : regex_substr_val(text, ms, me);
+        if (oom || item.type == VSS_VAL_EMPTY) {
+            vss_regex_free(re);
+            vss_value_release(list);
+            *err = true; *msg = safe_strdup("Out of memory");
+            return vss_value_new_empty();
+        }
+        vss_val_list_append(list.as.list, item);
+
+        if (me > ms) {
+            pos = me;
+        } else {
+            if (ms >= text_len) break;
+            pos = ms + 1;
+        }
+    }
+
+    vss_regex_free(re);
+    return list;
+}
+
+static VSS_Value builtin_regex_find_all(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_find_all_impl(arg_count, args, false, "__regex_find_all", err, msg);
+}
+
+static VSS_Value builtin_regex_find_all_matches(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_find_all_impl(arg_count, args, true, "__regex_find_all_matches", err, msg);
+}
+
+static VSS_Value builtin_regex_replace_impl(size_t arg_count, VSS_Value *args, bool replace_all, const char *fn_name, bool *err, char **msg) {
+    VssRegex *re = NULL;
+    if (!regex_compile_args(arg_count, args, 3, 4, 3, fn_name, &re, err, msg)) {
+        return vss_value_new_empty();
+    }
+    const char *text = args[1].as.string->chars;
+    const char *rep = args[2].as.string->chars;
+    size_t out_len = 0;
+    char err_buf[256];
+    char *replaced = vss_regex_replace(re, text, strlen(text), rep, strlen(rep), replace_all, &out_len, err_buf, sizeof(err_buf));
+    vss_regex_free(re);
+    if (!replaced) {
+        *err = true; *msg = safe_strdup(err_buf);
+        return vss_value_new_empty();
+    }
+    VSS_Value res = vss_value_new_string(replaced);
+    free(replaced);
+    return res;
+}
+
+static VSS_Value builtin_regex_replace(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_replace_impl(arg_count, args, false, "__regex_replace", err, msg);
+}
+
+static VSS_Value builtin_regex_replace_all(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return builtin_regex_replace_impl(arg_count, args, true, "__regex_replace_all", err, msg);
+}
+
+static VSS_Value builtin_regex_split(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    VssRegex *re = NULL;
+    if (!regex_compile_args(arg_count, args, 2, 3, 2, "__regex_split", &re, err, msg)) {
+        return vss_value_new_empty();
+    }
+    const char *text = args[1].as.string->chars;
+    size_t text_len = strlen(text);
+    VSS_Value list = vss_value_new_list();
+    if (!list.as.list) {
+        vss_regex_free(re);
+        *err = true; *msg = safe_strdup("Out of memory");
+        return vss_value_new_empty();
+    }
+
+    size_t last_end = 0;
+    size_t pos = 0;
+    char err_buf[256];
+    while (pos <= text_len) {
+        VssRegexMatch m;
+        int rc = vss_regex_exec(re, text, text_len, pos, false, &m, err_buf, sizeof(err_buf));
+        if (rc < 0) {
+            vss_regex_free(re);
+            vss_value_release(list);
+            *err = true; *msg = safe_strdup(err_buf);
+            return vss_value_new_empty();
+        }
+        if (rc == 0) break;
+
+        size_t ms = m.groups[0].start;
+        size_t me = m.groups[0].end;
+        VSS_Value piece = regex_substr_val(text, last_end, ms);
+        if (piece.type == VSS_VAL_EMPTY) {
+            vss_regex_free(re);
+            vss_value_release(list);
+            *err = true; *msg = safe_strdup("Out of memory");
+            return vss_value_new_empty();
+        }
+        vss_val_list_append(list.as.list, piece);
+        last_end = me;
+
+        if (me > ms) {
+            pos = me;
+        } else {
+            if (ms >= text_len) break;
+            pos = ms + 1;
+        }
+    }
+
+    VSS_Value tail = regex_substr_val(text, last_end, text_len);
+    if (tail.type == VSS_VAL_EMPTY) {
+        vss_regex_free(re);
+        vss_value_release(list);
+        *err = true; *msg = safe_strdup("Out of memory");
+        return vss_value_new_empty();
+    }
+    vss_val_list_append(list.as.list, tail);
+    vss_regex_free(re);
+    return list;
+}
+
+static VSS_Value builtin_regex_escape(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__regex_escape expects a string");
+        return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    char *esc = vss_regex_escape(s, strlen(s));
+    if (!esc) {
+        *err = true; *msg = safe_strdup("Out of memory");
+        return vss_value_new_empty();
+    }
+    VSS_Value res = vss_value_new_string(esc);
+    free(esc);
+    return res;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // REGISTRATION
 // ─────────────────────────────────────────────────────────────────────────────
 void vss_register_builtins(VSS_Env *env) {
@@ -3228,6 +3570,19 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__pqc_verify", vss_value_new_native(builtin_pqc_verify));
     vss_env_define(env, "__pqc_encrypt", vss_value_new_native(builtin_pqc_encrypt));
     vss_env_define(env, "__pqc_decrypt", vss_value_new_native(builtin_pqc_decrypt));
+
+    // Regular Expressions
+    vss_env_define(env, "__regex_is_valid", vss_value_new_native(builtin_regex_is_valid));
+    vss_env_define(env, "__regex_is_match", vss_value_new_native(builtin_regex_is_match));
+    vss_env_define(env, "__regex_match", vss_value_new_native(builtin_regex_match));
+    vss_env_define(env, "__regex_full_match", vss_value_new_native(builtin_regex_full_match));
+    vss_env_define(env, "__regex_search", vss_value_new_native(builtin_regex_search));
+    vss_env_define(env, "__regex_find_all", vss_value_new_native(builtin_regex_find_all));
+    vss_env_define(env, "__regex_find_all_matches", vss_value_new_native(builtin_regex_find_all_matches));
+    vss_env_define(env, "__regex_replace", vss_value_new_native(builtin_regex_replace));
+    vss_env_define(env, "__regex_replace_all", vss_value_new_native(builtin_regex_replace_all));
+    vss_env_define(env, "__regex_split", vss_value_new_native(builtin_regex_split));
+    vss_env_define(env, "__regex_escape", vss_value_new_native(builtin_regex_escape));
 
     // Load VSS Standard Library
     static const char *stdlib_source =

@@ -55,7 +55,8 @@ CORE_SRCS = src/ast.c \
             src/semantic.c \
             src/token.c \
             src/value.c \
-            src/vm.c
+            src/vm.c \
+            src/vss_regex.c
 
 # Native CLI additionally compiles cli.c, main.c, and legacy interpreter.c.
 # (Removed missing src/vss_concurrency.c; nothing in src/ or include/ references it.)
