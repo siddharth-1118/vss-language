@@ -16,9 +16,11 @@ Import any standard module using `grab <module>`.
 - `json.stringify(val)` -> JSON string.
 - `json.read(path)` / `json.write(path, val)`.
 
-## `math` & `string`
+## `math`, `string`, & `regex`
 - `math.sin`, `math.cos`, `math.tan`, `math.sqrt`, `math.log`, `math.ceil`, `math.floor`, `math.pow`.
 - `string.length`, `string.lower`, `string.upper`, `string.trim`, `string.substring`, `string.find`, `string.replace`, `string.split`, `string.join`.
+- `regex.is_valid(pattern, flags="")`, `regex.is_match(pattern, text, flags="")`, `regex.match_start(pattern, text, flags="")`, `regex.full_match(pattern, text, flags="")`, `regex.search(pattern, text, flags="")` (returns `empty` or `{"match", "start", "end", "groups"}`).
+- `regex.find_all(pattern, text, flags="")`, `regex.find_all_matches(pattern, text, flags="")`, `regex.replace(pattern, text, replacement, flags="")`, `regex.replace_all(...)`, `regex.split(...)`, `regex.escape(text)`. Supports flags `"i"` (ignore case), `"m"` (multiline), `"s"` (dotall), capture groups `(...)`, `(?:...)`, `\d`/`\w`/`\s`/`\b`, quantifiers `*`, `+`, `?`, `{n,m}` (greedy & lazy), and `$0`/`$&`/`$1`..`$31` backreferences.
 
 ## `buffer`
 - `buffer.allocate(bytes)` / `buffer.from_text(str)` / `buffer.to_text(buf)` / `buffer.length(buf)`
