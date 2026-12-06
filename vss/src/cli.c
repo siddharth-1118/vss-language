@@ -4,6 +4,10 @@
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
+#else
+#include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
 #endif
 #include "platform.h"
 #include "version.h"
@@ -796,37 +800,110 @@ static int create_project(const char *name) {
         FILE *f_server = fopen(path_server, "w");
         if (f_server) {
             fprintf(f_server,
+                "note Full-Stack VSS Website (Frontend + Backend + SQLite/ORM + Auth)\n"
                 "grab web\n"
-                "grab filesystem\n"
+                "grab orm\n"
+                "grab auth\n"
                 "\n"
-                "web.route(\"/\", { req ->\n"
-                "    say \"Serving home page\"\n"
-                "    send filesystem.read_file(\"public/index.html\")\n"
+                "orm.connect(\"app.db\")\n"
+                "auth.setup()\n"
+                "orm.execute(\"CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, title TEXT, created_at TEXT)\")\n"
+                "\n"
+                "task current_user needs req\n"
+                "    make token becomes web.cookie(req, \"vss_session\")\n"
+                "    when token same_as empty or __size(token) same_as 0\n"
+                "        send empty\n"
+                "    finish\n"
+                "    send auth.validate_session(token)\n"
+                "finish\n"
+                "\n"
+                "web.get(\"/api/health\", { req ->\n"
+                "    send web.json(map [ \"status\": \"ok\", \"app\": \"%s\" ])\n"
                 "})\n"
                 "\n"
-                "say \"VSS server is live at http://localhost:8080\"\n"
-                "web.serve(8080)\n"
+                "web.get(\"/api/me\", { req ->\n"
+                "    make user becomes current_user(req)\n"
+                "    when user same_as empty\n"
+                "        send web.json_status(401, map [ \"error\": \"Not authenticated\" ])\n"
+                "    finish\n"
+                "    send web.json(map [ \"username\": user ])\n"
+                "})\n"
+                "\n"
+                "web.post(\"/api/register\", { req ->\n"
+                "    make data becomes web.parse_json(req field \"body\")\n"
+                "    make username becomes web.map_get(data, \"username\", empty)\n"
+                "    make password becomes web.map_get(data, \"password\", empty)\n"
+                "    when username same_as empty or password same_as empty\n"
+                "        send web.json_status(400, map [ \"error\": \"Username and password required\" ])\n"
+                "    finish\n"
+                "    make ok becomes auth.register(username, password)\n"
+                "    when ok same_as no\n"
+                "        send web.json_status(409, map [ \"error\": \"Username already exists or invalid input\" ])\n"
+                "    finish\n"
+                "    make token becomes auth.login(username, password)\n"
+                "    make res becomes web.json_status(201, map [ \"username\": username ])\n"
+                "    web.set_cookie(res, \"vss_session\", token)\n"
+                "    send res\n"
+                "})\n"
+                "\n"
+                "web.post(\"/api/login\", { req ->\n"
+                "    make data becomes web.parse_json(req field \"body\")\n"
+                "    make username becomes web.map_get(data, \"username\", empty)\n"
+                "    make password becomes web.map_get(data, \"password\", empty)\n"
+                "    when username same_as empty or password same_as empty\n"
+                "        send web.json_status(400, map [ \"error\": \"Username and password required\" ])\n"
+                "    finish\n"
+                "    make token becomes auth.login(username, password)\n"
+                "    when token same_as empty\n"
+                "        send web.json_status(401, map [ \"error\": \"Invalid username or password\" ])\n"
+                "    finish\n"
+                "    make res becomes web.json(map [ \"username\": username ])\n"
+                "    web.set_cookie(res, \"vss_session\", token)\n"
+                "    send res\n"
+                "})\n"
+                "\n"
+                "web.post(\"/api/logout\", { req ->\n"
+                "    make token becomes web.cookie(req, \"vss_session\")\n"
+                "    when token not_same_as empty\n"
+                "        auth.logout(token)\n"
+                "    finish\n"
+                "    make res becomes web.json(map [ \"ok\": yes ])\n"
+                "    web.set_cookie(res, \"vss_session\", \"\", \"HttpOnly; Path=/; Max-Age=0\")\n"
+                "    send res\n"
+                "})\n"
+                "\n"
+                "web.get(\"/api/items\", { req ->\n"
+                "    make user becomes current_user(req)\n"
+                "    when user same_as empty\n"
+                "        send web.json_status(401, map [ \"error\": \"Unauthorized\" ])\n"
+                "    finish\n"
+                "    make rows becomes orm.query_params(\"SELECT owner, title, created_at FROM items WHERE owner = ?\", [user])\n"
+                "    send web.json(map [ \"items\": rows ])\n"
+                "})\n"
+                "\n"
+                "web.post(\"/api/items\", { req ->\n"
+                "    make user becomes current_user(req)\n"
+                "    when user same_as empty\n"
+                "        send web.json_status(401, map [ \"error\": \"Unauthorized\" ])\n"
+                "    finish\n"
+                "    make data becomes web.parse_json(req field \"body\")\n"
+                "    make title becomes web.map_get(data, \"title\", empty)\n"
+                "    when title same_as empty or __size(title) same_as 0\n"
+                "        send web.json_status(400, map [ \"error\": \"Title is required\" ])\n"
+                "    finish\n"
+                "    make rec becomes map []\n"
+                "    set rec field \"owner\" becomes user\n"
+                "    set rec field \"title\" becomes title\n"
+                "    set rec field \"created_at\" becomes __time_format(__time_now(), \"%%Y-%%m-%%d %%H:%%M:%%S\")\n"
+                "    orm.insert(\"items\", rec, [\"owner\", \"title\", \"created_at\"])\n"
+                "    send web.json_status(201, map [ \"item\": rec ])\n"
+                "})\n"
+                "\n"
+                "web.static_dir(\"/\", \"public\")\n"
+                "web.serve(8080)\n",
+                bare
             );
             fclose(f_server);
-        }
-    }
-
-    char path_api[512];
-    snprintf(path_api, sizeof(path_api), "%s/public/api.vss", name);
-    {
-        FILE *f_api = fopen(path_api, "w");
-        if (f_api) {
-            fprintf(f_api,
-                "note Public API entry point\r\n"
-                "grab web\r\n"
-                "\r\n"
-                "web.route(\"/api/health\", { req ->\r\n"
-                "    send web.ok(\"{\\\"status\\\": \\\"ok\\\"}\")\r\n"
-                "})\r\n"
-                "\r\n"
-                "say \"API ready at /api/health\"\r\n"
-            );
-            fclose(f_api);
         }
     }
 
@@ -837,46 +914,166 @@ static int create_project(const char *name) {
         if (f_html) {
             fprintf(f_html,
                 "<!DOCTYPE html>\n"
-                "<html>\n"
+                "<html lang=\"en\">\n"
                 "<head>\n"
-                "    <title>My VSS Website</title>\n"
-                "    <script src=\"https://cdn.tailwindcss.com\"></script>\n"
-                "    <style>\r\n"
-                "        html { background: #0b1220; }\r\n"
-                "        body { color: #e6edf3; }\r\n"
-                "    </style>\r\n"
+                "  <meta charset=\"UTF-8\">\n"
+                "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+                "  <title>%s - VSS Full-Stack App</title>\n"
+                "  <link rel=\"stylesheet\" href=\"/style.css\">\n"
                 "</head>\n"
                 "<body>\n"
-                "    <header class=\"border-b border-slate-800 p-6\">\n"
-                "        <div class=\"max-w-6xl mx-auto flex justify-between items-center\">\n"
-                "            <span class=\"text-2xl font-bold text-sky-400\">VSS App</span>\n"
-                "            <nav class=\"space-x-6\">\n"
-                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">Home</a>\n"
-                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">About</a>\n"
-                "                <a href=\"#\" class=\"hover:text-sky-400 transition\">Contact</a>\n"
-                "            </nav>\n"
-                "        </div>\n"
-                "    </header>\n"
-                "    <main class=\"max-w-4xl mx-auto text-center px-6 py-20\">\n"
-                "        <h1 class=\"text-5xl font-extrabold mb-6 bg-gradient-to-r from-sky-400 to-emerald-400 bg-clip-text text-transparent\">\n"
-                "            Your VSS Website is Live!\n"
-                "        </h1>\n"
-                "        <p class=\"text-lg text-slate-400 mb-8 max-w-2xl mx-auto\">\n"
-                "            This template was scaffolded using the VSS Software Creator. It features native HTTP routing and database integrations.\n"
-                "        </p>\n"
-                "        <div class=\"flex justify-center gap-4\">\n"
-                "            <a href=\"https://github.com/siddharth-1118/vss-language\" class=\"bg-sky-600 hover:bg-sky-500 text-white font-semibold px-6 py-3 rounded-lg shadow-lg transition\">\n"
-                "                VSS GitHub\n"
-                "            </a>\n"
-                "        </div>\n"
-                "    </main>\n"
-                "    <footer class=\"border-t border-slate-900 py-6 text-center text-slate-500 text-sm\">\n"
-                "        Powered by the VSS Programming Language\n"
-                "    </footer>\n"
+                "  <header class=\"topbar\">\n"
+                "    <div class=\"brand\">%s <span class=\"badge\">VSS Full-Stack</span></div>\n"
+                "    <div id=\"user-bar\" class=\"hidden\">\n"
+                "      <span id=\"user-label\"></span>\n"
+                "      <button id=\"logout-btn\" class=\"btn-secondary\">Log out</button>\n"
+                "    </div>\n"
+                "  </header>\n"
+                "  <main class=\"container\">\n"
+                "    <section id=\"auth-card\" class=\"card\">\n"
+                "      <div class=\"tabs\">\n"
+                "        <button id=\"tab-login\" class=\"tab active\">Log In</button>\n"
+                "        <button id=\"tab-register\" class=\"tab\">Create Account</button>\n"
+                "      </div>\n"
+                "      <form id=\"auth-form\">\n"
+                "        <label>Username<input id=\"username\" type=\"text\" required autocomplete=\"username\"></label>\n"
+                "        <label>Password<input id=\"password\" type=\"password\" required autocomplete=\"current-password\"></label>\n"
+                "        <p id=\"auth-error\" class=\"error\"></p>\n"
+                "        <button id=\"auth-submit\" type=\"submit\" class=\"btn-primary\">Log In</button>\n"
+                "      </form>\n"
+                "    </section>\n"
+                "    <section id=\"app-card\" class=\"card hidden\">\n"
+                "      <h2>Your Workspace</h2>\n"
+                "      <form id=\"item-form\" class=\"row\">\n"
+                "        <input id=\"item-title\" type=\"text\" placeholder=\"Add a new note or task...\" required>\n"
+                "        <button type=\"submit\" class=\"btn-primary\">Add</button>\n"
+                "      </form>\n"
+                "      <ul id=\"items-list\" class=\"items\"></ul>\n"
+                "    </section>\n"
+                "  </main>\n"
+                "  <script src=\"/app.js\"></script>\n"
                 "</body>\n"
-                "</html>\n"
+                "</html>\n",
+                bare, bare
             );
             fclose(f_html);
+        }
+    }
+
+    char path_css[512];
+    snprintf(path_css, sizeof(path_css), "%s/public/style.css", name);
+    {
+        FILE *f_css = fopen(path_css, "w");
+        if (f_css) {
+            fprintf(f_css,
+                "* { box-sizing: border-box; }\n"
+                "body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1220; color: #e6edf3; }\n"
+                ".topbar { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; border-bottom: 1px solid #1e293b; }\n"
+                ".brand { font-weight: 700; font-size: 1.15rem; color: #38bdf8; }\n"
+                ".badge { font-size: 0.75rem; background: #1e293b; color: #94a3b8; padding: 2px 8px; border-radius: 999px; margin-left: 8px; }\n"
+                ".container { max-width: 560px; margin: 48px auto; padding: 0 16px; }\n"
+                ".card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 24px; }\n"
+                ".hidden { display: none !important; }\n"
+                ".tabs { display: flex; gap: 8px; margin-bottom: 16px; }\n"
+                ".tab { flex: 1; padding: 10px; background: #1f2937; color: #94a3b8; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; }\n"
+                ".tab.active { background: #0284c7; color: #fff; }\n"
+                "label { display: block; margin-bottom: 12px; font-size: 0.9rem; color: #cbd5e1; }\n"
+                "input { width: 100%%; margin-top: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }\n"
+                ".row { display: flex; gap: 8px; margin-bottom: 16px; }\n"
+                ".row input { margin-top: 0; }\n"
+                ".btn-primary { background: #0284c7; color: #fff; border: none; padding: 10px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; }\n"
+                ".btn-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 6px 12px; border-radius: 8px; cursor: pointer; margin-left: 10px; }\n"
+                ".error { color: #f87171; font-size: 0.85rem; min-height: 1.2em; }\n"
+                ".items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }\n"
+                ".items li { background: #0f172a; border: 1px solid #1e293b; padding: 12px; border-radius: 8px; display: flex; justify-content: space-between; }\n"
+                ".items small { color: #64748b; }\n"
+            );
+            fclose(f_css);
+        }
+    }
+
+    char path_js[512];
+    snprintf(path_js, sizeof(path_js), "%s/public/app.js", name);
+    {
+        FILE *f_js = fopen(path_js, "w");
+        if (f_js) {
+            fprintf(f_js,
+                "let mode = 'login';\n"
+                "const authCard = document.getElementById('auth-card');\n"
+                "const appCard = document.getElementById('app-card');\n"
+                "const userBar = document.getElementById('user-bar');\n"
+                "const userLabel = document.getElementById('user-label');\n"
+                "const authErr = document.getElementById('auth-error');\n"
+                "const authSubmit = document.getElementById('auth-submit');\n"
+                "const tabLogin = document.getElementById('tab-login');\n"
+                "const tabReg = document.getElementById('tab-register');\n"
+                "\n"
+                "tabLogin.onclick = () => { mode = 'login'; tabLogin.classList.add('active'); tabReg.classList.remove('active'); authSubmit.textContent = 'Log In'; authErr.textContent = ''; };\n"
+                "tabReg.onclick = () => { mode = 'register'; tabReg.classList.add('active'); tabLogin.classList.remove('active'); authSubmit.textContent = 'Create Account'; authErr.textContent = ''; };\n"
+                "\n"
+                "async function refreshSession() {\n"
+                "  const res = await fetch('/api/me');\n"
+                "  if (res.ok) {\n"
+                "    const data = await res.json();\n"
+                "    userLabel.textContent = '@' + data.username;\n"
+                "    userBar.classList.remove('hidden');\n"
+                "    authCard.classList.add('hidden');\n"
+                "    appCard.classList.remove('hidden');\n"
+                "    loadItems();\n"
+                "  } else {\n"
+                "    userBar.classList.add('hidden');\n"
+                "    authCard.classList.remove('hidden');\n"
+                "    appCard.classList.add('hidden');\n"
+                "  }\n"
+                "}\n"
+                "\n"
+                "async function loadItems() {\n"
+                "  const res = await fetch('/api/items');\n"
+                "  if (!res.ok) return;\n"
+                "  const data = await res.json();\n"
+                "  const ul = document.getElementById('items-list');\n"
+                "  ul.innerHTML = '';\n"
+                "  (data.items || []).forEach(it => {\n"
+                "    const li = document.createElement('li');\n"
+                "    const span = document.createElement('span');\n"
+                "    span.textContent = it.title;\n"
+                "    const sm = document.createElement('small');\n"
+                "    sm.textContent = it.created_at || '';\n"
+                "    li.appendChild(span);\n"
+                "    li.appendChild(sm);\n"
+                "    ul.appendChild(li);\n"
+                "  });\n"
+                "}\n"
+                "\n"
+                "document.getElementById('auth-form').onsubmit = async (e) => {\n"
+                "  e.preventDefault();\n"
+                "  authErr.textContent = '';\n"
+                "  const username = document.getElementById('username').value.trim();\n"
+                "  const password = document.getElementById('password').value;\n"
+                "  const endpoint = mode === 'login' ? '/api/login' : '/api/register';\n"
+                "  const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });\n"
+                "  const data = await res.json();\n"
+                "  if (!res.ok) { authErr.textContent = data.error || 'Request failed'; return; }\n"
+                "  refreshSession();\n"
+                "};\n"
+                "\n"
+                "document.getElementById('item-form').onsubmit = async (e) => {\n"
+                "  e.preventDefault();\n"
+                "  const input = document.getElementById('item-title');\n"
+                "  const title = input.value.trim();\n"
+                "  if (!title) return;\n"
+                "  const res = await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) });\n"
+                "  if (res.ok) { input.value = ''; loadItems(); }\n"
+                "};\n"
+                "\n"
+                "document.getElementById('logout-btn').onclick = async () => {\n"
+                "  await fetch('/api/logout', { method: 'POST' });\n"
+                "  refreshSession();\n"
+                "};\n"
+                "\n"
+                "refreshSession();\n"
+            );
+            fclose(f_js);
         }
     }
 
@@ -886,37 +1083,21 @@ static int create_project(const char *name) {
         FILE *f_readme = fopen(path_readme, "w");
         if (f_readme) {
             fprintf(f_readme,
-                "# %s\r\n"
-                "\r\n"
-                "A VSS project scaffolded with `vss new %s`.\r\n"
-                "\r\n"
-                "This starter includes a web server and a static site.\r\n"
-                "\r\n"
-                "## Run\r\n"
-                "\r\n"
-                "```\r\n"
-                "cd %s\r\n"
-                "vss run main.vss\r\n"
-                "vss run server.vss\r\n"
-                "```\r\n"
-                "\r\n"
-                "## Structure\r\n"
-                "\r\n"
-                "- `main.vss` – entry point\r\n"
-                "- `server.vss` – web server using the `web` package\r\n"
-                "- `public/index.html` – default served page\r\n"
-                "- `public/api.vss` – sample API route\r\n"
-                "- `vss.json` – project metadata\r\n"
-                "- `README.md` – this file\r\n"
-                "\r\n"
-                "## Extend it\r\n"
-                "\r\n"
-                "Install more packages with `vss package install <name>`,\r\n"
-                "add routes in `server.vss`, and edit `public/index.html`.\r\n"
-                "\r\n"
-                "Happy building.\r\n"
-                "\n"
-            , bare, bare, bare);
+                "# %s\n\n"
+                "A full-stack VSS website scaffolded with `vss new %s`.\n\n"
+                "Includes:\n"
+                "- **Backend HTTP server** (`web.get`, `web.post`, `web.static_dir`, `web.serve`)\n"
+                "- **Database** (`orm` + `app.db`)\n"
+                "- **Authentication** (`auth.register`, `auth.login`, `auth.validate_session`, `HttpOnly` cookies)\n"
+                "- **Frontend** (`public/index.html`, `public/style.css`, `public/app.js`)\n\n"
+                "## Run\n\n"
+                "```\n"
+                "cd %s\n"
+                "vss run server.vss\n"
+                "```\n\n"
+                "Then open http://localhost:8080\n",
+                bare, bare, bare
+            );
             fclose(f_readme);
         }
     }
@@ -1160,7 +1341,8 @@ static void print_help(void) {
     printf("\033[1;36mVery Simple Syntax (VSS) Command-Line Interface\033[0m\n\n");
     printf("Usage:\n");
     printf("  vss <file.vss>             Run a VSS source or bytecode file\n");
-    printf("  vss run <file.vss>         Explicitly run a VSS file\n");
+    printf("  vss run <file>             Run a VSS file (extension .vss optional)\n");
+    printf("  vss dev [file]             Run with live reload & browser auto-refresh\n");
     printf("  vss repl                   Start an interactive VSS REPL session\n");
     printf("  vss lsp                    Start the VSS Language Server (stdio JSON-RPC)\n");
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
@@ -1172,6 +1354,7 @@ static void print_help(void) {
     printf("  vss docs <file.vss>        Generate API documentation from notes\n");
     printf("  vss clean                  Clean build artifacts and temporary files\n");
     printf("  vss doctor                 Check environment setup and installation integrity\n");
+    printf("  vss upgrade                Upgrade VSS to the latest version globally\n");
     printf("  vss version                Show VSS compiler version\n");
     printf("  vss help                   Display this help screen\n");
 }
@@ -1752,6 +1935,210 @@ static int has_extension(const char *str, const char *ext) {
     return 1;
 }
 
+static bool resolve_vss_target(const char *arg, char *out, size_t cap) {
+    if (!arg || !*arg) return false;
+    if (vss_file_exists(arg) && !vss_dir_exists(arg)) {
+        snprintf(out, cap, "%s", arg);
+        return true;
+    }
+    char cand[1024];
+    snprintf(cand, sizeof(cand), "%s.vss", arg);
+    if (vss_file_exists(cand) && !vss_dir_exists(cand)) {
+        snprintf(out, cap, "%s", cand);
+        return true;
+    }
+    snprintf(cand, sizeof(cand), "%s.vssc", arg);
+    if (vss_file_exists(cand) && !vss_dir_exists(cand)) {
+        snprintf(out, cap, "%s", cand);
+        return true;
+    }
+    return false;
+}
+
+static uint64_t scan_vss_mtime_sig(const char *dir, int depth) {
+    if (depth > 6) return 0;
+    char **entries = NULL;
+    int count = vss_list_dir(dir, &entries);
+    uint64_t sig = 0;
+    for (int i = 0; i < count; i++) {
+        const char *name = entries[i];
+        if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 &&
+            strcmp(name, ".git") != 0 && strcmp(name, "node_modules") != 0 &&
+            strcmp(name, ".vss_modules") != 0 && strcmp(name, "build") != 0 &&
+            strcmp(name, "dist") != 0) {
+            char full[1024];
+            if (strcmp(dir, ".") == 0) {
+                snprintf(full, sizeof(full), "%s", name);
+            } else {
+                snprintf(full, sizeof(full), "%s/%s", dir, name);
+            }
+            if (vss_dir_exists(full)) {
+                sig ^= scan_vss_mtime_sig(full, depth + 1) * 1099511628211ULL;
+            } else {
+                size_t len = strlen(name);
+                if (len > 4 && strcmp(name + len - 4, ".vss") == 0) {
+                    uint64_t mt = vss_file_mtime(full);
+                    sig = (sig * 1315423911ULL) ^ (mt + 1);
+                }
+            }
+        }
+        free(entries[i]);
+    }
+    free(entries);
+    return sig;
+}
+
+static int run_dev_watch(const char *exe_path, const char *target_file) {
+    char resolved_exe[1024];
+#ifdef _WIN32
+    if (!GetModuleFileNameA(NULL, resolved_exe, sizeof(resolved_exe))) {
+        snprintf(resolved_exe, sizeof(resolved_exe), "%s", exe_path);
+    }
+#else
+    snprintf(resolved_exe, sizeof(resolved_exe), "%s", exe_path);
+#endif
+
+    printf("\033[1;36m[vss dev]\033[0m Watching .vss files for changes -> %s\n", target_file);
+    uint64_t last_sig = scan_vss_mtime_sig(".", 0);
+    unsigned long dev_id = 1;
+
+#ifdef _WIN32
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        ZeroMemory(&jeli, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+#endif
+
+    for (;;) {
+        char dev_id_str[32];
+        snprintf(dev_id_str, sizeof(dev_id_str), "%lu", dev_id++);
+#ifdef _WIN32
+        SetEnvironmentVariableA("VSS_DEV_MODE", "1");
+        SetEnvironmentVariableA("VSS_DEV_ID", dev_id_str);
+        char cmd_line[2048];
+        snprintf(cmd_line, sizeof(cmd_line), "\"%s\" run \"%s\"", resolved_exe, target_file);
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        ZeroMemory(&pi, sizeof(pi));
+        if (!CreateProcessA(NULL, cmd_line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            fprintf(stderr, "\033[1;31m[vss dev]\033[0m Failed to start child process.\n");
+            return 1;
+        }
+        if (job) AssignProcessToJobObject(job, pi.hProcess);
+        bool restart = false;
+        while (!restart) {
+            DWORD wait_rc = WaitForSingleObject(pi.hProcess, 350);
+            uint64_t cur_sig = scan_vss_mtime_sig(".", 0);
+            if (cur_sig != last_sig) {
+                last_sig = cur_sig;
+                printf("\n\033[1;33m[vss dev]\033[0m Change detected, restarting %s...\n", target_file);
+                if (wait_rc == WAIT_TIMEOUT) {
+                    TerminateProcess(pi.hProcess, 0);
+                    WaitForSingleObject(pi.hProcess, 2000);
+                    Sleep(120);
+                }
+                restart = true;
+            } else if (wait_rc == WAIT_OBJECT_0) {
+                /* Child exited on its own; wait until a .vss file changes */
+                for (;;) {
+                    Sleep(350);
+                    uint64_t next_sig = scan_vss_mtime_sig(".", 0);
+                    if (next_sig != last_sig) {
+                        last_sig = next_sig;
+                        printf("\n\033[1;33m[vss dev]\033[0m Change detected, restarting %s...\n", target_file);
+                        restart = true;
+                        break;
+                    }
+                }
+            }
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+#else
+        setenv("VSS_DEV_MODE", "1", 1);
+        setenv("VSS_DEV_ID", dev_id_str, 1);
+        pid_t pid = fork();
+        if (pid == 0) {
+            execlp(resolved_exe, resolved_exe, "run", target_file, (char *)NULL);
+            _exit(127);
+        }
+        for (;;) {
+            usleep(350000);
+            int status = 0;
+            pid_t done = waitpid(pid, &status, WNOHANG);
+            uint64_t cur_sig = scan_vss_mtime_sig(".", 0);
+            if (cur_sig != last_sig) {
+                last_sig = cur_sig;
+                printf("\n\033[1;33m[vss dev]\033[0m Change detected, restarting %s...\n", target_file);
+                if (done == 0) {
+                    kill(pid, SIGTERM);
+                    waitpid(pid, &status, 0);
+                }
+                break;
+            }
+            if (done > 0) {
+                for (;;) {
+                    usleep(350000);
+                    uint64_t next_sig = scan_vss_mtime_sig(".", 0);
+                    if (next_sig != last_sig) {
+                        last_sig = next_sig;
+                        printf("\n\033[1;33m[vss dev]\033[0m Change detected, restarting %s...\n", target_file);
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+#endif
+    }
+    return 0;
+}
+
+static int run_upgrade(bool local_only) {
+    printf("\033[1;36mUpgrading VSS Programming Language...\033[0m\n");
+#ifdef _WIN32
+    if (local_only || (vss_file_exists("vss.exe") && vss_dir_exists("packages"))) {
+        const char *ps_cmd =
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \""
+            "$inst = Join-Path $env:USERPROFILE '.vss'; "
+            "New-Item -ItemType Directory -Path (Join-Path $inst 'packages') -Force | Out-Null; "
+            "Copy-Item -Force 'vss.exe' (Join-Path $inst 'vss.exe'); "
+            "Copy-Item -Force 'packages\\*' (Join-Path $inst 'packages\\'); "
+            "$up = [Environment]::GetEnvironmentVariable('PATH', 'User'); "
+            "$parts = ($up -split ';' | Where-Object { $_ -and $_ -ne $inst }); "
+            "[Environment]::SetEnvironmentVariable('PATH', (@($inst) + $parts) -join ';', 'User'); "
+            "$pf = 'C:\\Program Files (x86)\\VSS'; "
+            "if (Test-Path (Join-Path $pf 'vss.exe')) { "
+            "  Write-Host '[*] Updating system install in C:\\Program Files (x86)\\VSS (UAC prompt)...' -ForegroundColor Cyan; "
+            "  $elev = \\\"Copy-Item -Force '$inst\\vss.exe' '$pf\\vss.exe'; Copy-Item -Force '$inst\\packages\\*' '$pf\\packages\\'\\\"; "
+            "  Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',$elev "
+            "}; "
+            "Write-Host '[OK] VSS upgraded globally!' -ForegroundColor Green\"";
+        return vss_execute_cmd(ps_cmd);
+    }
+    const char *remote_cmd =
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \""
+        "irm https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.ps1 | iex\"";
+    return vss_execute_cmd(remote_cmd);
+#else
+    if (local_only || (vss_file_exists("vss/vss") && vss_dir_exists("packages"))) {
+        return vss_execute_cmd(
+            "mkdir -p \"$HOME/.vss/packages\" && "
+            "cp -f vss/vss \"$HOME/.vss/vss\" && "
+            "cp -f packages/* \"$HOME/.vss/packages/\" && "
+            "chmod +x \"$HOME/.vss/vss\" && "
+            "echo '[OK] VSS upgraded in ~/.vss'"
+        );
+    }
+    return vss_execute_cmd("curl -fsSL https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.sh | sh");
+#endif
+}
+
 int vss_run_cli(int argc, char **argv) {
     if (argc < 2) {
         print_help();
@@ -1834,23 +2221,52 @@ int vss_run_cli(int argc, char **argv) {
 
     if (strcmp(cmd, "run") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss run [--profile] <file.vss>\n");
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss run [--profile|--watch] <file>\n");
             return 1;
+        }
+        if (strcmp(argv[2], "--watch") == 0 || strcmp(argv[2], "-w") == 0) {
+            const char *raw_target = (argc >= 4) ? argv[3] : (vss_file_exists("server.vss") ? "server.vss" : "main.vss");
+            char target[1024];
+            if (!resolve_vss_target(raw_target, target, sizeof(target))) {
+                fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", raw_target);
+                return 1;
+            }
+            return run_dev_watch(argv[0], target);
         }
         if (strcmp(argv[2], "--profile") == 0) {
             if (argc < 4) {
                 fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument.\n");
                 return 1;
             }
+            char target[1024];
+            if (!resolve_vss_target(argv[3], target, sizeof(target))) {
+                fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", argv[3]);
+                return 1;
+            }
             vss_vm_profile_enabled = true;
             vss_vm_profile_reset();
-            int rc = run_file(argv[3]);
+            int rc = run_file(target);
             vss_vm_profile_print();
             vss_vm_profile_reset();
             vss_vm_profile_enabled = false;
             return rc;
         }
-        return run_file(argv[2]);
+        char target[1024];
+        if (!resolve_vss_target(argv[2], target, sizeof(target))) {
+            fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", argv[2]);
+            return 1;
+        }
+        return run_file(target);
+    }
+
+    if (strcmp(cmd, "dev") == 0) {
+        const char *raw_target = (argc >= 3) ? argv[2] : (vss_file_exists("server.vss") ? "server.vss" : "main.vss");
+        char target[1024];
+        if (!resolve_vss_target(raw_target, target, sizeof(target))) {
+            fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", raw_target);
+            return 1;
+        }
+        return run_dev_watch(argv[0], target);
     }
 
     if (strcmp(cmd, "profile") == 0) {
@@ -1977,6 +2393,11 @@ int vss_run_cli(int argc, char **argv) {
 
     if (strcmp(cmd, "doctor") == 0) {
         return doctor_check();
+    }
+
+    if (strcmp(cmd, "upgrade") == 0) {
+        bool local_only = (argc >= 3 && strcmp(argv[2], "--local") == 0);
+        return run_upgrade(local_only);
     }
 
     if (strcmp(cmd, "clean") == 0) {

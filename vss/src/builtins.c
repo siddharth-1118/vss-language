@@ -28,6 +28,7 @@
 #include "vm.h"
 #include "explorer.h"
 #include "pqc.h"
+#include "argon2id.h"
 
 #if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
 #  ifdef _WIN32
@@ -228,6 +229,11 @@ typedef int (*fn_sqlite3_finalize)(sqlite3_stmt*);
 typedef int (*fn_sqlite3_column_count)(sqlite3_stmt *pStmt);
 typedef const char *(*fn_sqlite3_column_name)(sqlite3_stmt*, int N);
 typedef const unsigned char *(*fn_sqlite3_column_text)(sqlite3_stmt*, int iCol);
+typedef int (*fn_sqlite3_bind_text)(sqlite3_stmt*, int, const char*, int n, void(*)(void*));
+typedef int (*fn_sqlite3_bind_int64)(sqlite3_stmt*, int, int64_t);
+typedef int (*fn_sqlite3_bind_double)(sqlite3_stmt*, int, double);
+typedef int (*fn_sqlite3_bind_null)(sqlite3_stmt*, int);
+typedef int (*fn_sqlite3_bind_parameter_count)(sqlite3_stmt*);
 
 static fn_sqlite3_open p_sqlite3_open = NULL;
 static fn_sqlite3_close p_sqlite3_close = NULL;
@@ -238,6 +244,11 @@ static fn_sqlite3_finalize p_sqlite3_finalize = NULL;
 static fn_sqlite3_column_count p_sqlite3_column_count = NULL;
 static fn_sqlite3_column_name p_sqlite3_column_name = NULL;
 static fn_sqlite3_column_text p_sqlite3_column_text = NULL;
+static fn_sqlite3_bind_text p_sqlite3_bind_text = NULL;
+static fn_sqlite3_bind_int64 p_sqlite3_bind_int64 = NULL;
+static fn_sqlite3_bind_double p_sqlite3_bind_double = NULL;
+static fn_sqlite3_bind_null p_sqlite3_bind_null = NULL;
+static fn_sqlite3_bind_parameter_count p_sqlite3_bind_parameter_count = NULL;
 
 static bool sqlite_loaded = false;
 static void *sqlite_lib = NULL;
@@ -261,6 +272,11 @@ static void load_sqlite(void) {
         VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_count, sqlite_lib, "sqlite3_column_count");
         VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_name, sqlite_lib, "sqlite3_column_name");
         VSS_WIN32_PROC_ASSIGN(p_sqlite3_column_text, sqlite_lib, "sqlite3_column_text");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_bind_text, sqlite_lib, "sqlite3_bind_text");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_bind_int64, sqlite_lib, "sqlite3_bind_int64");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_bind_double, sqlite_lib, "sqlite3_bind_double");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_bind_null, sqlite_lib, "sqlite3_bind_null");
+        VSS_WIN32_PROC_ASSIGN(p_sqlite3_bind_parameter_count, sqlite_lib, "sqlite3_bind_parameter_count");
     }
 #undef VSS_WIN32_PROC_ASSIGN
 #else
@@ -281,6 +297,11 @@ static void load_sqlite(void) {
             VSS_DLSYM_ASSIGN(p_sqlite3_column_count, sqlite_lib, "sqlite3_column_count");
             VSS_DLSYM_ASSIGN(p_sqlite3_column_name, sqlite_lib, "sqlite3_column_name");
             VSS_DLSYM_ASSIGN(p_sqlite3_column_text, sqlite_lib, "sqlite3_column_text");
+            VSS_DLSYM_ASSIGN(p_sqlite3_bind_text, sqlite_lib, "sqlite3_bind_text");
+            VSS_DLSYM_ASSIGN(p_sqlite3_bind_int64, sqlite_lib, "sqlite3_bind_int64");
+            VSS_DLSYM_ASSIGN(p_sqlite3_bind_double, sqlite_lib, "sqlite3_bind_double");
+            VSS_DLSYM_ASSIGN(p_sqlite3_bind_null, sqlite_lib, "sqlite3_bind_null");
+            VSS_DLSYM_ASSIGN(p_sqlite3_bind_parameter_count, sqlite_lib, "sqlite3_bind_parameter_count");
             break;
         }
     }
@@ -298,37 +319,81 @@ typedef struct {
     sqlite3 *real_db;
 } VssDatabase;
 
+/* Opaque DB handle table (SRC-03: never expose raw pointers to VSS userland) */
+#define VSS_MAX_DBS 256
+static VssDatabase *g_db_table[VSS_MAX_DBS] = {0};
+static uint32_t g_db_gen[VSS_MAX_DBS] = {0};
+
+static double vss_db_register(VssDatabase *db) {
+    for (int i = 0; i < VSS_MAX_DBS; i++) {
+        if (!g_db_table[i]) {
+            g_db_table[i] = db;
+            g_db_gen[i]++;
+            if (g_db_gen[i] == 0) g_db_gen[i] = 1;
+            uint64_t token = ((uint64_t)(uint32_t)(i + 1)) | (((uint64_t)g_db_gen[i]) << 16);
+            return (double)token;
+        }
+    }
+    return 0.0;
+}
+
+static VssDatabase *vss_db_lookup(VSS_Value handle_val, int *out_slot, bool *out_error, char **out_error_msg) {
+    if (handle_val.type != VSS_VAL_LIST || handle_val.as.list->count < 3 ||
+        handle_val.as.list->items[2].type != VSS_VAL_NUMBER) {
+        *out_error = true; *out_error_msg = safe_strdup("Database handle is closed or invalid");
+        return NULL;
+    }
+    double d = handle_val.as.list->items[2].as.number;
+    if (!isfinite(d) || d <= 0.0 || d > 9007199254740991.0) {
+        *out_error = true; *out_error_msg = safe_strdup("Database handle is closed or invalid");
+        return NULL;
+    }
+    uint64_t token = (uint64_t)d;
+    int slot = (int)(token & 0xFFFFULL) - 1;
+    uint32_t gen = (uint32_t)(token >> 16);
+    if (slot < 0 || slot >= VSS_MAX_DBS || !g_db_table[slot] || g_db_gen[slot] != gen) {
+        *out_error = true; *out_error_msg = safe_strdup("Database handle is closed or invalid");
+        return NULL;
+    }
+    if (out_slot) *out_slot = slot;
+    return g_db_table[slot];
+}
+
+static void mock_extract_ident(const char *src, char *out, size_t cap);
+
 static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_error_msg) {
     (void)out_error_msg;
-    // A simple mock for SQLite that supports CREATE TABLE and INSERT INTO using JSON storage
-    // Format in db file: { "tables": { "tablename": [ { "col": "val" } ] } }
     FILE *f = fopen(db->filepath, "rb");
-    VSS_Value db_state;
+    VSS_Value db_state = vss_value_new_empty();
+    bool need_init = true;
     if (f) {
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         rewind(f);
-        char *buf = malloc(sz + 1);
-        size_t rb = fread(buf, 1, sz, f);
-        buf[rb] = '\0';
-        fclose(f);
-        bool parse_err = false;
-        char *parse_err_msg = NULL;
-        db_state = vss_json_parse(buf, &parse_err, &parse_err_msg);
-        free(buf);
-        if (parse_err) {
-            vss_value_release(db_state);
-            db_state = vss_value_new_map();
-            VSS_Value tables = vss_value_new_map();
-            vss_env_define_const((VSS_Env*)db_state.as.map, "tables", tables);
-            vss_value_release(tables);
+        if (sz >= 0 && sz <= 67108864L) {
+            char *buf = malloc((size_t)sz + 1);
+            if (buf) {
+                size_t rb = fread(buf, 1, (size_t)sz, f);
+                buf[rb] = '\0';
+                bool parse_err = false;
+                char *parse_err_msg = NULL;
+                db_state = vss_json_parse(buf, &parse_err, &parse_err_msg);
+                free(buf);
+                if (parse_err_msg) free(parse_err_msg);
+                if (!parse_err && db_state.type == VSS_VAL_MAP) {
+                    need_init = false;
+                } else {
+                    vss_value_release(db_state);
+                }
+            }
         }
-    } else {
+        fclose(f);
+    }
+    if (need_init) {
         db_state = vss_value_new_map();
         VSS_Value tables = vss_value_new_map();
-        // Since VSS_Env defines properties, we can just define keys directly inside map
         VSS_ValMap *m = db_state.as.map;
-        m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * 1);
+        m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry));
         m->entries[0].key = safe_strdup("tables");
         m->entries[0].value = tables;
         vss_value_retain(tables);
@@ -336,14 +401,18 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
         vss_value_release(tables);
     }
 
-    // Helper search
     VSS_ValMap *state_map = db_state.as.map;
     VSS_ValMap *tables_map = NULL;
     for (size_t i = 0; i < state_map->count; i++) {
-        if (strcmp(state_map->entries[i].key, "tables") == 0) {
+        if (strcmp(state_map->entries[i].key, "tables") == 0 &&
+            state_map->entries[i].value.type == VSS_VAL_MAP) {
             tables_map = state_map->entries[i].value.as.map;
             break;
         }
+    }
+    if (!tables_map) {
+        vss_value_release(db_state);
+        return vss_value_new_bool(false);
     }
 
     char sql_lower[512];
@@ -352,21 +421,37 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
     for (int i = 0; sql_lower[i]; i++) sql_lower[i] = tolower((unsigned char)sql_lower[i]);
 
     if (strstr(sql_lower, "create table")) {
-        // extract table name
+        // extract table name (skipping optional IF NOT EXISTS)
         char tablename[128] = {0};
-        sscanf(sql, "%*s %*s %127s", tablename);
-        // remove parentheses if any
-        char *paren = strchr(tablename, '(');
-        if (paren) *paren = '\0';
-        
-        // Add empty list for table
-        VSS_Value empty_list = vss_value_new_list();
-        tables_map->entries = realloc(tables_map->entries, sizeof(VSS_ValMapEntry) * (tables_map->count + 1));
-        tables_map->entries[tables_map->count].key = safe_strdup(tablename);
-        tables_map->entries[tables_map->count].value = empty_list;
-        vss_value_retain(empty_list);
-        tables_map->count++;
-        vss_value_release(empty_list);
+        const char *after_ct = sql + (strstr(sql_lower, "create table") - sql_lower) + 12;
+        const char *after_ct_lower = strstr(sql_lower, "create table") + 12;
+        while (*after_ct_lower && isspace((unsigned char)*after_ct_lower)) {
+            after_ct++;
+            after_ct_lower++;
+        }
+        if (strncmp(after_ct_lower, "if not exists", 13) == 0 &&
+            (isspace((unsigned char)after_ct_lower[13]) || after_ct_lower[13] == '\0')) {
+            after_ct += 13;
+        }
+        mock_extract_ident(after_ct, tablename, sizeof(tablename));
+
+        // Only add if table doesn't already exist
+        bool exists = false;
+        for (size_t i = 0; i < tables_map->count; i++) {
+            if (strcmp(tables_map->entries[i].key, tablename) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists && tablename[0] != '\0') {
+            VSS_Value empty_list = vss_value_new_list();
+            tables_map->entries = realloc(tables_map->entries, sizeof(VSS_ValMapEntry) * (tables_map->count + 1));
+            tables_map->entries[tables_map->count].key = safe_strdup(tablename);
+            tables_map->entries[tables_map->count].value = empty_list;
+            vss_value_retain(empty_list);
+            tables_map->count++;
+            vss_value_release(empty_list);
+        }
 
     } else if (strstr(sql_lower, "insert into")) {
         char tablename[128] = {0};
@@ -399,12 +484,15 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
                         char val_buf[256] = {0};
                         int v_len = 0;
                         while (*val_str && *val_str != '\'') {
-                            val_buf[v_len++] = *val_str++;
+                            if (v_len < (int)sizeof(val_buf) - 1) {
+                                val_buf[v_len++] = *val_str;
+                            }
+                            val_str++;
                         }
                         if (*val_str == '\'') val_str++;
                         
                         char key_name[32];
-                        sprintf(key_name, "col%d", col_idx++);
+                        snprintf(key_name, sizeof(key_name), "col%d", col_idx++);
                         VSS_Value v_val = vss_value_new_string(val_buf);
                         row_map->entries = realloc(row_map->entries, sizeof(VSS_ValMapEntry) * (row_map->count + 1));
                         row_map->entries[row_map->count].key = safe_strdup(key_name);
@@ -416,11 +504,14 @@ static VSS_Value mock_db_execute(VssDatabase *db, const char *sql, char **out_er
                         char num_buf[32] = {0};
                         int n_len = 0;
                         while (*val_str && (isdigit((unsigned char)*val_str) || *val_str == '.' || *val_str == '-')) {
-                            num_buf[n_len++] = *val_str++;
+                            if (n_len < (int)sizeof(num_buf) - 1) {
+                                num_buf[n_len++] = *val_str;
+                            }
+                            val_str++;
                         }
                         double d = atof(num_buf);
                         char key_name[32];
-                        sprintf(key_name, "col%d", col_idx++);
+                        snprintf(key_name, sizeof(key_name), "col%d", col_idx++);
                         VSS_Value v_val = vss_value_new_number(d);
                         row_map->entries = realloc(row_map->entries, sizeof(VSS_ValMapEntry) * (row_map->count + 1));
                         row_map->entries[row_map->count].key = safe_strdup(key_name);
@@ -477,8 +568,16 @@ static VSS_Value mock_db_query(VssDatabase *db, const char *sql, char **out_erro
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     rewind(f);
-    char *buf = malloc(sz + 1);
-    size_t rb = fread(buf, 1, sz, f);
+    if (sz < 0 || sz > 67108864L) {
+        fclose(f);
+        return vss_value_new_list();
+    }
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return vss_value_new_list();
+    }
+    size_t rb = fread(buf, 1, (size_t)sz, f);
     buf[rb] = '\0';
     fclose(f);
 
@@ -486,7 +585,8 @@ static VSS_Value mock_db_query(VssDatabase *db, const char *sql, char **out_erro
     char *parse_err_msg = NULL;
     VSS_Value db_state = vss_json_parse(buf, &parse_err, &parse_err_msg);
     free(buf);
-    if (parse_err) {
+    if (parse_err_msg) free(parse_err_msg);
+    if (parse_err || db_state.type != VSS_VAL_MAP) {
         vss_value_release(db_state);
         return vss_value_new_list();
     }
@@ -494,7 +594,8 @@ static VSS_Value mock_db_query(VssDatabase *db, const char *sql, char **out_erro
     VSS_ValMap *state_map = db_state.as.map;
     VSS_ValMap *tables_map = NULL;
     for (size_t i = 0; i < state_map->count; i++) {
-        if (strcmp(state_map->entries[i].key, "tables") == 0) {
+        if (strcmp(state_map->entries[i].key, "tables") == 0 &&
+            state_map->entries[i].value.type == VSS_VAL_MAP) {
             tables_map = state_map->entries[i].value.as.map;
             break;
         }
@@ -553,8 +654,20 @@ static VSS_Value builtin_read(size_t arg_count, VSS_Value *args, bool *out_error
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     rewind(f);
-    char *buf = malloc(size + 1);
-    size_t rb = fread(buf, 1, size, f);
+    if (size < 0) {
+        fclose(f);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Could not determine file size");
+        return vss_value_new_empty();
+    }
+    char *buf = malloc((size_t)size + 1);
+    if (!buf) {
+        fclose(f);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory reading file");
+        return vss_value_new_empty();
+    }
+    size_t rb = fread(buf, 1, (size_t)size, f);
     fclose(f);
     buf[rb] = '\0';
     VSS_Value res = vss_value_new_string(buf);
@@ -629,6 +742,11 @@ static VSS_Value builtin_write_bytes(size_t arg_count, VSS_Value *args, bool *ou
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__write_bytes is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     const char *path = args[1].as.string->chars;
     FILE *f = fopen(path, "wb");
     if (!f) {
@@ -1145,13 +1263,20 @@ static VSS_Value builtin_db_open(size_t arg_count, VSS_Value *args, bool *out_er
         }
     }
     
-    // We package the database wrapper object inside a list containing [is_mock, filepath, real_db_ptr]
+    double token = vss_db_register(db);
+    if (token == 0.0) {
+        if (!db->is_mock && db->real_db && p_sqlite3_close) p_sqlite3_close(db->real_db);
+        free(db->filepath);
+        free(db);
+        *out_error = true; *out_error_msg = safe_strdup("Maximum open databases exceeded");
+        return vss_value_new_empty();
+    }
     VSS_Value db_val = vss_value_new_list();
     VSS_ValList *l = db_val.as.list;
     l->items = malloc(sizeof(VSS_Value) * 3);
     l->items[0] = vss_value_new_bool(db->is_mock);
     l->items[1] = vss_value_new_string(db->filepath);
-    l->items[2] = vss_value_new_number((double)(uintptr_t)db);
+    l->items[2] = vss_value_new_number(token);
     l->count = 3;
     l->capacity = 3;
     return db_val;
@@ -1161,8 +1286,8 @@ static VSS_Value builtin_db_execute(size_t arg_count, VSS_Value *args, bool *out
     if (arg_count != 2 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_STRING) {
         *out_error = true; *out_error_msg = safe_strdup("__db_execute expects db_handle and sql"); return vss_value_new_empty();
     }
-    VSS_ValList *l = args[0].as.list;
-    VssDatabase *db = (VssDatabase*)(uintptr_t)l->items[2].as.number;
+    VssDatabase *db = vss_db_lookup(args[0], NULL, out_error, out_error_msg);
+    if (!db) return vss_value_new_empty();
     const char *sql = args[1].as.string->chars;
     
     if (db->is_mock) {
@@ -1183,8 +1308,8 @@ static VSS_Value builtin_db_query(size_t arg_count, VSS_Value *args, bool *out_e
     if (arg_count != 2 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_STRING) {
         *out_error = true; *out_error_msg = safe_strdup("__db_query expects db_handle and sql"); return vss_value_new_empty();
     }
-    VSS_ValList *l = args[0].as.list;
-    VssDatabase *db = (VssDatabase*)(uintptr_t)l->items[2].as.number;
+    VssDatabase *db = vss_db_lookup(args[0], NULL, out_error, out_error_msg);
+    if (!db) return vss_value_new_empty();
     const char *sql = args[1].as.string->chars;
     
     if (db->is_mock) {
@@ -1230,14 +1355,396 @@ static VSS_Value builtin_db_query(size_t arg_count, VSS_Value *args, bool *out_e
     }
 }
 
+/* Parameterized SQL helpers (SQLite3 + safe parameterized mock DB fallback) */
+static bool bind_sqlite_params(sqlite3_stmt *stmt, VSS_ValList *params, char **out_error_msg) {
+    if (p_sqlite3_bind_parameter_count) {
+        int expected = p_sqlite3_bind_parameter_count(stmt);
+        if ((size_t)expected != params->count) {
+            *out_error_msg = safe_strdup("SQL parameter count mismatch");
+            return false;
+        }
+    }
+    for (size_t i = 0; i < params->count; i++) {
+        int idx = (int)(i + 1);
+        VSS_Value v = params->items[i];
+        int rc = 0;
+        if (v.type == VSS_VAL_STRING && p_sqlite3_bind_text) {
+            rc = p_sqlite3_bind_text(stmt, idx, v.as.string->chars, (int)strlen(v.as.string->chars), (void(*)(void*))(-1));
+        } else if (v.type == VSS_VAL_NUMBER && p_sqlite3_bind_double && p_sqlite3_bind_int64) {
+            double d = v.as.number;
+            if (isfinite(d) && d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d) {
+                rc = p_sqlite3_bind_int64(stmt, idx, (int64_t)d);
+            } else {
+                rc = p_sqlite3_bind_double(stmt, idx, d);
+            }
+        } else if (v.type == VSS_VAL_BOOL && p_sqlite3_bind_int64) {
+            rc = p_sqlite3_bind_int64(stmt, idx, v.as.boolean ? 1 : 0);
+        } else if (v.type == VSS_VAL_EMPTY && p_sqlite3_bind_null) {
+            rc = p_sqlite3_bind_null(stmt, idx);
+        } else {
+            char *s = vss_value_to_string(v);
+            rc = p_sqlite3_bind_text ? p_sqlite3_bind_text(stmt, idx, s, (int)strlen(s), (void(*)(void*))(-1)) : -1;
+            free(s);
+        }
+        if (rc != 0) {
+            *out_error_msg = safe_strdup("SQLite parameter binding failed");
+            return false;
+        }
+    }
+    return true;
+}
+
+static void mock_extract_ident(const char *src, char *out, size_t cap) {
+    size_t i = 0;
+    while (*src && (isspace((unsigned char)*src))) src++;
+    while (*src && (isalnum((unsigned char)*src) || *src == '_') && i + 1 < cap) {
+        out[i++] = *src++;
+    }
+    out[i] = '\0';
+}
+
+static VSS_Value mock_load_state(VssDatabase *db) {
+    FILE *f = fopen(db->filepath, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        rewind(f);
+        if (sz >= 0 && sz <= 67108864L) {
+            char *buf = malloc((size_t)sz + 1);
+            if (buf) {
+                size_t rb = fread(buf, 1, (size_t)sz, f);
+                buf[rb] = '\0';
+                bool parse_err = false;
+                char *parse_err_msg = NULL;
+                VSS_Value st = vss_json_parse(buf, &parse_err, &parse_err_msg);
+                free(buf);
+                if (parse_err_msg) free(parse_err_msg);
+                if (!parse_err && st.type == VSS_VAL_MAP) {
+                    fclose(f);
+                    return st;
+                }
+                vss_value_release(st);
+            }
+        }
+        fclose(f);
+    }
+    VSS_Value st = vss_value_new_map();
+    VSS_Value tables = vss_value_new_map();
+    VSS_ValMap *m = st.as.map;
+    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry));
+    m->entries[0].key = safe_strdup("tables");
+    m->entries[0].value = tables;
+    vss_value_retain(tables);
+    m->count = 1;
+    vss_value_release(tables);
+    return st;
+}
+
+static void mock_save_state(VssDatabase *db, VSS_Value db_state) {
+    char *serialized = vss_json_serialize(db_state);
+    FILE *f = fopen(db->filepath, "wb");
+    if (f) {
+        fwrite(serialized, 1, strlen(serialized), f);
+        fclose(f);
+    }
+    free(serialized);
+}
+
+static VSS_ValMap *mock_get_tables_map(VSS_Value db_state) {
+    VSS_ValMap *m = db_state.as.map;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, "tables") == 0 && m->entries[i].value.type == VSS_VAL_MAP) {
+            return m->entries[i].value.as.map;
+        }
+    }
+    return NULL;
+}
+
+static VSS_ValList *mock_find_table(VSS_ValMap *tables_map, const char *tablename) {
+    if (!tables_map) return NULL;
+    for (size_t i = 0; i < tables_map->count; i++) {
+        if (strcmp(tables_map->entries[i].key, tablename) == 0 && tables_map->entries[i].value.type == VSS_VAL_LIST) {
+            return tables_map->entries[i].value.as.list;
+        }
+    }
+    return NULL;
+}
+
+static void mock_map_set(VSS_ValMap *m, const char *key, VSS_Value val) {
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_release(m->entries[i].value);
+            m->entries[i].value = val;
+            vss_value_retain(val);
+            return;
+        }
+    }
+    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
+    m->entries[m->count].key = safe_strdup(key);
+    m->entries[m->count].value = val;
+    vss_value_retain(val);
+    m->count++;
+}
+
+static bool mock_row_matches(VSS_ValMap *row, const char *col, VSS_Value param) {
+    for (size_t i = 0; i < row->count; i++) {
+        if (strcmp(row->entries[i].key, col) == 0) {
+            char *a = vss_value_to_string(row->entries[i].value);
+            char *b = vss_value_to_string(param);
+            bool eq = (strcmp(a, b) == 0);
+            free(a);
+            free(b);
+            return eq;
+        }
+    }
+    return false;
+}
+
+static VSS_Value mock_db_execute_params(VssDatabase *db, const char *sql, VSS_ValList *params, bool *out_error, char **out_error_msg) {
+    char sql_lower[1024];
+    strncpy(sql_lower, sql, sizeof(sql_lower) - 1);
+    sql_lower[sizeof(sql_lower) - 1] = '\0';
+    for (int i = 0; sql_lower[i]; i++) sql_lower[i] = (char)tolower((unsigned char)sql_lower[i]);
+
+    VSS_Value db_state = mock_load_state(db);
+    VSS_ValMap *tables_map = mock_get_tables_map(db_state);
+
+    if (strstr(sql_lower, "insert into")) {
+        const char *into_p = strstr(sql_lower, "into");
+        char tablename[128] = {0};
+        mock_extract_ident(sql + (into_p - sql_lower) + 4, tablename, sizeof(tablename));
+        VSS_ValList *table_rows = mock_find_table(tables_map, tablename);
+        if (!table_rows) {
+            vss_value_release(db_state);
+            *out_error = true; *out_error_msg = safe_strdup("Table not found");
+            return vss_value_new_empty();
+        }
+        const char *lparen = strchr(sql + (into_p - sql_lower) + 4, '(');
+        const char *rparen = lparen ? strchr(lparen + 1, ')') : NULL;
+        if (!lparen || !rparen) {
+            vss_value_release(db_state);
+            *out_error = true; *out_error_msg = safe_strdup("Malformed INSERT");
+            return vss_value_new_empty();
+        }
+        VSS_Value row = vss_value_new_map();
+        const char *cur = lparen + 1;
+        size_t pidx = 0;
+        while (cur < rparen && pidx < params->count) {
+            while (cur < rparen && (isspace((unsigned char)*cur) || *cur == ',')) cur++;
+            char col[128] = {0};
+            size_t ci = 0;
+            while (cur < rparen && (isalnum((unsigned char)*cur) || *cur == '_') && ci + 1 < sizeof(col)) {
+                col[ci++] = *cur++;
+            }
+            if (ci > 0) {
+                char *vstr = vss_value_to_string(params->items[pidx]);
+                VSS_Value sv = vss_value_new_string(vstr);
+                free(vstr);
+                mock_map_set(row.as.map, col, sv);
+                vss_value_release(sv);
+                pidx++;
+            } else {
+                cur++;
+            }
+        }
+        if (table_rows->count >= table_rows->capacity) {
+            table_rows->capacity = table_rows->capacity == 0 ? 8 : table_rows->capacity * 2;
+            table_rows->items = realloc(table_rows->items, sizeof(VSS_Value) * table_rows->capacity);
+        }
+        table_rows->items[table_rows->count++] = row;
+        vss_value_retain(row);
+        vss_value_release(row);
+    } else if (strstr(sql_lower, "update ") && strstr(sql_lower, " set ") && strstr(sql_lower, " where ")) {
+        const char *upd_p = strstr(sql_lower, "update ") + 7;
+        const char *set_p = strstr(sql_lower, " set ");
+        const char *whr_p = strstr(sql_lower, " where ");
+        char tablename[128] = {0};
+        mock_extract_ident(sql + (upd_p - sql_lower), tablename, sizeof(tablename));
+        VSS_ValList *table_rows = mock_find_table(tables_map, tablename);
+        char set_col[128] = {0}, whr_col1[128] = {0}, whr_col2[128] = {0};
+        mock_extract_ident(sql + (set_p - sql_lower) + 5, set_col, sizeof(set_col));
+        mock_extract_ident(sql + (whr_p - sql_lower) + 7, whr_col1, sizeof(whr_col1));
+        const char *and_p = strstr(whr_p + 7, " and ");
+        if (and_p) mock_extract_ident(sql + (and_p - sql_lower) + 5, whr_col2, sizeof(whr_col2));
+        size_t need = whr_col2[0] ? 3 : 2;
+        if (table_rows && params->count >= need && set_col[0] && whr_col1[0]) {
+            char *new_s = vss_value_to_string(params->items[0]);
+            VSS_Value new_v = vss_value_new_string(new_s);
+            free(new_s);
+            for (size_t i = 0; i < table_rows->count; i++) {
+                VSS_ValMap *rm = table_rows->items[i].as.map;
+                bool ok = mock_row_matches(rm, whr_col1, params->items[1]);
+                if (ok && whr_col2[0]) ok = mock_row_matches(rm, whr_col2, params->items[2]);
+                if (ok) {
+                    mock_map_set(rm, set_col, new_v);
+                }
+            }
+            vss_value_release(new_v);
+        }
+    } else if (strstr(sql_lower, "delete from ") && strstr(sql_lower, " where ")) {
+        const char *from_p = strstr(sql_lower, "from ") + 5;
+        const char *whr_p = strstr(sql_lower, " where ");
+        char tablename[128] = {0}, whr_col[128] = {0};
+        mock_extract_ident(sql + (from_p - sql_lower), tablename, sizeof(tablename));
+        mock_extract_ident(sql + (whr_p - sql_lower) + 7, whr_col, sizeof(whr_col));
+        VSS_ValList *table_rows = mock_find_table(tables_map, tablename);
+        if (table_rows && params->count >= 1 && whr_col[0]) {
+            size_t write_idx = 0;
+            for (size_t i = 0; i < table_rows->count; i++) {
+                if (mock_row_matches(table_rows->items[i].as.map, whr_col, params->items[0])) {
+                    vss_value_release(table_rows->items[i]);
+                } else {
+                    table_rows->items[write_idx++] = table_rows->items[i];
+                }
+            }
+            table_rows->count = write_idx;
+        }
+    }
+
+    mock_save_state(db, db_state);
+    vss_value_release(db_state);
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value mock_db_query_params(VssDatabase *db, const char *sql, VSS_ValList *params) {
+    char sql_lower[1024];
+    strncpy(sql_lower, sql, sizeof(sql_lower) - 1);
+    sql_lower[sizeof(sql_lower) - 1] = '\0';
+    for (int i = 0; sql_lower[i]; i++) sql_lower[i] = (char)tolower((unsigned char)sql_lower[i]);
+
+    const char *from_p = strstr(sql_lower, "from ");
+    if (!from_p) return vss_value_new_list();
+    char tablename[128] = {0};
+    mock_extract_ident(sql + (from_p - sql_lower) + 5, tablename, sizeof(tablename));
+
+    VSS_Value db_state = mock_load_state(db);
+    VSS_ValMap *tables_map = mock_get_tables_map(db_state);
+    VSS_ValList *table_rows = mock_find_table(tables_map, tablename);
+    VSS_Value result_list = vss_value_new_list();
+    if (!table_rows) {
+        vss_value_release(db_state);
+        return result_list;
+    }
+
+    const char *whr_p = strstr(sql_lower, " where ");
+    char wcol1[128] = {0}, wcol2[128] = {0};
+    if (whr_p) {
+        mock_extract_ident(sql + (whr_p - sql_lower) + 7, wcol1, sizeof(wcol1));
+        const char *and_p = strstr(whr_p + 7, " and ");
+        if (and_p) mock_extract_ident(sql + (and_p - sql_lower) + 5, wcol2, sizeof(wcol2));
+    }
+
+    for (size_t i = 0; i < table_rows->count; i++) {
+        VSS_ValMap *rm = table_rows->items[i].as.map;
+        bool ok = true;
+        if (wcol1[0] && params->count >= 1) ok = mock_row_matches(rm, wcol1, params->items[0]);
+        if (ok && wcol2[0] && params->count >= 2) ok = mock_row_matches(rm, wcol2, params->items[1]);
+        if (ok) {
+            vss_val_list_append(result_list.as.list, table_rows->items[i]);
+            vss_value_retain(table_rows->items[i]);
+        }
+    }
+    vss_value_release(db_state);
+    return result_list;
+}
+
+static VSS_Value builtin_db_execute_params(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_LIST) {
+        *out_error = true; *out_error_msg = safe_strdup("__db_execute_params expects db_handle, sql, and params list");
+        return vss_value_new_empty();
+    }
+    VssDatabase *db = vss_db_lookup(args[0], NULL, out_error, out_error_msg);
+    if (!db) return vss_value_new_empty();
+    const char *sql = args[1].as.string->chars;
+    VSS_ValList *params = args[2].as.list;
+
+    if (db->is_mock) {
+        return mock_db_execute_params(db, sql, params, out_error, out_error_msg);
+    }
+    sqlite3_stmt *stmt = NULL;
+    int rc = p_sqlite3_prepare_v2(db->real_db, sql, -1, &stmt, NULL);
+    if (rc != 0) {
+        *out_error = true; *out_error_msg = safe_strdup("SQLite prepare failed");
+        return vss_value_new_empty();
+    }
+    if (!bind_sqlite_params(stmt, params, out_error_msg)) {
+        p_sqlite3_finalize(stmt);
+        *out_error = true;
+        return vss_value_new_empty();
+    }
+    rc = p_sqlite3_step(stmt);
+    p_sqlite3_finalize(stmt);
+    if (rc != 101 && rc != 100) {
+        *out_error = true; *out_error_msg = safe_strdup("SQLite parameterized execute failed");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_db_query_params(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_LIST) {
+        *out_error = true; *out_error_msg = safe_strdup("__db_query_params expects db_handle, sql, and params list");
+        return vss_value_new_empty();
+    }
+    VssDatabase *db = vss_db_lookup(args[0], NULL, out_error, out_error_msg);
+    if (!db) return vss_value_new_empty();
+    const char *sql = args[1].as.string->chars;
+    VSS_ValList *params = args[2].as.list;
+
+    if (db->is_mock) {
+        return mock_db_query_params(db, sql, params);
+    }
+    sqlite3_stmt *stmt = NULL;
+    int rc = p_sqlite3_prepare_v2(db->real_db, sql, -1, &stmt, NULL);
+    if (rc != 0) {
+        *out_error = true; *out_error_msg = safe_strdup("SQLite query preparation failed");
+        return vss_value_new_empty();
+    }
+    if (!bind_sqlite_params(stmt, params, out_error_msg)) {
+        p_sqlite3_finalize(stmt);
+        *out_error = true;
+        return vss_value_new_empty();
+    }
+    VSS_Value list = vss_value_new_list();
+    VSS_ValList *dest = list.as.list;
+    int col_count = p_sqlite3_column_count(stmt);
+    while (p_sqlite3_step(stmt) == 100) {
+        VSS_Value row = vss_value_new_map();
+        VSS_ValMap *m = row.as.map;
+        for (int i = 0; i < col_count; i++) {
+            const char *name = p_sqlite3_column_name(stmt, i);
+            const char *text = (const char*)p_sqlite3_column_text(stmt, i);
+            VSS_Value text_val = vss_value_new_string(text ? text : "");
+            m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
+            m->entries[m->count].key = safe_strdup(name);
+            m->entries[m->count].value = text_val;
+            vss_value_retain(text_val);
+            m->count++;
+            vss_value_release(text_val);
+        }
+        vss_val_list_append(dest, row);
+        vss_value_retain(row);
+        vss_value_release(row);
+    }
+    p_sqlite3_finalize(stmt);
+    return list;
+}
+
 static VSS_Value builtin_db_close(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     if (arg_count != 1 || args[0].type != VSS_VAL_LIST || args[0].as.list->count < 3) {
         *out_error = true; *out_error_msg = safe_strdup("__db_close expects db_handle"); return vss_value_new_empty();
     }
     VSS_ValList *l = args[0].as.list;
-    uintptr_t raw = (uintptr_t)l->items[2].as.number;
-    if (raw == 0) return vss_value_new_bool(false);
-    VssDatabase *db = (VssDatabase*)raw;
+    if (l->items[2].type == VSS_VAL_NUMBER && l->items[2].as.number == 0.0) {
+        return vss_value_new_bool(false);
+    }
+    int slot = -1;
+    bool tmp_err = false;
+    char *tmp_msg = NULL;
+    VssDatabase *db = vss_db_lookup(args[0], &slot, &tmp_err, &tmp_msg);
+    if (tmp_msg) free(tmp_msg);
+    if (!db || slot < 0) return vss_value_new_bool(false);
+    g_db_table[slot] = NULL;
     if (!db->is_mock && db->real_db && p_sqlite3_close) {
         p_sqlite3_close(db->real_db);
         db->real_db = NULL;
@@ -1749,6 +2256,10 @@ static VSS_Value builtin_buffer_to_string(size_t arg_count, VSS_Value *args, boo
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_to_string is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     char *str = malloc(buf->size + 1);
     if (buf->size > 0 && buf->data) {
         memcpy(str, buf->data, buf->size);
@@ -1773,6 +2284,10 @@ static VSS_Value builtin_buffer_get_u8(size_t arg_count, VSS_Value *args, bool *
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_get_u8 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset >= buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
@@ -1787,6 +2302,10 @@ static VSS_Value builtin_buffer_set_u8(size_t arg_count, VSS_Value *args, bool *
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_set_u8 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset >= buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
@@ -1802,6 +2321,10 @@ static VSS_Value builtin_buffer_get_u32(size_t arg_count, VSS_Value *args, bool 
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_get_u32 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset + 4 > buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 read.");
@@ -1818,6 +2341,10 @@ static VSS_Value builtin_buffer_set_u32(size_t arg_count, VSS_Value *args, bool 
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_set_u32 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset + 4 > buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 write.");
@@ -1834,6 +2361,10 @@ static VSS_Value builtin_buffer_get_f64(size_t arg_count, VSS_Value *args, bool 
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_get_f64 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset + sizeof(double) > buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 read.");
@@ -1850,6 +2381,10 @@ static VSS_Value builtin_buffer_set_f64(size_t arg_count, VSS_Value *args, bool 
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_set_f64 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t offset = (size_t)args[1].as.number;
     if (offset + sizeof(double) > buf->size) {
         *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 write.");
@@ -1866,6 +2401,10 @@ static VSS_Value builtin_buffer_slice(size_t arg_count, VSS_Value *args, bool *e
         return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__buffer_slice is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t start = (size_t)args[1].as.number;
     size_t len = (size_t)args[2].as.number;
     if (start > buf->size) start = buf->size;
@@ -2047,6 +2586,10 @@ static VSS_Value builtin_ffi_call(size_t arg_count, VSS_Value *args, bool *err, 
             } else if (item.type == VSS_VAL_STRING) {
                 c_args[i].u = (uintptr_t)item.as.string->chars;
             } else if (item.type == VSS_VAL_BUFFER) {
+                if (item.as.buffer->is_secret) {
+                    *err = true; *msg = safe_strdup("__ffi_call is not permitted with SecretBuffer.");
+                    return vss_value_new_empty();
+                }
                 c_args[i].u = (uintptr_t)item.as.buffer->data;
             } else if (item.type == VSS_VAL_BOOL) {
                 c_args[i].u = item.as.boolean ? 1 : 0;
@@ -2222,6 +2765,10 @@ static VSS_Value builtin_pipe_write(size_t arg_count, VSS_Value *args, bool *err
         data = (const uint8_t*)args[1].as.string->chars;
         len = strlen(args[1].as.string->chars);
     } else if (args[1].type == VSS_VAL_BUFFER) {
+        if (args[1].as.buffer->is_secret) {
+            *err = true; *msg = safe_strdup("__pipe_write is not permitted on SecretBuffer.");
+            return vss_value_new_empty();
+        }
         data = args[1].as.buffer->data;
         len = args[1].as.buffer->size;
     } else {
@@ -2349,6 +2896,10 @@ static VSS_Value builtin_crc32(size_t arg_count, VSS_Value *args, bool *err, cha
         *err = true; *msg = safe_strdup("__crc32 expects buffer [, start, len]"); return vss_value_new_empty();
     }
     VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("__crc32 is not permitted on SecretBuffer.");
+        return vss_value_new_empty();
+    }
     size_t start = (arg_count >= 2 && args[1].type == VSS_VAL_NUMBER) ? (size_t)args[1].as.number : 0;
     size_t len = (arg_count >= 3 && args[2].type == VSS_VAL_NUMBER) ? (size_t)args[2].as.number : (buf->size > start ? buf->size - start : 0);
     if (start > buf->size) start = buf->size;
@@ -2682,6 +3233,10 @@ static VSS_Value builtin_socket_send(size_t arg_count, VSS_Value *args, bool *er
         data = args[1].as.string->chars;
         len = (int)strlen(data);
     } else if (args[1].type == VSS_VAL_BUFFER) {
+        if (args[1].as.buffer->is_secret) {
+            *err = true; *msg = safe_strdup("__socket_send is not permitted on SecretBuffer.");
+            return vss_value_new_empty();
+        }
         data = (const char *)args[1].as.buffer->data;
         len = (int)args[1].as.buffer->size;
     } else {
@@ -2896,23 +3451,180 @@ static VSS_Value builtin_crypto_random_hex(size_t arg_count, VSS_Value *args, bo
     }
     vss_hex_encode(buf, (size_t)n, hex);
     VSS_Value res = vss_value_new_string(hex);
+    vss_secure_zero(buf, (size_t)n);
+    vss_secure_zero(hex, (size_t)n * 2 + 1);
     free(buf); free(hex);
     return res;
+}
+
+static VSS_Value builtin_crypto_argon2id_hash(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 4 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER ||
+        args[2].type != VSS_VAL_NUMBER || args[3].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__crypto_argon2id_hash expects password, m_cost, t_cost, p_cost");
+        return vss_value_new_empty();
+    }
+    const char *pwd = args[0].as.string->chars;
+    double m_d = args[1].as.number, t_d = args[2].as.number, p_d = args[3].as.number;
+    if (m_d < 8 || m_d > 1048576 || t_d < 1 || t_d > 100 || p_d < 1 || p_d > 64) {
+        *err = true; *msg = safe_strdup("Invalid Argon2id work factors");
+        return vss_value_new_empty();
+    }
+    char phc[VSS_ARGON2ID_PHC_MAX_LEN];
+    if (!vss_argon2id_hash_password(pwd, strlen(pwd), (uint32_t)m_d, (uint32_t)t_d, (uint32_t)p_d, phc, sizeof(phc))) {
+        vss_secure_zero(phc, sizeof(phc));
+        *err = true; *msg = safe_strdup("Argon2id hashing failed");
+        return vss_value_new_empty();
+    }
+    VSS_Value res = vss_value_new_string(phc);
+    vss_secure_zero(phc, sizeof(phc));
+    return res;
+}
+
+static VSS_Value builtin_crypto_argon2id_verify(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__crypto_argon2id_verify expects password and phc_hash");
+        return vss_value_new_empty();
+    }
+    const char *pwd = args[0].as.string->chars;
+    const char *phc = args[1].as.string->chars;
+    return vss_value_new_bool(vss_argon2id_verify_password(pwd, strlen(pwd), phc));
+}
+
+static VSS_Value builtin_crypto_ct_equal(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__crypto_ct_equal expects two strings");
+        return vss_value_new_empty();
+    }
+    const char *a = args[0].as.string->chars;
+    const char *b = args[1].as.string->chars;
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return vss_value_new_bool(false);
+    return vss_value_new_bool(vss_ct_memeq((const uint8_t *)a, (const uint8_t *)b, la));
+}
+
+/* SecretBuffer Builtins (Phase 12 Priority 6) */
+static VSS_Value builtin_secret_new(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__secret_new expects byte length"); return vss_value_new_empty();
+    }
+    double sz_d = args[0].as.number;
+    if (!isfinite(sz_d) || sz_d < 0 || sz_d > 1048576) {
+        *err = true; *msg = safe_strdup("__secret_new size out of range (0..1048576)"); return vss_value_new_empty();
+    }
+    VSS_Value sb = vss_value_new_secret_buffer((size_t)sz_d);
+    if (!sb.as.buffer || !sb.as.buffer->data) {
+        vss_value_release(sb);
+        *err = true; *msg = safe_strdup("Out of memory in __secret_new"); return vss_value_new_empty();
+    }
+    return sb;
+}
+
+static VSS_Value builtin_secret_random(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__secret_random expects byte length"); return vss_value_new_empty();
+    }
+    double sz_d = args[0].as.number;
+    if (!isfinite(sz_d) || sz_d <= 0 || sz_d > 65536) {
+        *err = true; *msg = safe_strdup("__secret_random size out of range (1..65536)"); return vss_value_new_empty();
+    }
+    size_t sz = (size_t)sz_d;
+    VSS_Value sb = vss_value_new_secret_buffer(sz);
+    if (!sb.as.buffer || !sb.as.buffer->data || !vss_csprng(sb.as.buffer->data, sz)) {
+        vss_value_release(sb);
+        *err = true; *msg = safe_strdup("CSPRNG failure in __secret_random"); return vss_value_new_empty();
+    }
+    return sb;
+}
+
+static VSS_Value builtin_secret_from_hex(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__secret_from_hex expects hex string"); return vss_value_new_empty();
+    }
+    const char *hex = args[0].as.string->chars;
+    if (!hex) {
+        *err = true; *msg = safe_strdup("Invalid NULL hex string in __secret_from_hex"); return vss_value_new_empty();
+    }
+    size_t hlen = strlen(hex);
+    if (hlen % 2 != 0 || hlen > 2097152) {
+        *err = true; *msg = safe_strdup("Invalid hex length for __secret_from_hex"); return vss_value_new_empty();
+    }
+    size_t blen = hlen / 2;
+    VSS_Value sb = vss_value_new_secret_buffer(blen);
+    if (blen > 0 && !vss_hex_decode(hex, sb.as.buffer->data, blen)) {
+        vss_value_release(sb);
+        *err = true; *msg = safe_strdup("Invalid hex characters in __secret_from_hex"); return vss_value_new_empty();
+    }
+    return sb;
+}
+
+static VSS_Value builtin_secret_to_hex(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER || !args[0].as.buffer->is_secret) {
+        *err = true; *msg = safe_strdup("__secret_to_hex expects SecretBuffer"); return vss_value_new_empty();
+    }
+    VSS_ValBuffer *b = args[0].as.buffer;
+    if (b->size == 0) return vss_value_new_string("");
+    char *hex = (char *)malloc(b->size * 2 + 1);
+    if (!hex) {
+        *err = true; *msg = safe_strdup("OOM in __secret_to_hex"); return vss_value_new_empty();
+    }
+    vss_hex_encode(b->data, b->size, hex);
+    VSS_Value res = vss_value_new_string(hex);
+    vss_secure_zero(hex, b->size * 2 + 1);
+    free(hex);
+    return res;
+}
+
+static VSS_Value builtin_secret_wipe(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER || !args[0].as.buffer->is_secret) {
+        *err = true; *msg = safe_strdup("__secret_wipe expects SecretBuffer"); return vss_value_new_empty();
+    }
+    VSS_ValBuffer *b = args[0].as.buffer;
+    if (b->data && b->capacity > 0) {
+        vss_secure_zero(b->data, b->capacity);
+    }
+    b->size = 0;
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_secret_len(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER || !args[0].as.buffer->is_secret) {
+        *err = true; *msg = safe_strdup("__secret_len expects SecretBuffer"); return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)args[0].as.buffer->size);
+}
+
+static VSS_Value builtin_secret_ct_equal(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_BUFFER || args[1].type != VSS_VAL_BUFFER ||
+        !args[0].as.buffer->is_secret || !args[1].as.buffer->is_secret) {
+        *err = true; *msg = safe_strdup("__secret_ct_equal expects two SecretBuffers"); return vss_value_new_empty();
+    }
+    VSS_ValBuffer *a = args[0].as.buffer;
+    VSS_ValBuffer *b = args[1].as.buffer;
+    if (a->size != b->size) return vss_value_new_bool(false);
+    return vss_value_new_bool(vss_ct_memeq(a->data, b->data, a->size));
 }
 
 static VSS_Value builtin_pqc_kem_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
     (void)arg_count; (void)args;
     uint8_t pk[VSS_MLKEM768_PK_BYTES], sk[VSS_MLKEM768_SK_BYTES];
     if (!vss_mlkem768_keygen(pk, sk)) {
+        vss_secure_zero(sk, sizeof(sk));
         *err = true; *msg = safe_strdup("ML-KEM-768 keygen failed"); return vss_value_new_empty();
     }
     char *pk_hex = (char *)malloc(VSS_MLKEM768_PK_BYTES * 2 + 1);
     char *sk_hex = (char *)malloc(VSS_MLKEM768_SK_BYTES * 2 + 1);
+    if (!pk_hex || !sk_hex) {
+        free(pk_hex); free(sk_hex);
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("OOM in ML-KEM-768 keygen"); return vss_value_new_empty();
+    }
     vss_hex_encode(pk, VSS_MLKEM768_PK_BYTES, pk_hex);
     vss_hex_encode(sk, VSS_MLKEM768_SK_BYTES, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
     VSS_Value m = vss_value_new_map();
     pqc_map_set_str(m.as.map, "public_key", pk_hex);
     pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, VSS_MLKEM768_SK_BYTES * 2 + 1);
     free(pk_hex); free(sk_hex);
     return m;
 }
@@ -2926,15 +3638,22 @@ static VSS_Value builtin_pqc_kem_encaps(size_t arg_count, VSS_Value *args, bool 
         *err = true; *msg = safe_strdup("Invalid ML-KEM-768 public_key hex"); return vss_value_new_empty();
     }
     if (!vss_mlkem768_encaps(ct, ss, pk)) {
+        vss_secure_zero(ss, sizeof(ss));
         *err = true; *msg = safe_strdup("ML-KEM-768 encaps failed"); return vss_value_new_empty();
     }
     char *ct_hex = (char *)malloc(VSS_MLKEM768_CT_BYTES * 2 + 1);
+    if (!ct_hex) {
+        vss_secure_zero(ss, sizeof(ss));
+        *err = true; *msg = safe_strdup("OOM in ML-KEM-768 encaps"); return vss_value_new_empty();
+    }
     char ss_hex[VSS_MLKEM768_SS_BYTES * 2 + 1];
     vss_hex_encode(ct, VSS_MLKEM768_CT_BYTES, ct_hex);
     vss_hex_encode(ss, VSS_MLKEM768_SS_BYTES, ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
     VSS_Value m = vss_value_new_map();
     pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
     pqc_map_set_str(m.as.map, "shared_secret", ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
     free(ct_hex);
     return m;
 }
@@ -2946,26 +3665,38 @@ static VSS_Value builtin_pqc_kem_decaps(size_t arg_count, VSS_Value *args, bool 
     uint8_t ct[VSS_MLKEM768_CT_BYTES], sk[VSS_MLKEM768_SK_BYTES], ss[VSS_MLKEM768_SS_BYTES];
     if (!vss_hex_decode(args[0].as.string->chars, ct, VSS_MLKEM768_CT_BYTES) ||
         !vss_hex_decode(args[1].as.string->chars, sk, VSS_MLKEM768_SK_BYTES)) {
+        vss_secure_zero(sk, sizeof(sk));
         *err = true; *msg = safe_strdup("Invalid ML-KEM-768 ciphertext or secret_key hex"); return vss_value_new_empty();
     }
-    vss_mlkem768_decaps(ss, ct, sk);
+    bool ok = vss_mlkem768_decaps(ss, ct, sk);
+    vss_secure_zero(sk, sizeof(sk));
+    if (!ok) {
+        vss_secure_zero(ss, sizeof(ss));
+        *err = true; *msg = safe_strdup("ML-KEM-768 decaps failed"); return vss_value_new_empty();
+    }
     char ss_hex[VSS_MLKEM768_SS_BYTES * 2 + 1];
     vss_hex_encode(ss, VSS_MLKEM768_SS_BYTES, ss_hex);
-    return vss_value_new_string(ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
+    VSS_Value res = vss_value_new_string(ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
+    return res;
 }
 
 static VSS_Value builtin_pqc_sign_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
     (void)arg_count; (void)args;
     uint8_t pk[VSS_PQSIG_PK_BYTES], sk[VSS_PQSIG_SK_BYTES];
     if (!vss_pqsig_keygen(pk, sk)) {
+        vss_secure_zero(sk, sizeof(sk));
         *err = true; *msg = safe_strdup("PQ signature keygen failed"); return vss_value_new_empty();
     }
     char pk_hex[VSS_PQSIG_PK_BYTES * 2 + 1], sk_hex[VSS_PQSIG_SK_BYTES * 2 + 1];
     vss_hex_encode(pk, VSS_PQSIG_PK_BYTES, pk_hex);
     vss_hex_encode(sk, VSS_PQSIG_SK_BYTES, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
     VSS_Value m = vss_value_new_map();
     pqc_map_set_str(m.as.map, "public_key", pk_hex);
     pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, sizeof(sk_hex));
     return m;
 }
 
@@ -2975,13 +3706,19 @@ static VSS_Value builtin_pqc_sign(size_t arg_count, VSS_Value *args, bool *err, 
     }
     uint8_t sk[VSS_PQSIG_SK_BYTES];
     if (!vss_hex_decode(args[1].as.string->chars, sk, VSS_PQSIG_SK_BYTES)) {
+        vss_secure_zero(sk, sizeof(sk));
         *err = true; *msg = safe_strdup("Invalid PQ signing secret_key hex"); return vss_value_new_empty();
     }
     uint8_t *sig = (uint8_t *)malloc(VSS_PQSIG_SIG_BYTES);
     char *sig_hex = (char *)malloc(VSS_PQSIG_SIG_BYTES * 2 + 1);
-    if (!sig || !sig_hex) { free(sig); free(sig_hex); *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty(); }
+    if (!sig || !sig_hex) {
+        free(sig); free(sig_hex); vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
     const char *m = args[0].as.string->chars;
-    if (!vss_pqsig_sign(sig, (const uint8_t *)m, strlen(m), sk)) {
+    bool ok = vss_pqsig_sign(sig, (const uint8_t *)m, strlen(m), sk);
+    vss_secure_zero(sk, sizeof(sk));
+    if (!ok) {
         free(sig); free(sig_hex); *err = true; *msg = safe_strdup("PQ sign failed"); return vss_value_new_empty();
     }
     vss_hex_encode(sig, VSS_PQSIG_SIG_BYTES, sig_hex);
@@ -3062,16 +3799,576 @@ static VSS_Value builtin_pqc_decrypt(size_t arg_count, VSS_Value *args, bool *er
     }
     const char *aad = (arg_count >= 5 && args[4].type == VSS_VAL_STRING) ? args[4].as.string->chars : "";
     bool ok = vss_pqaead_decrypt(key, nonce, ct, ct_len, (const uint8_t *)aad, strlen(aad), tag, (uint8_t *)pt);
+    vss_secure_zero(key, sizeof(key));
     free(ct);
     if (!ok) {
+        vss_secure_zero(pt, ct_len + 1);
         free(pt);
         *err = true; *msg = safe_strdup("PQ AEAD authentication tag verification failed");
         return vss_value_new_empty();
     }
     pt[ct_len] = '\0';
     VSS_Value res = vss_value_new_string(pt);
+    vss_secure_zero(pt, ct_len + 1);
     free(pt);
     return res;
+}
+
+static VSS_Value builtin_crypto_sha384(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("sha384 expects text string"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t digest[48];
+    char hex[97];
+    vss_sha384((const uint8_t *)text, strlen(text), digest);
+    vss_hex_encode(digest, 48, hex);
+    return vss_value_new_string(hex);
+}
+
+static VSS_Value builtin_crypto_sha512(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("sha512 expects text string"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t digest[64];
+    char hex[129];
+    vss_sha512((const uint8_t *)text, strlen(text), digest);
+    vss_hex_encode(digest, 64, hex);
+    return vss_value_new_string(hex);
+}
+
+static VSS_Value builtin_crypto_shake128(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("shake128 expects (text, out_bytes)"); return vss_value_new_empty();
+    }
+    int out_len = (int)args[1].as.number;
+    if (out_len <= 0 || out_len > 4096) {
+        *err = true; *msg = safe_strdup("shake128 out_bytes must be 1..4096"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t *out = (uint8_t *)malloc((size_t)out_len);
+    char *hex = (char *)malloc((size_t)out_len * 2 + 1);
+    if (!out || !hex) { free(out); free(hex); *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty(); }
+    vss_shake128((const uint8_t *)text, strlen(text), out, (size_t)out_len);
+    vss_hex_encode(out, (size_t)out_len, hex);
+    VSS_Value res = vss_value_new_string(hex);
+    free(out); free(hex);
+    return res;
+}
+
+static VSS_Value builtin_crypto_shake256(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("shake256 expects (text, out_bytes)"); return vss_value_new_empty();
+    }
+    int out_len = (int)args[1].as.number;
+    if (out_len <= 0 || out_len > 4096) {
+        *err = true; *msg = safe_strdup("shake256 out_bytes must be 1..4096"); return vss_value_new_empty();
+    }
+    const char *text = args[0].as.string->chars;
+    uint8_t *out = (uint8_t *)malloc((size_t)out_len);
+    char *hex = (char *)malloc((size_t)out_len * 2 + 1);
+    if (!out || !hex) { free(out); free(hex); *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty(); }
+    vss_shake256((const uint8_t *)text, strlen(text), out, (size_t)out_len);
+    vss_hex_encode(out, (size_t)out_len, hex);
+    VSS_Value res = vss_value_new_string(hex);
+    free(out); free(hex);
+    return res;
+}
+
+static bool mlkem_sizes(int level, size_t *pk, size_t *sk, size_t *ct) {
+    if (level == 512) { *pk = VSS_MLKEM512_PK_BYTES; *sk = VSS_MLKEM512_SK_BYTES; *ct = VSS_MLKEM512_CT_BYTES; return true; }
+    if (level == 768) { *pk = VSS_MLKEM768_PK_BYTES; *sk = VSS_MLKEM768_SK_BYTES; *ct = VSS_MLKEM768_CT_BYTES; return true; }
+    if (level == 1024) { *pk = VSS_MLKEM1024_PK_BYTES; *sk = VSS_MLKEM1024_SK_BYTES; *ct = VSS_MLKEM1024_CT_BYTES; return true; }
+    return false;
+}
+
+static VSS_Value builtin_pqc_mlkem_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_keygen expects level (512, 768, or 1024)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level (use 512, 768, or 1024)"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLKEM1024_PK_BYTES], sk[VSS_MLKEM1024_SK_BYTES];
+    if (!vss_mlkem_keygen(level, pk, sk)) {
+        *err = true; *msg = safe_strdup("ML-KEM keygen failed"); return vss_value_new_empty();
+    }
+    char *pk_hex = (char *)malloc(pk_len * 2 + 1);
+    char *sk_hex = (char *)malloc(sk_len * 2 + 1);
+    vss_hex_encode(pk, pk_len, pk_hex);
+    vss_hex_encode(sk, sk_len, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, sk_len * 2 + 1);
+    free(pk_hex); free(sk_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_mlkem_encaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_encaps expects (level, public_key_hex)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLKEM1024_PK_BYTES], ct[VSS_MLKEM1024_CT_BYTES], ss[32];
+    if (!vss_hex_decode(args[1].as.string->chars, pk, pk_len)) {
+        *err = true; *msg = safe_strdup("Invalid ML-KEM public_key hex"); return vss_value_new_empty();
+    }
+    if (!vss_mlkem_encaps(level, ct, ss, pk)) {
+        *err = true; *msg = safe_strdup("ML-KEM encapsulation failed (invalid encapsulation key modulus)"); return vss_value_new_empty();
+    }
+    char *ct_hex = (char *)malloc(ct_len * 2 + 1);
+    char ss_hex[65];
+    vss_hex_encode(ct, ct_len, ct_hex);
+    vss_hex_encode(ss, 32, ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
+    pqc_map_set_str(m.as.map, "shared_secret", ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
+    free(ct_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_mlkem_decaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_decaps expects (level, ct_hex, sk_hex)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level"); return vss_value_new_empty();
+    }
+    uint8_t ct[VSS_MLKEM1024_CT_BYTES], sk[VSS_MLKEM1024_SK_BYTES], ss[32];
+    if (!vss_hex_decode(args[1].as.string->chars, ct, ct_len) ||
+        !vss_hex_decode(args[2].as.string->chars, sk, sk_len)) {
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Invalid ML-KEM ciphertext or secret_key hex"); return vss_value_new_empty();
+    }
+    bool ok = vss_mlkem_decaps(level, ss, ct, sk);
+    vss_secure_zero(sk, sizeof(sk));
+    if (!ok) {
+        *err = true; *msg = safe_strdup("ML-KEM decapsulation failed (invalid decapsulation key)"); return vss_value_new_empty();
+    }
+    char ss_hex[65];
+    vss_hex_encode(ss, 32, ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
+    VSS_Value res = vss_value_new_string(ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
+    return res;
+}
+
+static bool mldsa_sizes(int level, size_t *pk, size_t *sk, size_t *sig) {
+    if (level == 44) { *pk = VSS_MLDSA44_PK_BYTES; *sk = VSS_MLDSA44_SK_BYTES; *sig = VSS_MLDSA44_SIG_BYTES; return true; }
+    if (level == 65) { *pk = VSS_MLDSA65_PK_BYTES; *sk = VSS_MLDSA65_SK_BYTES; *sig = VSS_MLDSA65_SIG_BYTES; return true; }
+    if (level == 87) { *pk = VSS_MLDSA87_PK_BYTES; *sk = VSS_MLDSA87_SK_BYTES; *sig = VSS_MLDSA87_SIG_BYTES; return true; }
+    return false;
+}
+
+static VSS_Value builtin_pqc_mldsa_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pqc_mldsa_keygen expects level (44, 65, or 87)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, sig_len;
+    if (!mldsa_sizes(level, &pk_len, &sk_len, &sig_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-DSA level (use 44, 65, or 87)"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLDSA87_PK_BYTES], sk[VSS_MLDSA87_SK_BYTES];
+    if (!vss_mldsa_keygen(level, pk, sk)) {
+        *err = true; *msg = safe_strdup("ML-DSA keygen failed"); return vss_value_new_empty();
+    }
+    char *pk_hex = (char *)malloc(pk_len * 2 + 1);
+    char *sk_hex = (char *)malloc(sk_len * 2 + 1);
+    vss_hex_encode(pk, pk_len, pk_hex);
+    vss_hex_encode(sk, sk_len, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, sk_len * 2 + 1);
+    free(pk_hex); free(sk_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_mldsa_sign(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_mldsa_sign expects (level, message, secret_key_hex, [ctx])"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, sig_max;
+    if (!mldsa_sizes(level, &pk_len, &sk_len, &sig_max)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-DSA level"); return vss_value_new_empty();
+    }
+    uint8_t sk[VSS_MLDSA87_SK_BYTES], sig[VSS_MLDSA87_SIG_BYTES], rnd[32];
+    if (!vss_hex_decode(args[2].as.string->chars, sk, sk_len)) {
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Invalid ML-DSA secret_key hex"); return vss_value_new_empty();
+    }
+    const char *ctx = (arg_count >= 4 && args[3].type == VSS_VAL_STRING) ? args[3].as.string->chars : "";
+    size_t sig_len = 0;
+    if (!vss_csprng(rnd, 32) ||
+        !vss_mldsa_sign_internal(level, sig, &sig_len,
+                                 (const uint8_t *)args[1].as.string->chars, strlen(args[1].as.string->chars),
+                                 (const uint8_t *)ctx, strlen(ctx), rnd, sk)) {
+        vss_secure_zero(sk, sizeof(sk)); vss_secure_zero(rnd, sizeof(rnd));
+        *err = true; *msg = safe_strdup("ML-DSA sign failed"); return vss_value_new_empty();
+    }
+    vss_secure_zero(sk, sizeof(sk)); vss_secure_zero(rnd, sizeof(rnd));
+    char *sig_hex = (char *)malloc(sig_len * 2 + 1);
+    if (!sig_hex) {
+        *err = true; *msg = safe_strdup("OOM in ML-DSA sign"); return vss_value_new_empty();
+    }
+    vss_hex_encode(sig, sig_len, sig_hex);
+    VSS_Value res = vss_value_new_string(sig_hex);
+    free(sig_hex);
+    return res;
+}
+
+static VSS_Value builtin_pqc_mldsa_verify(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 4 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING ||
+        args[2].type != VSS_VAL_STRING || args[3].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_mldsa_verify expects (level, message, sig_hex, pk_hex, [ctx])"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, sig_len;
+    if (!mldsa_sizes(level, &pk_len, &sk_len, &sig_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-DSA level"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLDSA87_PK_BYTES], sig[VSS_MLDSA87_SIG_BYTES];
+    if (!vss_hex_decode(args[2].as.string->chars, sig, sig_len) ||
+        !vss_hex_decode(args[3].as.string->chars, pk, pk_len)) {
+        return vss_value_new_bool(false);
+    }
+    const char *ctx = (arg_count >= 5 && args[4].type == VSS_VAL_STRING) ? args[4].as.string->chars : "";
+    bool ok = vss_mldsa_verify(level, sig, sig_len,
+                               (const uint8_t *)args[1].as.string->chars, strlen(args[1].as.string->chars),
+                               (const uint8_t *)ctx, strlen(ctx), pk);
+    return vss_value_new_bool(ok);
+}
+
+static bool slhdsa_parse_param(const char *name, VSS_SlhDsaParam *out, size_t *sig_len) {
+    if (!name) return false;
+    if (strcmp(name, "shake-128s") == 0) { *out = VSS_SLHDSA_SHAKE_128S; *sig_len = VSS_SLHDSA_SHAKE_128S_SIG_BYTES; return true; }
+    if (strcmp(name, "shake-128f") == 0) { *out = VSS_SLHDSA_SHAKE_128F; *sig_len = VSS_SLHDSA_SHAKE_128F_SIG_BYTES; return true; }
+    if (strcmp(name, "sha2-128s") == 0)  { *out = VSS_SLHDSA_SHA2_128S;  *sig_len = VSS_SLHDSA_SHAKE_128S_SIG_BYTES; return true; }
+    if (strcmp(name, "sha2-128f") == 0)  { *out = VSS_SLHDSA_SHA2_128F;  *sig_len = VSS_SLHDSA_SHAKE_128F_SIG_BYTES; return true; }
+    return false;
+}
+
+static VSS_Value builtin_pqc_slhdsa_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_slhdsa_keygen expects param name (shake-128s/128f, sha2-128s/128f)"); return vss_value_new_empty();
+    }
+    VSS_SlhDsaParam param; size_t sig_len;
+    if (!slhdsa_parse_param(args[0].as.string->chars, &param, &sig_len)) {
+        *err = true; *msg = safe_strdup("Unsupported SLH-DSA parameter set"); return vss_value_new_empty();
+    }
+    uint8_t pk[32], sk[64];
+    if (!vss_slhdsa_keygen(param, pk, sk)) {
+        *err = true; *msg = safe_strdup("SLH-DSA keygen failed"); return vss_value_new_empty();
+    }
+    char pk_hex[65], sk_hex[129];
+    vss_hex_encode(pk, 32, pk_hex);
+    vss_hex_encode(sk, 64, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, sizeof(sk_hex));
+    return m;
+}
+
+static VSS_Value builtin_pqc_slhdsa_sign(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 3 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_slhdsa_sign expects (param, message, sk_hex, [ctx])"); return vss_value_new_empty();
+    }
+    VSS_SlhDsaParam param; size_t sig_max;
+    if (!slhdsa_parse_param(args[0].as.string->chars, &param, &sig_max)) {
+        *err = true; *msg = safe_strdup("Unsupported SLH-DSA parameter set"); return vss_value_new_empty();
+    }
+    uint8_t sk[64], addrnd[16];
+    if (!vss_hex_decode(args[2].as.string->chars, sk, 64)) {
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Invalid SLH-DSA secret_key hex"); return vss_value_new_empty();
+    }
+    uint8_t *sig = (uint8_t *)malloc(sig_max);
+    if (!sig) { vss_secure_zero(sk, 64); *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty(); }
+    const char *ctx = (arg_count >= 4 && args[3].type == VSS_VAL_STRING) ? args[3].as.string->chars : "";
+    size_t sig_len = 0;
+    if (!vss_csprng(addrnd, 16) ||
+        !vss_slhdsa_sign_internal(param, sig, &sig_len,
+                                  (const uint8_t *)args[1].as.string->chars, strlen(args[1].as.string->chars),
+                                  (const uint8_t *)ctx, strlen(ctx), addrnd, sk)) {
+        free(sig); vss_secure_zero(sk, 64); vss_secure_zero(addrnd, 16);
+        *err = true; *msg = safe_strdup("SLH-DSA sign failed"); return vss_value_new_empty();
+    }
+    vss_secure_zero(sk, 64); vss_secure_zero(addrnd, 16);
+    char *sig_hex = (char *)malloc(sig_len * 2 + 1);
+    if (!sig_hex) {
+        free(sig);
+        *err = true; *msg = safe_strdup("OOM in SLH-DSA sign"); return vss_value_new_empty();
+    }
+    vss_hex_encode(sig, sig_len, sig_hex);
+    free(sig);
+    VSS_Value res = vss_value_new_string(sig_hex);
+    free(sig_hex);
+    return res;
+}
+
+static VSS_Value builtin_pqc_slhdsa_verify(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 4 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING ||
+        args[2].type != VSS_VAL_STRING || args[3].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_slhdsa_verify expects (param, message, sig_hex, pk_hex, [ctx])"); return vss_value_new_empty();
+    }
+    VSS_SlhDsaParam param; size_t sig_len;
+    if (!slhdsa_parse_param(args[0].as.string->chars, &param, &sig_len)) {
+        *err = true; *msg = safe_strdup("Unsupported SLH-DSA parameter set"); return vss_value_new_empty();
+    }
+    uint8_t pk[32];
+    uint8_t *sig = (uint8_t *)malloc(sig_len);
+    if (!sig) { *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty(); }
+    if (!vss_hex_decode(args[2].as.string->chars, sig, sig_len) ||
+        !vss_hex_decode(args[3].as.string->chars, pk, 32)) {
+        free(sig);
+        return vss_value_new_bool(false);
+    }
+    const char *ctx = (arg_count >= 5 && args[4].type == VSS_VAL_STRING) ? args[4].as.string->chars : "";
+    bool ok = vss_slhdsa_verify(param, sig, sig_len,
+                                (const uint8_t *)args[1].as.string->chars, strlen(args[1].as.string->chars),
+                                (const uint8_t *)ctx, strlen(ctx), pk);
+    free(sig);
+    return vss_value_new_bool(ok);
+}
+
+static VSS_Value builtin_pqc_hybrid_keygen(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args;
+    uint8_t pk[VSS_HYBRID_PK_BYTES], sk[VSS_HYBRID_SK_BYTES];
+    if (!vss_hybrid_kem_keygen(pk, sk)) {
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Hybrid KEM keygen failed"); return vss_value_new_empty();
+    }
+    char *pk_hex = (char *)malloc(VSS_HYBRID_PK_BYTES * 2 + 1);
+    char *sk_hex = (char *)malloc(VSS_HYBRID_SK_BYTES * 2 + 1);
+    if (!pk_hex || !sk_hex) {
+        free(pk_hex); free(sk_hex);
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("OOM in Hybrid KEM keygen"); return vss_value_new_empty();
+    }
+    vss_hex_encode(pk, VSS_HYBRID_PK_BYTES, pk_hex);
+    vss_hex_encode(sk, VSS_HYBRID_SK_BYTES, sk_hex);
+    vss_secure_zero(sk, sizeof(sk));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    pqc_map_set_str(m.as.map, "secret_key", sk_hex);
+    vss_secure_zero(sk_hex, VSS_HYBRID_SK_BYTES * 2 + 1);
+    free(pk_hex); free(sk_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_hybrid_encaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_hybrid_encaps expects public_key_hex"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_HYBRID_PK_BYTES], ct[VSS_HYBRID_CT_BYTES], ss[32];
+    if (!vss_hex_decode(args[0].as.string->chars, pk, VSS_HYBRID_PK_BYTES)) {
+        *err = true; *msg = safe_strdup("Invalid Hybrid public_key hex"); return vss_value_new_empty();
+    }
+    if (!vss_hybrid_kem_encaps(ct, ss, pk)) {
+        vss_secure_zero(ss, sizeof(ss));
+        *err = true; *msg = safe_strdup("Hybrid KEM encapsulation failed"); return vss_value_new_empty();
+    }
+    char *ct_hex = (char *)malloc(VSS_HYBRID_CT_BYTES * 2 + 1);
+    if (!ct_hex) {
+        vss_secure_zero(ss, sizeof(ss));
+        *err = true; *msg = safe_strdup("OOM in Hybrid KEM encaps"); return vss_value_new_empty();
+    }
+    char ss_hex[65];
+    vss_hex_encode(ct, VSS_HYBRID_CT_BYTES, ct_hex);
+    vss_hex_encode(ss, 32, ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
+    pqc_map_set_str(m.as.map, "shared_secret", ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
+    free(ct_hex);
+    return m;
+}
+
+static VSS_Value builtin_pqc_hybrid_decaps(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_hybrid_decaps expects (ct_hex, sk_hex)"); return vss_value_new_empty();
+    }
+    uint8_t ct[VSS_HYBRID_CT_BYTES], sk[VSS_HYBRID_SK_BYTES], ss[32];
+    if (!vss_hex_decode(args[0].as.string->chars, ct, VSS_HYBRID_CT_BYTES) ||
+        !vss_hex_decode(args[1].as.string->chars, sk, VSS_HYBRID_SK_BYTES)) {
+        vss_secure_zero(sk, sizeof(sk));
+        *err = true; *msg = safe_strdup("Invalid Hybrid ciphertext or secret_key hex"); return vss_value_new_empty();
+    }
+    bool ok = vss_hybrid_kem_decaps(ss, ct, sk);
+    vss_secure_zero(sk, sizeof(sk));
+    if (!ok) {
+        vss_secure_zero(ss, sizeof(ss));
+        *err = true; *msg = safe_strdup("Hybrid KEM decapsulation failed"); return vss_value_new_empty();
+    }
+    char ss_hex[65];
+    vss_hex_encode(ss, 32, ss_hex);
+    vss_secure_zero(ss, sizeof(ss));
+    VSS_Value res = vss_value_new_string(ss_hex);
+    vss_secure_zero(ss_hex, sizeof(ss_hex));
+    return res;
+}
+
+/* SecretBuffer-native ML-KEM APIs (SB-01/SB-02: never materialize VSS_ValString secrets) */
+static VSS_Value builtin_pqc_mlkem_keygen_secret(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_keygen_secret expects level (512, 768, or 1024)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLKEM1024_PK_BYTES];
+    VSS_Value sk_sb = vss_value_new_secret_buffer(sk_len);
+    if (!sk_sb.as.buffer || !sk_sb.as.buffer->data || !vss_mlkem_keygen(level, pk, sk_sb.as.buffer->data)) {
+        vss_value_release(sk_sb);
+        *err = true; *msg = safe_strdup("ML-KEM secret keygen failed"); return vss_value_new_empty();
+    }
+    char *pk_hex = (char *)malloc(pk_len * 2 + 1);
+    if (!pk_hex) {
+        vss_value_release(sk_sb);
+        *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty();
+    }
+    vss_hex_encode(pk, pk_len, pk_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "public_key", pk_hex);
+    free(pk_hex);
+    VSS_ValMap *mm = m.as.map;
+    mm->entries = realloc(mm->entries, sizeof(VSS_ValMapEntry) * (mm->count + 1));
+    mm->entries[mm->count].key = safe_strdup("secret_key");
+    mm->entries[mm->count].value = sk_sb;
+    vss_value_retain(sk_sb);
+    mm->count++;
+    vss_value_release(sk_sb);
+    return m;
+}
+
+static VSS_Value builtin_pqc_mlkem_encaps_secret(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_encaps_secret expects (level, public_key_hex)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len)) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level"); return vss_value_new_empty();
+    }
+    uint8_t pk[VSS_MLKEM1024_PK_BYTES], ct[VSS_MLKEM1024_CT_BYTES];
+    if (!vss_hex_decode(args[1].as.string->chars, pk, pk_len)) {
+        *err = true; *msg = safe_strdup("Invalid ML-KEM public_key hex"); return vss_value_new_empty();
+    }
+    VSS_Value ss_sb = vss_value_new_secret_buffer(32);
+    if (!ss_sb.as.buffer || !ss_sb.as.buffer->data || !vss_mlkem_encaps(level, ct, ss_sb.as.buffer->data, pk)) {
+        vss_value_release(ss_sb);
+        *err = true; *msg = safe_strdup("ML-KEM encaps_secret failed"); return vss_value_new_empty();
+    }
+    char *ct_hex = (char *)malloc(ct_len * 2 + 1);
+    if (!ct_hex) {
+        vss_value_release(ss_sb);
+        *err = true; *msg = safe_strdup("OOM"); return vss_value_new_empty();
+    }
+    vss_hex_encode(ct, ct_len, ct_hex);
+    VSS_Value m = vss_value_new_map();
+    pqc_map_set_str(m.as.map, "ciphertext", ct_hex);
+    free(ct_hex);
+    VSS_ValMap *mm = m.as.map;
+    mm->entries = realloc(mm->entries, sizeof(VSS_ValMapEntry) * (mm->count + 1));
+    mm->entries[mm->count].key = safe_strdup("shared_secret");
+    mm->entries[mm->count].value = ss_sb;
+    vss_value_retain(ss_sb);
+    mm->count++;
+    vss_value_release(ss_sb);
+    return m;
+}
+
+static VSS_Value builtin_pqc_mlkem_decaps_secret(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_STRING ||
+        args[2].type != VSS_VAL_BUFFER || !args[2].as.buffer->is_secret) {
+        *err = true; *msg = safe_strdup("__pqc_mlkem_decaps_secret expects (level, ct_hex, sk_secret_buf)"); return vss_value_new_empty();
+    }
+    int level = (int)args[0].as.number;
+    size_t pk_len, sk_len, ct_len;
+    if (!mlkem_sizes(level, &pk_len, &sk_len, &ct_len) || args[2].as.buffer->size != sk_len) {
+        *err = true; *msg = safe_strdup("Unsupported ML-KEM level or secret_key size mismatch"); return vss_value_new_empty();
+    }
+    uint8_t ct[VSS_MLKEM1024_CT_BYTES];
+    if (!vss_hex_decode(args[1].as.string->chars, ct, ct_len)) {
+        *err = true; *msg = safe_strdup("Invalid ML-KEM ciphertext hex"); return vss_value_new_empty();
+    }
+    VSS_Value ss_sb = vss_value_new_secret_buffer(32);
+    if (!ss_sb.as.buffer || !ss_sb.as.buffer->data ||
+        !vss_mlkem_decaps(level, ss_sb.as.buffer->data, ct, args[2].as.buffer->data)) {
+        vss_value_release(ss_sb);
+        *err = true; *msg = safe_strdup("ML-KEM decaps_secret failed"); return vss_value_new_empty();
+    }
+    return ss_sb;
+}
+
+static VSS_Value builtin_type(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__type expects 1 argument"); return vss_value_new_empty();
+    }
+    switch (args[0].type) {
+        case VSS_VAL_NUMBER: return vss_value_new_string("number");
+        case VSS_VAL_STRING: return vss_value_new_string("string");
+        case VSS_VAL_BOOL: return vss_value_new_string("bool");
+        case VSS_VAL_EMPTY: return vss_value_new_string("empty");
+        case VSS_VAL_LIST: return vss_value_new_string("list");
+        case VSS_VAL_MAP: return vss_value_new_string("map");
+        case VSS_VAL_BUFFER: return vss_value_new_string("buffer");
+        case VSS_VAL_INSTANCE: return vss_value_new_string("object");
+        case VSS_VAL_TASK:
+        case VSS_VAL_NATIVE:
+        case VSS_VAL_CLOSURE:
+        case VSS_VAL_FUNCTION: return vss_value_new_string("task");
+        default: return vss_value_new_string("unknown");
+    }
+}
+
+static VSS_Value builtin_map_keys(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("__map_keys expects a map"); return vss_value_new_empty();
+    }
+    VSS_Value list = vss_value_new_list();
+    VSS_ValMap *m = args[0].as.map;
+    for (size_t i = 0; i < m->count; i++) {
+        VSS_Value k = vss_value_new_string(m->entries[i].key);
+        vss_val_list_append(list.as.list, k);
+    }
+    return list;
+}
+
+static VSS_Value builtin_to_number(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__to_number expects 1 argument"); return vss_value_new_empty();
+    }
+    if (args[0].type == VSS_VAL_NUMBER) return args[0];
+    if (args[0].type == VSS_VAL_BOOL) return vss_value_new_number(args[0].as.boolean ? 1.0 : 0.0);
+    if (args[0].type == VSS_VAL_STRING) {
+        char *endp = NULL;
+        double val = strtod(args[0].as.string->chars, &endp);
+        if (endp == args[0].as.string->chars) return vss_value_new_number(0.0);
+        return vss_value_new_number(val);
+    }
+    return vss_value_new_number(0.0);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3080,6 +4377,9 @@ static VSS_Value builtin_pqc_decrypt(size_t arg_count, VSS_Value *args, bool *er
 void vss_register_builtins(VSS_Env *env) {
     ensure_threading_init();
     vss_env_define(env, "__size", vss_value_new_native(builtin_size));
+    vss_env_define(env, "__type", vss_value_new_native(builtin_type));
+    vss_env_define(env, "__map_keys", vss_value_new_native(builtin_map_keys));
+    vss_env_define(env, "__to_number", vss_value_new_native(builtin_to_number));
     vss_env_define(env, "__exists", vss_value_new_native(builtin_exists));
     vss_env_define(env, "__read", vss_value_new_native(builtin_read));
     vss_env_define(env, "__write", vss_value_new_native(builtin_write));
@@ -3123,6 +4423,8 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__db_open", vss_value_new_native(builtin_db_open));
     vss_env_define(env, "__db_execute", vss_value_new_native(builtin_db_execute));
     vss_env_define(env, "__db_query", vss_value_new_native(builtin_db_query));
+    vss_env_define(env, "__db_execute_params", vss_value_new_native(builtin_db_execute_params));
+    vss_env_define(env, "__db_query_params", vss_value_new_native(builtin_db_query_params));
 
     // Time
     vss_env_define(env, "__time_now", vss_value_new_native(builtin_time_now));
@@ -3220,6 +4522,16 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__crypto_sha3_256", vss_value_new_native(builtin_crypto_sha3_256));
     vss_env_define(env, "__crypto_sha3_512", vss_value_new_native(builtin_crypto_sha3_512));
     vss_env_define(env, "__crypto_random_hex", vss_value_new_native(builtin_crypto_random_hex));
+    vss_env_define(env, "__crypto_argon2id_hash", vss_value_new_native(builtin_crypto_argon2id_hash));
+    vss_env_define(env, "__crypto_argon2id_verify", vss_value_new_native(builtin_crypto_argon2id_verify));
+    vss_env_define(env, "__crypto_ct_equal", vss_value_new_native(builtin_crypto_ct_equal));
+    vss_env_define(env, "__secret_new", vss_value_new_native(builtin_secret_new));
+    vss_env_define(env, "__secret_random", vss_value_new_native(builtin_secret_random));
+    vss_env_define(env, "__secret_from_hex", vss_value_new_native(builtin_secret_from_hex));
+    vss_env_define(env, "__secret_to_hex", vss_value_new_native(builtin_secret_to_hex));
+    vss_env_define(env, "__secret_wipe", vss_value_new_native(builtin_secret_wipe));
+    vss_env_define(env, "__secret_len", vss_value_new_native(builtin_secret_len));
+    vss_env_define(env, "__secret_ct_equal", vss_value_new_native(builtin_secret_ct_equal));
     vss_env_define(env, "__pqc_kem_keygen", vss_value_new_native(builtin_pqc_kem_keygen));
     vss_env_define(env, "__pqc_kem_encaps", vss_value_new_native(builtin_pqc_kem_encaps));
     vss_env_define(env, "__pqc_kem_decaps", vss_value_new_native(builtin_pqc_kem_decaps));
@@ -3228,6 +4540,25 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__pqc_verify", vss_value_new_native(builtin_pqc_verify));
     vss_env_define(env, "__pqc_encrypt", vss_value_new_native(builtin_pqc_encrypt));
     vss_env_define(env, "__pqc_decrypt", vss_value_new_native(builtin_pqc_decrypt));
+    vss_env_define(env, "__crypto_sha384", vss_value_new_native(builtin_crypto_sha384));
+    vss_env_define(env, "__crypto_sha512", vss_value_new_native(builtin_crypto_sha512));
+    vss_env_define(env, "__crypto_shake128", vss_value_new_native(builtin_crypto_shake128));
+    vss_env_define(env, "__crypto_shake256", vss_value_new_native(builtin_crypto_shake256));
+    vss_env_define(env, "__pqc_mlkem_keygen", vss_value_new_native(builtin_pqc_mlkem_keygen));
+    vss_env_define(env, "__pqc_mlkem_encaps", vss_value_new_native(builtin_pqc_mlkem_encaps));
+    vss_env_define(env, "__pqc_mlkem_decaps", vss_value_new_native(builtin_pqc_mlkem_decaps));
+    vss_env_define(env, "__pqc_mlkem_keygen_secret", vss_value_new_native(builtin_pqc_mlkem_keygen_secret));
+    vss_env_define(env, "__pqc_mlkem_encaps_secret", vss_value_new_native(builtin_pqc_mlkem_encaps_secret));
+    vss_env_define(env, "__pqc_mlkem_decaps_secret", vss_value_new_native(builtin_pqc_mlkem_decaps_secret));
+    vss_env_define(env, "__pqc_mldsa_keygen", vss_value_new_native(builtin_pqc_mldsa_keygen));
+    vss_env_define(env, "__pqc_mldsa_sign", vss_value_new_native(builtin_pqc_mldsa_sign));
+    vss_env_define(env, "__pqc_mldsa_verify", vss_value_new_native(builtin_pqc_mldsa_verify));
+    vss_env_define(env, "__pqc_slhdsa_keygen", vss_value_new_native(builtin_pqc_slhdsa_keygen));
+    vss_env_define(env, "__pqc_slhdsa_sign", vss_value_new_native(builtin_pqc_slhdsa_sign));
+    vss_env_define(env, "__pqc_slhdsa_verify", vss_value_new_native(builtin_pqc_slhdsa_verify));
+    vss_env_define(env, "__pqc_hybrid_keygen", vss_value_new_native(builtin_pqc_hybrid_keygen));
+    vss_env_define(env, "__pqc_hybrid_encaps", vss_value_new_native(builtin_pqc_hybrid_encaps));
+    vss_env_define(env, "__pqc_hybrid_decaps", vss_value_new_native(builtin_pqc_hybrid_decaps));
 
     // Load VSS Standard Library
     static const char *stdlib_source =

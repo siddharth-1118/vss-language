@@ -612,13 +612,18 @@ static VSS_Expr *parse_postfix(VSS_Parser *parser) {
             VSS_Token op = parser->previous;
             VSS_Expr **args = NULL;
             size_t count = 0;
+            while (match(parser, VSS_TOKEN_NEWLINE));
             if (!check(parser, VSS_TOKEN_RIGHT_PAREN)) {
                 do {
+                    while (match(parser, VSS_TOKEN_NEWLINE));
+                    if (check(parser, VSS_TOKEN_RIGHT_PAREN)) break;
                     VSS_Expr *arg = parse_expression(parser);
                     args = realloc(args, sizeof(VSS_Expr*) * (count + 1));
                     args[count++] = arg;
+                    while (match(parser, VSS_TOKEN_NEWLINE));
                 } while (match(parser, VSS_TOKEN_COMMA));
             }
+            while (match(parser, VSS_TOKEN_NEWLINE));
             consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after arguments.");
             expr = tag_expr(vss_expr_new_call(expr, args, count, op.line, op.column),
                             expr ? expr->token_id : op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
@@ -915,7 +920,9 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
 
     if (match(parser, VSS_TOKEN_LEFT_PAREN)) {
         VSS_Token open_tok = parser->previous;
+        while (match(parser, VSS_TOKEN_NEWLINE));
         VSS_Expr *expr = parse_expression(parser);
+        while (match(parser, VSS_TOKEN_NEWLINE));
         consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after expression.");
         return tag_expr(expr, open_tok.id, open_tok.id, parser->previous.id);
     }

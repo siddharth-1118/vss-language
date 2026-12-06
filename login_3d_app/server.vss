@@ -1,0 +1,29 @@
+note =====================================================
+note Simple 3D Login Website (React-like Declarative VSS)
+note Run: .\vss.exe run login_3d_app/server.vss
+note =====================================================
+
+grab web
+grab orm
+grab auth
+grab ui
+
+orm.connect("login_3d_app/users.db")
+auth.setup()
+
+make home_html becomes ui.app("VSS 3D Login", [
+    ui.scene_3d([
+        ui.cube_3d(""),
+        ui.cube_3d(""),
+        ui.ring_3d()
+    ]),
+    ui.card_3d([
+        ui.brand("VSS Auth"),
+        ui.subtitle("Simple Declarative 3D Login in VSS"),
+        ui.auth_widget()
+    ])
+])
+
+web.get("/", { req -> send web.ok(home_html) })
+web.mount_auth(auth)
+web.serve(8080)

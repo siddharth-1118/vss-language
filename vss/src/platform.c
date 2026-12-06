@@ -77,9 +77,9 @@ VSS_Socket vss_socket_create(void) {
     VSS_Socket sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCKET) return VSS_INVALID_SOCKET;
     
-    // Set reuseaddr
+    // On Windows, SO_EXCLUSIVEADDRUSE prevents zombie processes from sharing the same port
     int opt = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+    setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
     return sock;
 }
 

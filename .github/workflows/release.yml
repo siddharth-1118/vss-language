@@ -1,299 +1,88 @@
-name: Release CI/CD
+name: Release VSS Binaries
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  # ─────────────────────────────────────────────────────────────────────────────
-  # BUILD JOBS – compile binaries for all platforms
-  # ─────────────────────────────────────────────────────────────────────────────
-  build:
-    name: Build (${{ matrix.label }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: linux-x64
-            archive: vss-linux-x64.tar.gz
-            exe: vss
-            arch_flag: ""
-
-          - os: macos-latest
-            label: macos-arm64
-            archive: vss-macos-arm64.tar.gz
-            exe: vss
-            arch_flag: "-arch arm64"
-
-          - os: macos-latest
-            label: macos-x64
-            archive: vss-macos-x64.tar.gz
-            exe: vss
-            arch_flag: "-arch x86_64"
-
-          - os: windows-latest
-            label: windows-x64
-            archive: vss-windows-x64.zip
-            exe: vss.exe
-            arch_flag: ""
-
+  build-macos:
+    runs-on: macos-latest
     steps:
-      # ── Checkout ─────────────────────────────────────────────────────────────
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # ── Extract version from tag ──────────────────────────────────────────────
-      - name: Extract version
-        id: version
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF#refs/tags/v}"
-          echo "VERSION=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Building VSS version: $TAG"
-
-      # ── Compiler setup (Linux) ────────────────────────────────────────────────
-      - name: Set up GCC (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y build-essential
-
-      # ── Compiler setup (Windows via MSYS2) ───────────────────────────────────
-      - name: Set up MSYS2 (Windows)
-        if: matrix.os == 'windows-latest'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: mingw64
-          install: mingw-w64-x86_64-gcc
-
-      # ── Compile: Unix ─────────────────────────────────────────────────────────
-      - name: Compile VSS (Unix)
-        if: matrix.os != 'windows-latest'
+      - uses: actions/checkout@v4
+      - name: Build universal macOS binary (arm64 + x86_64)
         run: |
           cd vss
-          make clean
-          make VERSION=${{ steps.version.outputs.VERSION }} BUILD_TYPE=Release CFLAGS="-std=c11 -Wall -Wextra -pedantic -g ${{ matrix.arch_flag }}"
-
-      # ── Compile: Windows ──────────────────────────────────────────────────────
-      - name: Compile VSS (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: msys2 {0}
-        run: |
-          cd vss
-          gcc -std=c11 -Wall -Wextra -pedantic \
-            -DVSS_VERSION_STRING=\"${{ steps.version.outputs.VERSION }}\" \
-            -DVSS_BUILD_TYPE=\"Release\" \
-            -Iinclude \
-            src/main.c src/token.c src/lexer.c src/ast.c src/value.c \
-            src/env.c src/parser.c src/interpreter.c src/semantic.c src/chunk.c \
-            src/object.c src/compiler.c src/vm.c src/cli.c src/platform.c \
-            src/json.c src/builtins.c \
-            -lws2_32 -o vss.exe
-
-      # ── Smoke test ────────────────────────────────────────────────────────────
-      - name: Smoke test binary (Unix)
-        if: matrix.os != 'windows-latest'
-        run: |
-          ./vss/vss version
-          ./vss/vss vss/examples/hello.vss
-
-      - name: Smoke test binary (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: msys2 {0}
-        run: |
-          ./vss/vss.exe version
-
-      # ── Assemble release folder ───────────────────────────────────────────────
-      - name: Assemble release folder (Unix)
-        if: matrix.os != 'windows-latest'
-        run: |
-          DIST="vss-${{ matrix.label }}"
-          mkdir -p "$DIST/stdlib" "$DIST/packages" "$DIST/examples"
-
-          cp vss/vss                "$DIST/vss"
-          cp README.md              "$DIST/README.md"     2>/dev/null || echo "No README.md at root"
-          cp LICENSE                "$DIST/LICENSE"       2>/dev/null || echo "No LICENSE"
-          cp CHANGELOG.md           "$DIST/CHANGELOG.md"  2>/dev/null || echo "No CHANGELOG"
-          cp vss/stdlib/*.vss       "$DIST/stdlib/"       2>/dev/null || true
-          cp vss/packages/*.vss     "$DIST/packages/"     2>/dev/null || true
-          cp vss/examples/*.vss     "$DIST/examples/"     2>/dev/null || true
-
-          chmod +x "$DIST/vss"
-          echo "=== Release folder contents ==="
-          find "$DIST" -type f
-
-      - name: Assemble release folder (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          $dist = "vss-windows-x64"
-          New-Item -ItemType Directory -Force -Path "$dist/stdlib","$dist/packages","$dist/examples" | Out-Null
-
-          Copy-Item "vss/vss.exe"     "$dist/vss.exe"
-          if (Test-Path "README.md")    { Copy-Item "README.md"   "$dist/README.md" }
-          if (Test-Path "LICENSE")      { Copy-Item "LICENSE"     "$dist/LICENSE" }
-          if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "$dist/CHANGELOG.md" }
-          Get-ChildItem "vss/stdlib"   -Filter *.vss -ErrorAction SilentlyContinue | Copy-Item -Destination "$dist/stdlib/"
-          Get-ChildItem "vss/packages" -Filter *.vss -ErrorAction SilentlyContinue | Copy-Item -Destination "$dist/packages/"
-          Get-ChildItem "vss/examples" -Filter *.vss -ErrorAction SilentlyContinue | Copy-Item -Destination "$dist/examples/"
-
-          Write-Host "=== Release folder contents ==="
-          Get-ChildItem -Recurse "$dist"
-
-      # ── Compress archive ──────────────────────────────────────────────────────
-      - name: Compress archive (Unix tar.gz)
-        if: matrix.os != 'windows-latest'
-        run: |
-          tar -czf "${{ matrix.archive }}" "vss-${{ matrix.label }}"
-
-      - name: Compress archive (Windows zip)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "vss-windows-x64" -DestinationPath "${{ matrix.archive }}"
-
-      # ── Upload artifact ───────────────────────────────────────────────────────
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+          make CC=clang CFLAGS="-std=c99 -O2 -arch arm64 -arch x86_64"
+          cd ..
+          mkdir -p dist/vss-macos/packages
+          cp vss/vss dist/vss-macos/vss
+          chmod +x dist/vss-macos/vss
+          cp packages/*.vss dist/vss-macos/packages/
+          tar -czf vss-macos.tar.gz -C dist/vss-macos .
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
-          if-no-files-found: error
+          name: vss-macos
+          path: vss-macos.tar.gz
 
-  # ─────────────────────────────────────────────────────────────────────────────
-  # INSTALLER JOB – builds VSS-x.y.z-Setup.exe using Inno Setup
-  # ─────────────────────────────────────────────────────────────────────────────
-  installer:
-    name: Build Windows Installer
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # ── Extract version ───────────────────────────────────────────────────────
-      - name: Extract version
-        id: version
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF#refs/tags/v}"
-          echo "VERSION=$TAG" >> "$GITHUB_OUTPUT"
-
-      # ── Download the Windows binary artifact ──────────────────────────────────
-      - name: Download Windows zip artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: vss-windows-x64.zip
-          path: .
-
-      # ── Extract vss.exe from the zip into vss/ ─────────────────────────────
-      - name: Extract vss.exe
-        shell: pwsh
-        run: |
-          Expand-Archive -Path vss-windows-x64.zip -DestinationPath temp_extract -Force
-          Copy-Item temp_extract\vss-windows-x64\vss.exe vss\vss.exe -Force
-          Remove-Item temp_extract -Recurse -Force
-
-      # ── Install Inno Setup via Chocolatey ─────────────────────────────────────
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup --yes --no-progress
-
-      # ── Compile the installer ─────────────────────────────────────────────────
-      - name: Compile Inno Setup installer
-        shell: pwsh
-        run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          $sourceDir = $env:GITHUB_WORKSPACE
-          $version = "${{ steps.version.outputs.VERSION }}"
-          $iss = "packaging\windows\vss.iss"
-
-          Write-Host "Source dir: $sourceDir"
-          Write-Host "Version:    $version"
-
-          & $iscc /DSOURCEDIR="$sourceDir" /DVERSION="$version" $iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # ── Rename installer to include version in filename ───────────────────────
-      - name: Rename installer
-        shell: pwsh
-        run: |
-          $version = "${{ steps.version.outputs.VERSION }}"
-          $src = "VSS-$version-Setup.exe"
-          if (Test-Path $src) {
-            Write-Host "Installer built: $src"
-          } else {
-            Write-Error "Installer not found: $src"
-            exit 1
-          }
-
-      # ── Upload installer artifact ─────────────────────────────────────────────
-      - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: VSS-${{ steps.version.outputs.VERSION }}-Setup.exe
-          path: VSS-${{ steps.version.outputs.VERSION }}-Setup.exe
-          if-no-files-found: error
-
-  # ─────────────────────────────────────────────────────────────────────────────
-  # RELEASE JOB – runs only after all builds and installer pass
-  # ─────────────────────────────────────────────────────────────────────────────
-  release:
-    name: Publish GitHub Release
-    needs: [build, installer]
+  build-linux:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # ── Extract version ───────────────────────────────────────────────────────
-      - name: Extract version
-        id: version
-        shell: bash
+      - uses: actions/checkout@v4
+      - name: Build Linux x64 binary
         run: |
-          TAG="${GITHUB_REF#refs/tags/v}"
-          echo "VERSION=$TAG" >> "$GITHUB_OUTPUT"
-
-      # ── Download all artifacts ────────────────────────────────────────────────
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+          cd vss
+          make CC=gcc
+          cd ..
+          mkdir -p dist/vss-linux/packages
+          cp vss/vss dist/vss-linux/vss
+          chmod +x dist/vss-linux/vss
+          cp packages/*.vss dist/vss-linux/packages/
+          tar -czf vss-linux-x64.tar.gz -C dist/vss-linux .
+      - uses: actions/upload-artifact@v4
         with:
-          path: release-assets
+          name: vss-linux
+          path: vss-linux-x64.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Build Windows x64 binary
+        shell: cmd
+        run: |
+          cd vss
+          nmake /f Makefile.win
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\vss-win\packages -Force | Out-Null
+          Copy-Item vss\vss.exe dist\vss-win\vss.exe
+          Copy-Item packages\*.vss dist\vss-win\packages\
+          Compress-Archive -Path dist\vss-win\* -DestinationPath vss-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vss-windows
+          path: vss-windows-x64.zip
+
+  publish-release:
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
           merge-multiple: true
-
-      # ── List everything ───────────────────────────────────────────────────────
-      - name: List release assets
-        run: |
-          echo "=== Release assets ==="
-          ls -lh release-assets/
-
-      # ── Generate SHA256SUMS ───────────────────────────────────────────────────
-      - name: Generate SHA256SUMS
-        run: |
-          cd release-assets
-          sha256sum *.tar.gz *.zip *.exe > SHA256SUMS
-          cat SHA256SUMS
-
-      # ── Publish release ───────────────────────────────────────────────────────
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          draft: false
-          prerelease: false
           files: |
-            release-assets/vss-linux-x64.tar.gz
-            release-assets/vss-macos-arm64.tar.gz
-            release-assets/vss-macos-x64.tar.gz
-            release-assets/vss-windows-x64.zip
-            release-assets/VSS-${{ steps.version.outputs.VERSION }}-Setup.exe
-            release-assets/SHA256SUMS
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            artifacts/vss-macos.tar.gz
+            artifacts/vss-linux-x64.tar.gz
+            artifacts/vss-windows-x64.zip

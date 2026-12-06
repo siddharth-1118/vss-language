@@ -7,6 +7,7 @@ LDFLAGS = ws2_32.lib shell32.lib
 TARGET = vss.exe
 
 OBJS = src\ast.obj \
+       src\argon2id.obj \
        src\builtins.obj \
        src\chunk.obj \
        src\cli.obj \
@@ -21,6 +22,8 @@ OBJS = src\ast.obj \
        src\parser.obj \
        src\platform.obj \
        src\pqc.obj \
+       src\pqc_mldsa.obj \
+       src\pqc_slhdsa.obj \
        src\semantic.obj \
        src\token.obj \
        src\value.obj \
