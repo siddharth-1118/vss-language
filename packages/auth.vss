@@ -1,6 +1,84 @@
-note VSS Auth Package
+note VSS Auth Package (Phase 12 Security Hardened)
+note Uses RFC 9106 Argon2id with unique 16-byte CSPRNG salts, constant-time comparison,
+note parameterized SQL queries, strict session expiration, and safe legacy SHA3-256 migration.
 grab crypto
 grab orm
+
+make auth_m_cost becomes 19456
+make auth_t_cost becomes 2
+make auth_p_cost becomes 1
+make auth_session_ttl becomes 3600
+
+task configure needs m_cost becomes 19456, t_cost becomes 2, p_cost becomes 1, session_ttl becomes 3600
+    when m_cost below 8192
+        send no
+    finish
+    when t_cost below 1
+        send no
+    finish
+    when p_cost below 1
+        send no
+    finish
+    when session_ttl below 60
+        send no
+    finish
+    when m_cost above 262144
+        send no
+    finish
+    when t_cost above 20
+        send no
+    finish
+    when p_cost above 16
+        send no
+    finish
+    when session_ttl above 86400
+        send no
+    finish
+    auth_m_cost becomes m_cost
+    auth_t_cost becomes t_cost
+    auth_p_cost becomes p_cost
+    auth_session_ttl becomes session_ttl
+    send yes
+finish
+
+task _is_hex64 needs s
+    when __size(s) not_same_as 64
+        send no
+    finish
+    make hex_chars becomes "0123456789abcdefABCDEF"
+    make i becomes 0
+    during i below 64
+        make ch becomes __string_substring(s, i, i + 1)
+        when __string_find(hex_chars, ch) below 0
+            send no
+        finish
+        i becomes i + 1
+    finish
+    send yes
+finish
+
+task _parse_epoch needs s
+    make n becomes __size(s)
+    when n same_as 0
+        send -1
+    finish
+    make digits becomes "0123456789"
+    make acc becomes 0
+    make i becomes 0
+    during i below n
+        make ch becomes __string_substring(s, i, i + 1)
+        when ch same_as "."
+            send acc
+        finish
+        make d becomes __string_find(digits, ch)
+        when d below 0
+            send -1
+        finish
+        acc becomes acc * 10 + d
+        i becomes i + 1
+    finish
+    send acc
+finish
 
 task setup
     orm.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password_hash TEXT)")
@@ -8,38 +86,124 @@ task setup
 finish
 
 task register needs username, password
-    make hash becomes crypto.sha3_256(password)
+    when __size(username) same_as 0
+        send no
+    finish
+    when __size(password) same_as 0
+        send no
+    finish
+    when __size(username) above 256
+        send no
+    finish
+    when __size(password) above 1024
+        send no
+    finish
+    make existing becomes orm.query_params("SELECT username FROM users WHERE username = ?", [username])
+    when __size(existing) above 0
+        send no
+    finish
+    make hash becomes crypto.argon2id_hash(password, auth_m_cost, auth_t_cost, auth_p_cost)
     make keys becomes ["username", "password_hash"]
     make user becomes map []
     set user field "username" becomes username
     set user field "password_hash" becomes hash
-    orm.insert("users", user, keys)
-    send yes
+    send orm.insert("users", user, keys)
 finish
 
 task login needs username, password
-    make hash becomes crypto.sha3_256(password)
-    make sql becomes "SELECT * FROM users WHERE username = '" + username + "' AND password_hash = '" + hash + "'"
-    make matches becomes orm.query(sql)
-    when __size(matches) above 0
-        make token becomes crypto.random_hex(32)
-        make keys becomes ["token", "username", "expires_at"]
-        make sess becomes map []
-        set sess field "token" becomes token
-        set sess field "username" becomes username
-        set sess field "expires_at" becomes __time_format(__time_now() + 3600, "%Y-%m-%d %H:%M:%S")
-        orm.insert("sessions", sess, keys)
-        send token
+    when __size(username) same_as 0
+        send empty
     finish
-    send empty
+    when __size(password) same_as 0
+        send empty
+    finish
+    when __size(username) above 256
+        send empty
+    finish
+    when __size(password) above 1024
+        send empty
+    finish
+    make matches becomes orm.query_params("SELECT username, password_hash FROM users WHERE username = ?", [username])
+    when __size(matches) same_as 0
+        note Equalize timing with dummy Argon2id verify to prevent username enumeration (AUTH-01)
+        crypto.argon2id_verify(password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        send empty
+    finish
+    make user_row becomes matches item 0
+    make stored_hash becomes user_row field "password_hash"
+    make authenticated becomes no
+
+    note Explicit algorithm dispatch: never silently reinterpret hashes
+    make is_argon2id becomes no
+    when __size(stored_hash) above 10
+        when __string_substring(stored_hash, 0, 10) same_as "$argon2id$"
+            is_argon2id becomes yes
+        finish
+    finish
+
+    when is_argon2id same_as yes
+        authenticated becomes crypto.argon2id_verify(password, stored_hash)
+    finish
+    when is_argon2id same_as no
+        when _is_hex64(stored_hash) same_as yes
+            make legacy_hash becomes crypto.sha3_256(password)
+            when crypto.ct_equal(legacy_hash, stored_hash) same_as yes
+                authenticated becomes yes
+                note Safe atomic CAS migration to Argon2id on successful login
+                make new_hash becomes crypto.argon2id_hash(password, auth_m_cost, auth_t_cost, auth_p_cost)
+                orm.execute_params("UPDATE users SET password_hash = ? WHERE username = ? AND password_hash = ?", [new_hash, username, stored_hash])
+            finish
+        finish
+    finish
+
+    when authenticated same_as no
+        send empty
+    finish
+
+    make token becomes crypto.random_hex(32)
+    make token_hash becomes crypto.sha3_256(token)
+    make expires_str becomes __time_format(__time_now() + auth_session_ttl, "%Y%m%d%H%M%S")
+    make keys becomes ["token", "username", "expires_at"]
+    make sess becomes map []
+    set sess field "token" becomes token_hash
+    set sess field "username" becomes username
+    set sess field "expires_at" becomes expires_str
+    orm.insert("sessions", sess, keys)
+    send token
 finish
 
 task validate_session needs token
-    make sql becomes "SELECT * FROM sessions WHERE token = '" + token + "'"
-    make matches becomes orm.query(sql)
-    when __size(matches) above 0
-        make matched_user becomes matches item 0
-        send matched_user field "username"
+    when _is_hex64(token) same_as no
+        send empty
     finish
-    send empty
+    make token_hash becomes crypto.sha3_256(token)
+    make matches becomes orm.query_params("SELECT token, username, expires_at FROM sessions WHERE token = ?", [token_hash])
+    when __size(matches) same_as 0
+        send empty
+    finish
+    make sess_row becomes matches item 0
+    make expires_str becomes sess_row field "expires_at"
+    make expires_ts becomes _parse_epoch(expires_str)
+    make now_ts becomes _parse_epoch(__time_format(__time_now(), "%Y%m%d%H%M%S"))
+    when expires_ts below 0
+        orm.execute_params("DELETE FROM sessions WHERE token = ?", [token_hash])
+        send empty
+    finish
+    when now_ts above expires_ts
+        orm.execute_params("DELETE FROM sessions WHERE token = ?", [token_hash])
+        send empty
+    finish
+    when now_ts same_as expires_ts
+        orm.execute_params("DELETE FROM sessions WHERE token = ?", [token_hash])
+        send empty
+    finish
+    send sess_row field "username"
+finish
+
+task logout needs token
+    when _is_hex64(token) same_as no
+        send no
+    finish
+    make token_hash becomes crypto.sha3_256(token)
+    send orm.execute_params("DELETE FROM sessions WHERE token = ?", [token_hash])
 finish

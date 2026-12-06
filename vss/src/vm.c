@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <math.h>
 #include "vm.h"
 #include "platform.h"
 #include "lexer.h"
@@ -614,6 +615,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     const char *sub = needle.as.string->chars ? needle.as.string->chars : "";
                     found = (strstr(hay, sub) != NULL);
                 } else if (container.type == VSS_VAL_BUFFER) {
+                    if (container.as.buffer->is_secret) {
+                        vss_value_release(container); vss_value_release(needle);
+                        raise_runtime_error("Membership check with 'in' is not permitted on SecretBuffer.");
+                    }
                     if (needle.type != VSS_VAL_NUMBER) {
                         vss_value_release(container); vss_value_release(needle);
                         raise_runtime_error("Buffer membership check with 'in' expects a numeric byte value.");
@@ -992,6 +997,12 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_release(list); vss_value_release(idx);
                     raise_runtime_error("item access expects a list, string, or buffer and a numeric index.");
                 }
+                if (list.type == VSS_VAL_LIST || list.type == VSS_VAL_STRING || list.type == VSS_VAL_BUFFER) {
+                    if (!isfinite(idx.as.number) || idx.as.number < -9007199254740991.0 || idx.as.number > 9007199254740991.0) {
+                        vss_value_release(list); vss_value_release(idx);
+                        raise_runtime_error("Index must be a finite integer.");
+                    }
+                }
                 long long index = (long long)idx.as.number;
                 if (list.type == VSS_VAL_LIST) {
                     VSS_ValList *l = list.as.list;
@@ -1005,6 +1016,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     push(item);
                 } else if (list.type == VSS_VAL_BUFFER) {
                     VSS_ValBuffer *b = list.as.buffer;
+                    if (b->is_secret) {
+                        vss_value_release(list); vss_value_release(idx);
+                        raise_runtime_error("Indexed read is not permitted on SecretBuffer.");
+                    }
                     long long eff_index = index < 0 ? (long long)b->size + index : index;
                     if (eff_index < 0 || (size_t)eff_index >= b->size) {
                         vss_value_release(list); vss_value_release(idx);
@@ -1235,6 +1250,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_release(target); vss_value_release(idx); vss_value_release(val);
                     raise_runtime_error("Item assignment expects a list or buffer and a numeric index.");
                 }
+                if (!isfinite(idx.as.number) || idx.as.number < -9007199254740991.0 || idx.as.number > 9007199254740991.0) {
+                    vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                    raise_runtime_error("Index must be a finite integer.");
+                }
                 long long index = (long long)idx.as.number;
                 if (target.type == VSS_VAL_LIST) {
                     VSS_ValList *l = target.as.list;
@@ -1252,6 +1271,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         raise_runtime_error("Buffer item assignment expects a numeric byte value.");
                     }
                     VSS_ValBuffer *b = target.as.buffer;
+                    if (b->is_secret) {
+                        vss_value_release(target); vss_value_release(idx); vss_value_release(val);
+                        raise_runtime_error("Indexed write is not permitted on SecretBuffer.");
+                    }
                     long long eff_index = index < 0 ? (long long)b->size + index : index;
                     if (eff_index < 0 || (size_t)eff_index >= b->size) {
                         vss_value_release(target); vss_value_release(idx); vss_value_release(val);
@@ -1653,6 +1676,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_release(list); vss_value_release(off);
                     raise_runtime_error("rear access expects a list, string, or buffer and a numeric offset.");
                 }
+                if (!isfinite(off.as.number) || off.as.number < -9007199254740991.0 || off.as.number > 9007199254740991.0) {
+                    vss_value_release(list); vss_value_release(off);
+                    raise_runtime_error("rear offset must be a finite integer.");
+                }
                 long long offset = (long long)off.as.number;
                 if (offset <= 0) {
                     vss_value_release(list); vss_value_release(off);
@@ -1670,6 +1697,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     push(item);
                 } else if (list.type == VSS_VAL_BUFFER) {
                     VSS_ValBuffer *b = list.as.buffer;
+                    if (b->is_secret) {
+                        vss_value_release(list); vss_value_release(off);
+                        raise_runtime_error("Rear access is not permitted on SecretBuffer.");
+                    }
                     if ((size_t)offset > b->size) {
                         vss_value_release(list); vss_value_release(off);
                         raise_runtime_error("rear offset %lld exceeds buffer size %zu.", offset, b->size);
@@ -1704,6 +1735,11 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     raise_runtime_error("portion requires list/string/buffer and numeric start/stop indices.");
                 }
 
+                if (!isfinite(start_val.as.number) || start_val.as.number < -9007199254740991.0 || start_val.as.number > 9007199254740991.0 ||
+                    (mode != 2 && (!isfinite(stop_val.as.number) || stop_val.as.number < -9007199254740991.0 || stop_val.as.number > 9007199254740991.0))) {
+                    vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                    raise_runtime_error("portion indices must be finite integers.");
+                }
                 long long start_idx = (long long)start_val.as.number;
                 long long stop_idx = (mode != 2) ? (long long)stop_val.as.number : 0;
 
@@ -1733,6 +1769,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     push(sub_list);
                 } else if (seq.type == VSS_VAL_BUFFER) {
                     VSS_ValBuffer *b = seq.as.buffer;
+                    if (b->is_secret) {
+                        vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                        raise_runtime_error("Portion/slice is not permitted on SecretBuffer.");
+                    }
                     size_t len = b->size;
                     long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
                     if (eff_start < 0) eff_start = 0;

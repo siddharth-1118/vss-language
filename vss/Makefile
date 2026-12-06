@@ -41,6 +41,7 @@ endif
 
 # Shared core modules used by both the native CLI and the WebAssembly explorer
 CORE_SRCS = src/ast.c \
+            src/argon2id.c \
             src/builtins.c \
             src/chunk.c \
             src/compiler.c \
@@ -52,6 +53,8 @@ CORE_SRCS = src/ast.c \
             src/parser.c \
             src/platform.c \
             src/pqc.c \
+            src/pqc_mldsa.c \
+            src/pqc_slhdsa.c \
             src/semantic.c \
             src/token.c \
             src/value.c \

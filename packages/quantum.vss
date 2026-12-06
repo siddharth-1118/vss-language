@@ -1,0 +1,107 @@
+note VSS QuantumShield — Unified Public API
+note Aggregates standardized FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA),
+note FIPS 180-4 / FIPS 202 hashes, OS CSPRNG, and Hybrid X25519+ML-KEM-768.
+
+grab quantum_kem
+grab quantum_signature
+grab quantum_hash
+grab quantum_random
+grab quantum_hybrid
+
+note ML-KEM (FIPS 203)
+task kem_generate_keypair needs level becomes 768
+    send quantum_kem.generate_keypair(level)
+finish
+
+task kem_encapsulate needs public_key_hex, level becomes 768
+    send quantum_kem.encapsulate(public_key_hex, level)
+finish
+
+task kem_decapsulate needs ciphertext_hex, secret_key_hex, level becomes 768
+    send quantum_kem.decapsulate(ciphertext_hex, secret_key_hex, level)
+finish
+
+task kem_generate_keypair_secret needs level becomes 768
+    send quantum_kem.generate_keypair_secret(level)
+finish
+
+task kem_encapsulate_secret needs public_key_hex, level becomes 768
+    send quantum_kem.encapsulate_secret(public_key_hex, level)
+finish
+
+task kem_decapsulate_secret needs ciphertext_hex, secret_key_buf, level becomes 768
+    send quantum_kem.decapsulate_secret(ciphertext_hex, secret_key_buf, level)
+finish
+
+note ML-DSA (FIPS 204)
+task signature_generate_keypair needs level becomes 65
+    send quantum_signature.generate_keypair(level)
+finish
+
+task signature_sign needs message, secret_key_hex, level becomes 65, ctx becomes ""
+    send quantum_signature.sign(message, secret_key_hex, level, ctx)
+finish
+
+task signature_verify needs message, signature_hex, public_key_hex, level becomes 65, ctx becomes ""
+    send quantum_signature.verify(message, signature_hex, public_key_hex, level, ctx)
+finish
+
+note SLH-DSA (FIPS 205)
+task slhdsa_generate_keypair needs param becomes "shake-128f"
+    send quantum_signature.slhdsa_generate_keypair(param)
+finish
+
+task slhdsa_sign needs message, secret_key_hex, param becomes "shake-128f", ctx becomes ""
+    send quantum_signature.slhdsa_sign(message, secret_key_hex, param, ctx)
+finish
+
+task slhdsa_verify needs message, signature_hex, public_key_hex, param becomes "shake-128f", ctx becomes ""
+    send quantum_signature.slhdsa_verify(message, signature_hex, public_key_hex, param, ctx)
+finish
+
+note Hash & XOF (FIPS 180-4 & FIPS 202)
+task hash_sha256 needs text
+    send quantum_hash.sha256(text)
+finish
+
+task hash_sha384 needs text
+    send quantum_hash.sha384(text)
+finish
+
+task hash_sha512 needs text
+    send quantum_hash.sha512(text)
+finish
+
+task hash_sha3_256 needs text
+    send quantum_hash.sha3_256(text)
+finish
+
+task hash_sha3_512 needs text
+    send quantum_hash.sha3_512(text)
+finish
+
+task hash_shake128 needs text, out_bytes becomes 32
+    send quantum_hash.shake128(text, out_bytes)
+finish
+
+task hash_shake256 needs text, out_bytes becomes 32
+    send quantum_hash.shake256(text, out_bytes)
+finish
+
+note OS CSPRNG
+task random_bytes_hex needs byte_count becomes 32
+    send quantum_random.bytes_hex(byte_count)
+finish
+
+note Hybrid Key Establishment (X25519 + ML-KEM-768)
+task hybrid_generate_keypair
+    send quantum_hybrid.generate_keypair()
+finish
+
+task hybrid_encapsulate needs public_key_hex
+    send quantum_hybrid.encapsulate(public_key_hex)
+finish
+
+task hybrid_decapsulate needs ciphertext_hex, secret_key_hex
+    send quantum_hybrid.decapsulate(ciphertext_hex, secret_key_hex)
+finish

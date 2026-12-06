@@ -924,6 +924,22 @@ finish
 
 task kem_encaps needs pk_hex
     make pk becomes hex_to_bytes(pk_hex)
+    when (size of pk) not_same_as 1184
+        raise "Invalid ML-KEM-768 encapsulation key length"
+    finish
+    note FIPS 203 §7.2 encapsulation key modulus check (every 12-bit coeff < 3329)
+    make chk_i becomes 0
+    during chk_i below 3
+        make p_chk becomes poly_frombytes(pk, chk_i * 384)
+        make c_idx becomes 0
+        during c_idx below 256
+            when (p_chk item c_idx) above 3328
+                raise "Invalid ML-KEM-768 encapsulation key: coefficient >= 3329"
+            finish
+            c_idx becomes c_idx + 1
+        finish
+        chk_i becomes chk_i + 1
+    finish
     make m becomes hex_to_bytes(crypto.random_hex(32))
     make hpk becomes sha3_256_bytes(pk)
     make buf becomes []
@@ -956,13 +972,25 @@ finish
 task kem_decaps needs ct_hex, sk_hex
     make ct becomes hex_to_bytes(ct_hex)
     make sk becomes hex_to_bytes(sk_hex)
-    make m_prime becomes indcpa_dec(ct, sk)
+    when (size of ct) not_same_as 1088 or (size of sk) not_same_as 2400
+        raise "Invalid ML-KEM-768 ciphertext or secret key length"
+    finish
     make pk becomes []
     make i becomes 0
     during i below 1184
         put (sk item (1152 + i)) into pk
         i becomes i + 1
     finish
+    note FIPS 203 §7.3 decapsulation key hash check: H(ek) == dk[2336..2368]
+    make h_calc becomes sha3_256_bytes(pk)
+    i becomes 0
+    during i below 32
+        when (h_calc item i) not_same_as (sk item (2336 + i))
+            raise "Invalid ML-KEM-768 decapsulation key: H(ek) mismatch"
+        finish
+        i becomes i + 1
+    finish
+    make m_prime becomes indcpa_dec(ct, sk)
     make buf becomes []
     i becomes 0
     during i below 32

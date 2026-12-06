@@ -1,0 +1,27 @@
+note VSS QuantumShield — NIST FIPS 203 ML-KEM (512, 768, 1024)
+note Key Encapsulation Mechanism (NOT a signature or conventional cipher).
+
+task generate_keypair needs level becomes 768
+    send __pqc_mlkem_keygen(level)
+finish
+
+task encapsulate needs public_key_hex, level becomes 768
+    send __pqc_mlkem_encaps(level, public_key_hex)
+finish
+
+task decapsulate needs ciphertext_hex, secret_key_hex, level becomes 768
+    send __pqc_mlkem_decaps(level, ciphertext_hex, secret_key_hex)
+finish
+
+note SecretBuffer-native ML-KEM APIs (SB-01/SB-02: never materialize VSS_ValString secrets)
+task generate_keypair_secret needs level becomes 768
+    send __pqc_mlkem_keygen_secret(level)
+finish
+
+task encapsulate_secret needs public_key_hex, level becomes 768
+    send __pqc_mlkem_encaps_secret(level, public_key_hex)
+finish
+
+task decapsulate_secret needs ciphertext_hex, secret_key_buf, level becomes 768
+    send __pqc_mlkem_decaps_secret(level, ciphertext_hex, secret_key_buf)
+finish

@@ -134,6 +134,7 @@ struct VSS_ValBuffer {
     uint8_t *data;
     size_t size;
     size_t capacity;
+    bool is_secret;
 };
 
 // Constructors
@@ -144,6 +145,7 @@ VSS_Value vss_value_new_empty(void);
 VSS_Value vss_value_new_list(void);
 VSS_Value vss_value_new_map(void);
 VSS_Value vss_value_new_buffer(size_t size);
+VSS_Value vss_value_new_secret_buffer(size_t size);
 VSS_Value vss_value_new_buffer_from_data(const uint8_t *data, size_t size);
 VSS_Value vss_value_new_task(char **params, struct VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure);
 VSS_Value vss_value_new_native(VSS_NativeFnPtr func);

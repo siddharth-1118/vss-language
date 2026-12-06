@@ -7,6 +7,7 @@
 #include "ast.h"
 #include "object.h"
 #include "explorer.h"
+#include "pqc.h"
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -344,10 +345,26 @@ VSS_Value vss_value_new_buffer(size_t size) {
     VSS_Value v;
     v.type = VSS_VAL_BUFFER;
     v.as.buffer = malloc(sizeof(VSS_ValBuffer));
+    if (!v.as.buffer) {
+        return vss_value_new_empty();
+    }
     v.as.buffer->ref_count = 1;
     v.as.buffer->size = size;
     v.as.buffer->capacity = size < 16 ? 16 : size;
     v.as.buffer->data = calloc(v.as.buffer->capacity, 1);
+    if (!v.as.buffer->data) {
+        free(v.as.buffer);
+        return vss_value_new_empty();
+    }
+    v.as.buffer->is_secret = false;
+    return v;
+}
+
+VSS_Value vss_value_new_secret_buffer(size_t size) {
+    VSS_Value v = vss_value_new_buffer(size);
+    if (v.as.buffer) {
+        v.as.buffer->is_secret = true;
+    }
     return v;
 }
 
@@ -643,7 +660,12 @@ void vss_value_release(VSS_Value v) {
         case VSS_VAL_BUFFER:
             v.as.buffer->ref_count--;
             if (v.as.buffer->ref_count == 0) {
-                if (v.as.buffer->data) free(v.as.buffer->data);
+                if (v.as.buffer->data) {
+                    if (v.as.buffer->is_secret) {
+                        vss_secure_zero(v.as.buffer->data, v.as.buffer->capacity);
+                    }
+                    free(v.as.buffer->data);
+                }
                 free(v.as.buffer);
             }
             break;
@@ -652,7 +674,8 @@ void vss_value_release(VSS_Value v) {
     }
 }
 
-bool vss_value_same_as(VSS_Value a, VSS_Value b) {
+static bool vss_value_same_as_depth(VSS_Value a, VSS_Value b, int depth) {
+    if (depth > 256) return false;
     if (a.type != b.type) return false;
     switch (a.type) {
         case VSS_VAL_NUMBER:
@@ -667,7 +690,7 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
             if (a.as.list == b.as.list) return true;
             if (a.as.list->count != b.as.list->count) return false;
             for (size_t i = 0; i < a.as.list->count; i++) {
-                if (!vss_value_same_as(a.as.list->items[i], b.as.list->items[i])) return false;
+                if (!vss_value_same_as_depth(a.as.list->items[i], b.as.list->items[i], depth + 1)) return false;
             }
             return true;
         case VSS_VAL_MAP:
@@ -678,7 +701,7 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
                 bool found = false;
                 for (size_t j = 0; j < b.as.map->count; j++) {
                     if (strcmp(a.as.map->entries[i].key, b.as.map->entries[j].key) == 0) {
-                        if (!vss_value_same_as(a.as.map->entries[i].value, b.as.map->entries[j].value)) {
+                        if (!vss_value_same_as_depth(a.as.map->entries[i].value, b.as.map->entries[j].value, depth + 1)) {
                             return false;
                         }
                         found = true;
@@ -707,10 +730,18 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
                     strcmp(a.as.enm_val->member_name, b.as.enm_val->member_name) == 0);
         case VSS_VAL_BUFFER:
             if (a.as.buffer == b.as.buffer) return true;
+            if (a.as.buffer->is_secret != b.as.buffer->is_secret) return false;
             if (a.as.buffer->size != b.as.buffer->size) return false;
+            if (a.as.buffer->is_secret || b.as.buffer->is_secret) {
+                return vss_ct_memeq(a.as.buffer->data, b.as.buffer->data, a.as.buffer->size);
+            }
             return memcmp(a.as.buffer->data, b.as.buffer->data, a.as.buffer->size) == 0;
     }
     return false;
+}
+
+bool vss_value_same_as(VSS_Value a, VSS_Value b) {
+    return vss_value_same_as_depth(a, b, 0);
 }
 
 bool vss_value_truthy(VSS_Value v) {
@@ -816,6 +847,9 @@ char *vss_value_to_string(VSS_Value v) {
             return safe_strdup(buf);
         }
         case VSS_VAL_BUFFER: {
+            if (v.as.buffer->is_secret) {
+                return safe_strdup("<secret-buffer [REDACTED]>");
+            }
             char buf[128];
             snprintf(buf, sizeof(buf), "<buffer %zu bytes>", v.as.buffer->size);
             return safe_strdup(buf);

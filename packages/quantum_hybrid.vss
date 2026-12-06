@@ -1,0 +1,15 @@
+note VSS QuantumShield — Hybrid Key Establishment (X25519 + ML-KEM-768)
+note Combines RFC 7748 X25519 and FIPS 203 ML-KEM-768 via HKDF-SHA-256
+note with domain separation ("VSS-HYBRID-X25519-MLKEM768-v1") and transcript binding.
+
+task generate_keypair
+    send __pqc_hybrid_keygen()
+finish
+
+task encapsulate needs public_key_hex
+    send __pqc_hybrid_encaps(public_key_hex)
+finish
+
+task decapsulate needs ciphertext_hex, secret_key_hex
+    send __pqc_hybrid_decaps(ciphertext_hex, secret_key_hex)
+finish

@@ -281,6 +281,10 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                 return flow_normal();
             } else if (col.type == VSS_VAL_BUFFER) {
                 VSS_ValBuffer *b = col.as.buffer;
+                if (b->is_secret) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Indexed read is not permitted on SecretBuffer.");
+                }
                 long long eff_index = index < 0 ? (long long)b->size + index : index;
                 if (eff_index < 0 || (size_t)eff_index >= b->size) {
                     vss_value_release(col);
@@ -341,6 +345,10 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                 return flow_normal();
             } else if (col.type == VSS_VAL_BUFFER) {
                 VSS_ValBuffer *b = col.as.buffer;
+                if (b->is_secret) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Rear access is not permitted on SecretBuffer.");
+                }
                 if ((size_t)offset > b->size) {
                     vss_value_release(col);
                     return flow_error(expr->line, expr->column, "Rear offset %lld exceeds buffer size %zu.", offset, b->size);
@@ -429,6 +437,10 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                 return flow_normal();
             } else if (col.type == VSS_VAL_BUFFER) {
                 VSS_ValBuffer *b = col.as.buffer;
+                if (b->is_secret) {
+                    vss_value_release(col);
+                    return flow_error(expr->line, expr->column, "Portion/slice is not permitted on SecretBuffer.");
+                }
                 size_t len = b->size;
                 long long eff_start = start_idx < 0 ? (long long)len + start_idx : start_idx;
                 if (eff_start < 0) eff_start = 0;

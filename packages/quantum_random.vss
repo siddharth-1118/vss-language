@@ -1,0 +1,10 @@
+note VSS QuantumShield — Cryptographic Randomness Interface (OS CSPRNG)
+note Uses Windows RtlGenRandom (SystemFunction036) or POSIX /dev/urandom.
+note Fails explicitly on entropy-source error; never falls back to weak PRNGs.
+
+task bytes_hex needs byte_count becomes 32
+    when byte_count below 1 or byte_count above 4096
+        raise "quantum_random.bytes_hex: byte_count must be between 1 and 4096"
+    finish
+    send __crypto_random_hex(byte_count)
+finish
