@@ -93,7 +93,14 @@ typedef enum {
 
     // VSS 3.4 Typed Exceptions
     VSS_OP_RAISE,
-    VSS_OP_ATTEMPT_TYPED
+    VSS_OP_ATTEMPT_TYPED,
+
+    // Structural Pattern Matching Opcodes
+    VSS_OP_IS_LIST,
+    VSS_OP_IS_MAP,
+    VSS_OP_IS_TYPE,
+    VSS_OP_IS_TYPE_LONG,
+    VSS_OP_RANGE_CHECK
 } VSS_OpCode;
 
 typedef struct {

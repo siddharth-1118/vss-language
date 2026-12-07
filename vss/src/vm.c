@@ -1817,6 +1817,66 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
                 break;
             }
+            case VSS_OP_IS_LIST: {
+                VSS_Value v = pop();
+                bool ok = (v.type == VSS_VAL_LIST);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_IS_MAP: {
+                VSS_Value v = pop();
+                bool ok = (v.type == VSS_VAL_MAP);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_IS_TYPE:
+            case VSS_OP_IS_TYPE_LONG: {
+                uint32_t type_const;
+                if (instruction == VSS_OP_IS_TYPE) {
+                    type_const = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    type_const = b1 | (b2 << 8) | (b3 << 16);
+                }
+                VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
+                const char *tname = (type_val.type == VSS_VAL_STRING && type_val.as.string) ? type_val.as.string->chars : "";
+                VSS_Value v = pop();
+                bool ok = vss_value_matches_type(v, tname);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_RANGE_CHECK: {
+                uint8_t is_inc = *frame->ip++;
+                VSS_Value stop_v = pop();
+                VSS_Value start_v = pop();
+                VSS_Value val = pop();
+                bool ok = false;
+                if (val.type == VSS_VAL_NUMBER && start_v.type == VSS_VAL_NUMBER && stop_v.type == VSS_VAL_NUMBER) {
+                    double n = val.as.number;
+                    double lo = start_v.as.number;
+                    double hi = stop_v.as.number;
+                    if (!isnan(n) && !isnan(lo) && !isnan(hi)) {
+                        ok = (n >= lo) && (is_inc ? (n <= hi) : (n < hi));
+                    }
+                } else if (val.type == VSS_VAL_STRING && start_v.type == VSS_VAL_STRING && stop_v.type == VSS_VAL_STRING) {
+                    const char *s = val.as.string->chars ? val.as.string->chars : "";
+                    const char *lo = start_v.as.string->chars ? start_v.as.string->chars : "";
+                    const char *hi = stop_v.as.string->chars ? stop_v.as.string->chars : "";
+                    int c1 = strcmp(s, lo);
+                    int c2 = strcmp(s, hi);
+                    ok = (c1 >= 0) && (is_inc ? (c2 <= 0) : (c2 < 0));
+                }
+                vss_value_release(val);
+                vss_value_release(start_v);
+                vss_value_release(stop_v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
             default:
                 raise_runtime_error("Unknown VSS_VM instruction %d.", instruction);
         }

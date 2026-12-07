@@ -512,6 +512,49 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
+        case VSS_STMT_MATCH: {
+            if (vss_explorer_is_active() && stmt->as.match_stmt.expr) {
+                const char *inf = infer_type(stmt->as.match_stmt.expr, scope);
+                vss_explorer_record_type_check("match", "target", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                SemScope sub;
+                sub.vars = NULL;
+                sub.parent = scope;
+                VSS_PatternBindings bindings = {0};
+                vss_match_pattern_collect_bindings(stmt->as.match_stmt.arms[i].pattern, &bindings);
+                for (size_t b = 0; b < bindings.count; b++) {
+                    scope_define(&sub, bindings.names[b], bindings.types[b], false);
+                }
+                vss_pattern_bindings_free(&bindings);
+                if (vss_explorer_is_active() && stmt->as.match_stmt.arms[i].guard) {
+                    const char *ginf = infer_type(stmt->as.match_stmt.arms[i].guard, &sub);
+                    vss_explorer_record_type_check("match_guard", "guard", "boolean", ginf, true,
+                                                   stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
+                for (size_t j = 0; j < stmt->as.match_stmt.arms[i].block.count; j++) {
+                    if (!check_stmt(stmt->as.match_stmt.arms[i].block.statements[j], &sub)) {
+                        scope_free(&sub);
+                        return false;
+                    }
+                }
+                scope_free(&sub);
+            }
+            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
+                SemScope sub;
+                sub.vars = NULL;
+                sub.parent = scope;
+                for (size_t j = 0; j < stmt->as.match_stmt.otherwise_branch.count; j++) {
+                    if (!check_stmt(stmt->as.match_stmt.otherwise_branch.statements[j], &sub)) {
+                        scope_free(&sub);
+                        return false;
+                    }
+                }
+                scope_free(&sub);
+            }
+            break;
+        }
         case VSS_STMT_RAISE: {
             infer_type(stmt->as.raise_stmt.expression, scope);
             break;

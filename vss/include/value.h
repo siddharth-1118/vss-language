@@ -164,6 +164,7 @@ size_t vss_gc_collect(void);
 // Utility functions
 void vss_val_list_append(VSS_ValList *list, VSS_Value item);
 bool vss_value_same_as(VSS_Value a, VSS_Value b);
+bool vss_value_matches_type(VSS_Value v, const char *type_name);
 bool vss_value_truthy(VSS_Value v);
 void vss_value_say(VSS_Value v);
 char *vss_value_to_string(VSS_Value v);

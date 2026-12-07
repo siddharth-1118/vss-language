@@ -744,6 +744,55 @@ bool vss_value_same_as(VSS_Value a, VSS_Value b) {
     return vss_value_same_as_depth(a, b, 0);
 }
 
+bool vss_value_matches_type(VSS_Value v, const char *tname) {
+    if (!tname) return false;
+    if (strcmp(tname, "number") == 0 || strcmp(tname, "decimal") == 0 ||
+        strcmp(tname, "int") == 0 || strcmp(tname, "float") == 0) {
+        return v.type == VSS_VAL_NUMBER;
+    }
+    if (strcmp(tname, "text") == 0 || strcmp(tname, "string") == 0) {
+        return v.type == VSS_VAL_STRING;
+    }
+    if (strcmp(tname, "boolean") == 0 || strcmp(tname, "bool") == 0) {
+        return v.type == VSS_VAL_BOOL;
+    }
+    if (strcmp(tname, "empty") == 0 || strcmp(tname, "null") == 0 || strcmp(tname, "none") == 0) {
+        return v.type == VSS_VAL_EMPTY;
+    }
+    if (strcmp(tname, "list") == 0) {
+        return v.type == VSS_VAL_LIST;
+    }
+    if (strcmp(tname, "map") == 0) {
+        return v.type == VSS_VAL_MAP;
+    }
+    if (strcmp(tname, "buffer") == 0) {
+        return v.type == VSS_VAL_BUFFER;
+    }
+    if (strcmp(tname, "task") == 0 || strcmp(tname, "function") == 0) {
+        return v.type == VSS_VAL_TASK || v.type == VSS_VAL_CLOSURE ||
+               v.type == VSS_VAL_FUNCTION || v.type == VSS_VAL_NATIVE;
+    }
+    if (strcmp(tname, "object") == 0) {
+        return v.type == VSS_VAL_INSTANCE;
+    }
+    if (strcmp(tname, "choices") == 0) {
+        return v.type == VSS_VAL_ENUM_VAL || v.type == VSS_VAL_ENUM;
+    }
+    if (v.type == VSS_VAL_INSTANCE && v.as.instance && v.as.instance->klass) {
+        VSS_ObjClass *k = v.as.instance->klass;
+        while (k) {
+            if (k->name && strcmp(k->name, tname) == 0) {
+                return true;
+            }
+            k = k->parent;
+        }
+    }
+    if (v.type == VSS_VAL_ENUM_VAL && v.as.enm_val && v.as.enm_val->enum_name) {
+        return strcmp(v.as.enm_val->enum_name, tname) == 0;
+    }
+    return false;
+}
+
 bool vss_value_truthy(VSS_Value v) {
     switch (v.type) {
         case VSS_VAL_BOOL:

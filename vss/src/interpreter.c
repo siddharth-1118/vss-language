@@ -49,6 +49,7 @@ static VSS_FlowResult flow_error(int line, int col, const char *format, ...) {
 
 // Forward declarations of evaluation helpers
 static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val);
+static bool match_pattern_eval(const VSS_MatchPattern *pat, VSS_Value target, VSS_Env *eval_env, VSS_Env *bind_env, VSS_FlowResult *out_err);
 
 // Built-in Native Functions are registered from builtins.c
 
@@ -675,6 +676,132 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
     return flow_error(expr->line, expr->column, "Unknown expression kind.");
 }
 
+static bool match_pattern_eval(const VSS_MatchPattern *pat, VSS_Value target, VSS_Env *eval_env, VSS_Env *bind_env, VSS_FlowResult *out_err) {
+    if (!pat) return false;
+    switch (pat->kind) {
+        case VSS_PAT_WILDCARD:
+            return true;
+        case VSS_PAT_BIND:
+            vss_env_define(bind_env, pat->as.bind_pat.name, target);
+            return true;
+        case VSS_PAT_EXPR: {
+            VSS_Value pval;
+            *out_err = eval_expr(pat->as.expr_pat.expr, eval_env, &pval);
+            if (out_err->type != VSS_FLOW_NORMAL) return false;
+            bool eq = vss_value_same_as(target, pval);
+            vss_value_release(pval);
+            return eq;
+        }
+        case VSS_PAT_TYPE: {
+            if (!vss_value_matches_type(target, pat->as.type_pat.type_name)) return false;
+            if (pat->as.type_pat.bind_name) {
+                vss_env_define(bind_env, pat->as.type_pat.bind_name, target);
+            }
+            return true;
+        }
+        case VSS_PAT_RANGE: {
+            VSS_Value lo, hi;
+            *out_err = eval_expr(pat->as.range_pat.start, eval_env, &lo);
+            if (out_err->type != VSS_FLOW_NORMAL) return false;
+            *out_err = eval_expr(pat->as.range_pat.end, eval_env, &hi);
+            if (out_err->type != VSS_FLOW_NORMAL) {
+                vss_value_release(lo);
+                return false;
+            }
+            bool ok = false;
+            if (target.type == VSS_VAL_NUMBER && lo.type == VSS_VAL_NUMBER && hi.type == VSS_VAL_NUMBER) {
+                double n = target.as.number;
+                double a = lo.as.number;
+                double b = hi.as.number;
+                if (n == n && a == a && b == b) {
+                    ok = (n >= a) && (pat->as.range_pat.is_inclusive ? (n <= b) : (n < b));
+                }
+            } else if (target.type == VSS_VAL_STRING && lo.type == VSS_VAL_STRING && hi.type == VSS_VAL_STRING) {
+                const char *s = target.as.string->chars ? target.as.string->chars : "";
+                const char *a = lo.as.string->chars ? lo.as.string->chars : "";
+                const char *b = hi.as.string->chars ? hi.as.string->chars : "";
+                int c1 = strcmp(s, a);
+                int c2 = strcmp(s, b);
+                ok = (c1 >= 0) && (pat->as.range_pat.is_inclusive ? (c2 <= 0) : (c2 < 0));
+            }
+            vss_value_release(lo);
+            vss_value_release(hi);
+            return ok;
+        }
+        case VSS_PAT_LIST: {
+            if (target.type != VSS_VAL_LIST || !target.as.list) return false;
+            VSS_ValList *l = target.as.list;
+            if (pat->as.list_pat.has_gather) {
+                if (l->count < pat->as.list_pat.count) return false;
+            } else {
+                if (l->count != pat->as.list_pat.count) return false;
+            }
+            size_t prefix = pat->as.list_pat.has_gather ? pat->as.list_pat.gather_index : pat->as.list_pat.count;
+            size_t suffix = pat->as.list_pat.has_gather ? (pat->as.list_pat.count - prefix) : 0;
+            for (size_t i = 0; i < prefix; i++) {
+                if (!match_pattern_eval(pat->as.list_pat.elements[i], l->items[i], eval_env, bind_env, out_err)) {
+                    return false;
+                }
+            }
+            if (pat->as.list_pat.has_gather && pat->as.list_pat.gather_name &&
+                strcmp(pat->as.list_pat.gather_name, "_") != 0) {
+                VSS_Value rest = vss_value_new_list();
+                size_t stop = l->count - suffix;
+                for (size_t i = prefix; i < stop; i++) {
+                    vss_value_retain(l->items[i]);
+                    vss_val_list_append(rest.as.list, l->items[i]);
+                }
+                vss_env_define(bind_env, pat->as.list_pat.gather_name, rest);
+                vss_value_release(rest);
+            }
+            for (size_t j = 0; j < suffix; j++) {
+                size_t idx = l->count - suffix + j;
+                if (!match_pattern_eval(pat->as.list_pat.elements[prefix + j], l->items[idx], eval_env, bind_env, out_err)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case VSS_PAT_MAP: {
+            if (target.type != VSS_VAL_MAP || !target.as.map) return false;
+            VSS_ValMap *m = target.as.map;
+            for (size_t i = 0; i < pat->as.map_pat.count; i++) {
+                const char *k = pat->as.map_pat.keys[i];
+                bool found = false;
+                VSS_Value v = vss_value_new_empty();
+                for (size_t j = 0; j < m->count; j++) {
+                    if (strcmp(m->entries[j].key, k) == 0) {
+                        v = m->entries[j].value;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return false;
+                if (!match_pattern_eval(pat->as.map_pat.values[i], v, eval_env, bind_env, out_err)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        case VSS_PAT_OR: {
+            for (size_t i = 0; i < pat->as.or_pat.count; i++) {
+                VSS_Env *alt_env = vss_env_new(eval_env);
+                if (match_pattern_eval(pat->as.or_pat.alternatives[i], target, eval_env, alt_env, out_err)) {
+                    for (size_t j = 0; j < alt_env->count; j++) {
+                        vss_env_define(bind_env, alt_env->items[j].name, alt_env->items[j].value);
+                    }
+                    vss_env_release(alt_env);
+                    return true;
+                }
+                vss_env_release(alt_env);
+                if (out_err->type != VSS_FLOW_NORMAL) return false;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 // Statement execution
 static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
     if (!stmt) return flow_normal();
@@ -980,6 +1107,50 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             if (!matched && stmt->as.choose.otherwise_branch.count > 0) {
                 VSS_Env *case_env = vss_env_new(env);
                 VSS_FlowResult case_res = vss_interpret(stmt->as.choose.otherwise_branch, case_env);
+                vss_env_release(case_env);
+                return case_res;
+            }
+            return flow_normal();
+        }
+        case VSS_STMT_MATCH: {
+            VSS_Value val;
+            VSS_FlowResult res = eval_expr(stmt->as.match_stmt.expr, env, &val);
+            if (res.type != VSS_FLOW_NORMAL) return res;
+
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                VSS_MatchArm *arm = &stmt->as.match_stmt.arms[i];
+                VSS_Env *arm_env = vss_env_new(env);
+                VSS_FlowResult err = flow_normal();
+                bool ok = match_pattern_eval(arm->pattern, val, env, arm_env, &err);
+                if (err.type != VSS_FLOW_NORMAL) {
+                    vss_env_release(arm_env);
+                    vss_value_release(val);
+                    return err;
+                }
+                if (ok && arm->guard) {
+                    VSS_Value gval;
+                    err = eval_expr(arm->guard, arm_env, &gval);
+                    if (err.type != VSS_FLOW_NORMAL) {
+                        vss_env_release(arm_env);
+                        vss_value_release(val);
+                        return err;
+                    }
+                    ok = vss_value_truthy(gval);
+                    vss_value_release(gval);
+                }
+                if (ok) {
+                    vss_value_release(val);
+                    VSS_FlowResult arm_res = vss_interpret(arm->block, arm_env);
+                    vss_env_release(arm_env);
+                    return arm_res;
+                }
+                vss_env_release(arm_env);
+            }
+
+            vss_value_release(val);
+            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
+                VSS_Env *case_env = vss_env_new(env);
+                VSS_FlowResult case_res = vss_interpret(stmt->as.match_stmt.otherwise_branch, case_env);
                 vss_env_release(case_env);
                 return case_res;
             }

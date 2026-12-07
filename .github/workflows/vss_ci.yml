@@ -46,11 +46,14 @@ jobs:
         run: |
           cd vss
           CORE=$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c')
+          CORE_WITH_INTERP=$(ls src/*.c | grep -v -E 'cli\.c|main\.c')
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_memory_tests -lm -lpthread
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_pqc_tests.c src/pqc.c -o ../c_pqc_tests
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_pattern_match_tests.c $CORE_WITH_INTERP -o ../c_pattern_match_tests -lm -lpthread
           cd ..
           ./c_memory_tests
           ./c_pqc_tests
+          ./c_pattern_match_tests
 
       - name: Build & Run C Unit Tests (Windows)
         if: runner.os == 'Windows'
@@ -58,11 +61,14 @@ jobs:
         run: |
           cd vss
           $core = Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }
+          $core_interp = Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c') } | ForEach-Object { "src/$($_.Name)" }
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_memory_tests.c $core -o ..\c_memory_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_pqc_tests.c src\pqc.c -o ..\c_pqc_tests.exe
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_pattern_match_tests.c $core_interp -o ..\c_pattern_match_tests.exe -lws2_32 -lshell32
           cd ..
           .\c_memory_tests.exe
           .\c_pqc_tests.exe
+          .\c_pattern_match_tests.exe
 
       - name: Run Core & PQC VSS Test Suite
         shell: pwsh
@@ -79,7 +85,8 @@ jobs:
             "tests/packages_test.vss",
             "tests/lockfile_test.vss",
             "tests/go_features_test.vss",
-            "tests/go_stdlib_test.vss"
+            "tests/go_stdlib_test.vss",
+            "tests/pattern_matching_test.vss"
           )
           foreach ($t in $tests) {
             Write-Host "Running $t..."
