@@ -211,6 +211,17 @@ static void emit_closure_op(int func_const, int line) {
     }
 }
 
+static void emit_is_type(int type_const, int line) {
+    if (type_const <= 255) {
+        emit_bytes(VSS_OP_IS_TYPE, (uint8_t)type_const, line);
+    } else {
+        emit_byte(VSS_OP_IS_TYPE_LONG, line);
+        emit_byte(type_const & 0xff, line);
+        emit_byte((type_const >> 8) & 0xff, line);
+        emit_byte((type_const >> 16) & 0xff, line);
+    }
+}
+
 static int emit_jump(uint8_t instruction, int line) {
     emit_byte(instruction, line);
     emit_byte(0xff, line);
@@ -833,6 +844,217 @@ static void compile_closure_expr(VSS_Expr *expr) {
     }
 }
 
+static void append_jump(int **jumps, int *count, int *cap, int jump_offset) {
+    if (*count >= *cap) {
+        *cap = (*cap == 0) ? 8 : (*cap * 2);
+        *jumps = realloc(*jumps, sizeof(int) * (size_t)(*cap));
+    }
+    (*jumps)[(*count)++] = jump_offset;
+}
+
+static void emit_fail_if_false(int line, int **fail_jumps, int *fail_count, int *fail_cap) {
+    int jf = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
+    emit_byte(VSS_OP_POP, line);
+    int ok = emit_jump(VSS_OP_JUMP, line);
+    patch_jump(jf);
+    emit_byte(VSS_OP_POP, line);
+    append_jump(fail_jumps, fail_count, fail_cap, emit_jump(VSS_OP_JUMP, line));
+    patch_jump(ok);
+}
+
+static void compile_pattern_check(int val_slot, const VSS_MatchPattern *pat, int line,
+                                  int **fail_jumps, int *fail_count, int *fail_cap) {
+    if (!pat) return;
+    switch (pat->kind) {
+        case VSS_PAT_WILDCARD:
+            break;
+        case VSS_PAT_BIND: {
+            int slot = resolve_local(current_compiler, pat->as.bind_pat.name);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)slot, line);
+            emit_byte(VSS_OP_POP, line);
+            break;
+        }
+        case VSS_PAT_EXPR: {
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            compile_expr(pat->as.expr_pat.expr);
+            emit_byte(VSS_OP_SAME_AS, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+            break;
+        }
+        case VSS_PAT_TYPE: {
+            VSS_Value tval = vss_value_new_string(pat->as.type_pat.type_name);
+            int type_const = make_constant(tval, line);
+            vss_value_release(tval);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            emit_is_type(type_const, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+            if (pat->as.type_pat.bind_name) {
+                int slot = resolve_local(current_compiler, pat->as.type_pat.bind_name);
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)slot, line);
+                emit_byte(VSS_OP_POP, line);
+            }
+            break;
+        }
+        case VSS_PAT_RANGE: {
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            compile_expr(pat->as.range_pat.start);
+            compile_expr(pat->as.range_pat.end);
+            emit_bytes(VSS_OP_RANGE_CHECK, pat->as.range_pat.is_inclusive ? 1 : 0, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+            break;
+        }
+        case VSS_PAT_LIST: {
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            emit_byte(VSS_OP_IS_LIST, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            emit_byte(VSS_OP_SIZE_OF, line);
+            emit_constant(vss_value_new_number((double)pat->as.list_pat.count), line);
+            emit_byte(pat->as.list_pat.has_gather ? VSS_OP_AT_LEAST : VSS_OP_SAME_AS, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+
+            size_t prefix_count = pat->as.list_pat.has_gather ? pat->as.list_pat.gather_index : pat->as.list_pat.count;
+            size_t suffix_count = pat->as.list_pat.has_gather ? (pat->as.list_pat.count - prefix_count) : 0;
+
+            begin_scope();
+            emit_byte(VSS_OP_EMPTY, line);
+            add_local("$pat_tmp", false, line);
+            int tmp_slot = resolve_local(current_compiler, "$pat_tmp");
+
+            int *sub_fails = NULL;
+            int sub_fail_count = 0;
+            int sub_fail_cap = 0;
+
+            for (size_t i = 0; i < prefix_count; i++) {
+                const VSS_MatchPattern *elem = pat->as.list_pat.elements[i];
+                if (elem->kind == VSS_PAT_WILDCARD) continue;
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                emit_constant(vss_value_new_number((double)i), line);
+                emit_byte(VSS_OP_GET_ITEM, line);
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)tmp_slot, line);
+                emit_byte(VSS_OP_POP, line);
+                compile_pattern_check(tmp_slot, elem, line, &sub_fails, &sub_fail_count, &sub_fail_cap);
+            }
+
+            if (pat->as.list_pat.has_gather && pat->as.list_pat.gather_name &&
+                strcmp(pat->as.list_pat.gather_name, "_") != 0) {
+                int gslot = resolve_local(current_compiler, pat->as.list_pat.gather_name);
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                emit_constant(vss_value_new_number((double)prefix_count), line);
+                if (suffix_count == 0) {
+                    emit_bytes(VSS_OP_PORTION, 2, line);
+                } else {
+                    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                    emit_byte(VSS_OP_SIZE_OF, line);
+                    emit_constant(vss_value_new_number((double)suffix_count), line);
+                    emit_byte(VSS_OP_SUB, line);
+                    emit_bytes(VSS_OP_PORTION, 0, line);
+                }
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)gslot, line);
+                emit_byte(VSS_OP_POP, line);
+            }
+
+            for (size_t j = 0; j < suffix_count; j++) {
+                const VSS_MatchPattern *elem = pat->as.list_pat.elements[prefix_count + j];
+                if (elem->kind == VSS_PAT_WILDCARD) continue;
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                emit_constant(vss_value_new_number((double)(suffix_count - j)), line);
+                emit_byte(VSS_OP_GET_REAR, line);
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)tmp_slot, line);
+                emit_byte(VSS_OP_POP, line);
+                compile_pattern_check(tmp_slot, elem, line, &sub_fails, &sub_fail_count, &sub_fail_cap);
+            }
+
+            emit_byte(VSS_OP_POP, line); /* pop $pat_tmp on success */
+            int list_ok = emit_jump(VSS_OP_JUMP, line);
+
+            for (int k = 0; k < sub_fail_count; k++) {
+                patch_jump(sub_fails[k]);
+            }
+            free(sub_fails);
+            end_scope(line); /* pops $pat_tmp on fail and updates compiler */
+            append_jump(fail_jumps, fail_count, fail_cap, emit_jump(VSS_OP_JUMP, line));
+            patch_jump(list_ok);
+            break;
+        }
+        case VSS_PAT_MAP: {
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+            emit_byte(VSS_OP_IS_MAP, line);
+            emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
+
+            if (pat->as.map_pat.count == 0) break;
+
+            begin_scope();
+            emit_byte(VSS_OP_EMPTY, line);
+            add_local("$pat_tmp", false, line);
+            int tmp_slot = resolve_local(current_compiler, "$pat_tmp");
+
+            int *sub_fails = NULL;
+            int sub_fail_count = 0;
+            int sub_fail_cap = 0;
+
+            for (size_t i = 0; i < pat->as.map_pat.count; i++) {
+                VSS_Value k_in = vss_value_new_string(pat->as.map_pat.keys[i]);
+                emit_constant(k_in, line);
+                vss_value_release(k_in);
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                emit_byte(VSS_OP_IN, line);
+                emit_fail_if_false(line, &sub_fails, &sub_fail_count, &sub_fail_cap);
+
+                const VSS_MatchPattern *val_pat = pat->as.map_pat.values[i];
+                if (val_pat->kind != VSS_PAT_WILDCARD) {
+                    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
+                    VSS_Value k_get = vss_value_new_string(pat->as.map_pat.keys[i]);
+                    emit_constant(k_get, line);
+                    vss_value_release(k_get);
+                    emit_byte(VSS_OP_GET_FIELD, line);
+                    emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)tmp_slot, line);
+                    emit_byte(VSS_OP_POP, line);
+                    compile_pattern_check(tmp_slot, val_pat, line, &sub_fails, &sub_fail_count, &sub_fail_cap);
+                }
+            }
+
+            emit_byte(VSS_OP_POP, line); /* pop $pat_tmp on success */
+            int map_ok = emit_jump(VSS_OP_JUMP, line);
+
+            for (int k = 0; k < sub_fail_count; k++) {
+                patch_jump(sub_fails[k]);
+            }
+            free(sub_fails);
+            end_scope(line);
+            append_jump(fail_jumps, fail_count, fail_cap, emit_jump(VSS_OP_JUMP, line));
+            patch_jump(map_ok);
+            break;
+        }
+        case VSS_PAT_OR: {
+            int *or_ok = NULL;
+            int or_ok_count = 0;
+            int or_ok_cap = 0;
+            for (size_t i = 0; i < pat->as.or_pat.count; i++) {
+                int *alt_fails = NULL;
+                int alt_fail_count = 0;
+                int alt_fail_cap = 0;
+                compile_pattern_check(val_slot, pat->as.or_pat.alternatives[i], line,
+                                      &alt_fails, &alt_fail_count, &alt_fail_cap);
+                append_jump(&or_ok, &or_ok_count, &or_ok_cap, emit_jump(VSS_OP_JUMP, line));
+                for (int k = 0; k < alt_fail_count; k++) {
+                    patch_jump(alt_fails[k]);
+                }
+                free(alt_fails);
+            }
+            append_jump(fail_jumps, fail_count, fail_cap, emit_jump(VSS_OP_JUMP, line));
+            for (int k = 0; k < or_ok_count; k++) {
+                patch_jump(or_ok[k]);
+            }
+            free(or_ok);
+            break;
+        }
+    }
+}
+
 static void compile_stmt(VSS_Stmt *stmt) {
     int prev_ast = -1;
     int prev_tok = -1;
@@ -1380,6 +1602,68 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             }
             free(end_jumps);
             
+            end_scope(stmt->line);
+            break;
+        }
+        case VSS_STMT_MATCH: {
+            compile_expr(stmt->as.match_stmt.expr);
+
+            begin_scope();
+            add_local("$match_target", true, stmt->line);
+            int target_slot = resolve_local(current_compiler, "$match_target");
+
+            int *end_jumps = stmt->as.match_stmt.arm_count > 0
+                             ? malloc(sizeof(int) * stmt->as.match_stmt.arm_count)
+                             : NULL;
+            int end_jump_count = 0;
+
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                VSS_MatchArm *arm = &stmt->as.match_stmt.arms[i];
+                VSS_PatternBindings bindings = {0};
+                vss_match_pattern_collect_bindings(arm->pattern, &bindings);
+
+                begin_scope();
+                for (size_t b = 0; b < bindings.count; b++) {
+                    emit_byte(VSS_OP_EMPTY, stmt->line);
+                    add_local(bindings.names[b], false, stmt->line);
+                }
+
+                int *arm_fails = NULL;
+                int arm_fail_count = 0;
+                int arm_fail_cap = 0;
+
+                compile_pattern_check(target_slot, arm->pattern, stmt->line,
+                                      &arm_fails, &arm_fail_count, &arm_fail_cap);
+
+                if (arm->guard) {
+                    compile_expr(arm->guard);
+                    emit_fail_if_false(stmt->line, &arm_fails, &arm_fail_count, &arm_fail_cap);
+                }
+
+                compile_block(arm->block, true, stmt->line);
+
+                for (size_t b = 0; b < bindings.count; b++) {
+                    emit_byte(VSS_OP_POP, stmt->line);
+                }
+                end_jumps[end_jump_count++] = emit_jump(VSS_OP_JUMP, stmt->line);
+
+                for (int k = 0; k < arm_fail_count; k++) {
+                    patch_jump(arm_fails[k]);
+                }
+                free(arm_fails);
+                end_scope(stmt->line);
+                vss_pattern_bindings_free(&bindings);
+            }
+
+            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
+                compile_block(stmt->as.match_stmt.otherwise_branch, true, stmt->line);
+            }
+
+            for (int i = 0; i < end_jump_count; i++) {
+                patch_jump(end_jumps[i]);
+            }
+            free(end_jumps);
+
             end_scope(stmt->line);
             break;
         }

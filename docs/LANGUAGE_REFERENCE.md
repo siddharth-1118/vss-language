@@ -52,6 +52,19 @@ finish
 ```
 - `leave` (break) and `skip` (continue).
 
+### Structural Pattern Matching (`match`)
+`match` supports literals, wildcards (`_`), variable bindings, OR patterns (`a, b`), inclusive/exclusive ranges (`through` / `to`), type patterns (`x: number`, `:boolean`, `u: User`), list destructuring with `gather`, map destructuring, parenthesized runtime expressions `(expr)`, and `when` guard clauses:
+```vss
+match event
+    case 200, 201 -> say "OK"
+    case 10 through 20 -> say "In range"
+    case [head, gather tail] when head above 0 -> say head
+    case map ["type": "user", "name": name] -> say name
+    case n: number -> say n
+    otherwise -> say "Fallback"
+finish
+```
+
 ## 6. Tasks (Functions) & Closures
 ```vss
 task add_nums needs a, b becomes 0

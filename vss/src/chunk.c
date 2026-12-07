@@ -294,6 +294,16 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             printf("%-16s %4d -> %d (type const %d)\n", "VSS_OP_ATTEMPT_TYPED", offset, offset + 4 + jump, type_const);
             return offset + 4;
         }
+        case VSS_OP_IS_LIST:
+            return simple_instruction("VSS_OP_IS_LIST", offset);
+        case VSS_OP_IS_MAP:
+            return simple_instruction("VSS_OP_IS_MAP", offset);
+        case VSS_OP_IS_TYPE:
+            return constant_instruction("VSS_OP_IS_TYPE", chunk, offset);
+        case VSS_OP_IS_TYPE_LONG:
+            return offset + 4;
+        case VSS_OP_RANGE_CHECK:
+            return byte_instruction("VSS_OP_RANGE_CHECK", chunk, offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

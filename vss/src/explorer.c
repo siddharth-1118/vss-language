@@ -467,6 +467,11 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_GET_REAR:           return "OP_GET_REAR";
         case VSS_OP_IN:                 return "OP_IN";
         case VSS_OP_SET_ITEM:           return "OP_SET_ITEM";
+        case VSS_OP_IS_LIST:            return "OP_IS_LIST";
+        case VSS_OP_IS_MAP:             return "OP_IS_MAP";
+        case VSS_OP_IS_TYPE:            return "OP_IS_TYPE";
+        case VSS_OP_IS_TYPE_LONG:       return "OP_IS_TYPE_LONG";
+        case VSS_OP_RANGE_CHECK:        return "OP_RANGE_CHECK";
         default:                        return "OP_UNKNOWN";
     }
 }
@@ -549,6 +554,7 @@ static const char *stmt_kind_name(VSS_StmtKind k) {
         case VSS_STMT_ATTEMPT:      return "Attempt";
         case VSS_STMT_RAISE:        return "Raise";
         case VSS_STMT_CHOOSE:       return "Choose";
+        case VSS_STMT_MATCH:        return "Match";
         case VSS_STMT_PUT:          return "Put";
         case VSS_STMT_SET_FIELD:    return "SetField";
         case VSS_STMT_SET_ITEM:     return "SetItem";
@@ -850,6 +856,25 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
             }
             vss_json_buf_append(b, "],\"otherwise\":");
             serialize_block(b, stmt->as.choose.otherwise_branch);
+            break;
+        case VSS_STMT_MATCH:
+            vss_json_buf_append(b, ",\"expr\":");
+            serialize_expr(b, stmt->as.match_stmt.expr);
+            vss_json_buf_append(b, ",\"arms\":[");
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                if (i > 0) vss_json_buf_append(b, ",");
+                vss_json_buf_append(b, "{\"has_guard\":");
+                vss_json_buf_append(b, stmt->as.match_stmt.arms[i].guard ? "true" : "false");
+                if (stmt->as.match_stmt.arms[i].guard) {
+                    vss_json_buf_append(b, ",\"guard\":");
+                    serialize_expr(b, stmt->as.match_stmt.arms[i].guard);
+                }
+                vss_json_buf_append(b, ",\"block\":");
+                serialize_block(b, stmt->as.match_stmt.arms[i].block);
+                vss_json_buf_append(b, "}");
+            }
+            vss_json_buf_append(b, "],\"otherwise\":");
+            serialize_block(b, stmt->as.match_stmt.otherwise_branch);
             break;
         case VSS_STMT_PUT:
             vss_json_buf_append(b, ",\"value\":");
