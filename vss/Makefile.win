@@ -27,7 +27,17 @@ OBJS = src\ast.obj \
        src\semantic.obj \
        src\token.obj \
        src\value.obj \
-       src\vm.obj
+       src\vm.obj \
+       src\systems\type.obj \
+       src\systems\type_diag.obj \
+       src\systems\type_env.obj \
+       src\systems\type_check.obj \
+       src\systems\mir.obj \
+       src\systems\mir_cfg.obj \
+       src\systems\mir_builder.obj \
+       src\systems\ownership.obj \
+       src\systems\borrow_diag.obj \
+       src\systems\borrow.obj
 
 all: $(TARGET)
 
@@ -38,7 +48,7 @@ $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) /c $< /Fo:$@
 
 clean:
-	-del /f /q src\*.obj $(TARGET) 2>NUL
+	-del /f /q src\*.obj src\systems\*.obj $(TARGET) 2>NUL
 
 test: $(TARGET)
 	$(TARGET) test

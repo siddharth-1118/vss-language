@@ -575,6 +575,13 @@ static void compile_expr_inner(VSS_Expr *expr) {
             compile_comprehension(expr, true);
             break;
         }
+        case VSS_EXPR_CAST:
+        case VSS_EXPR_TUPLE:
+        case VSS_EXPR_BORROW:
+        case VSS_EXPR_DEREF:
+        default:
+            emit_byte(VSS_OP_EMPTY, expr->line);
+            break;
     }
 }
 

@@ -1,0 +1,16 @@
+profile systems
+
+task add_nums(a: i64, b: i64) -> i64
+    send a + b
+finish
+
+make count: i64 = 100
+make name: Text = "VSS"
+make active: Bool = yes
+make ratio: f64 = 1.0
+make pair: (i32, Bool) = (10, yes)
+make arr: [i32; 3] = [1, 2, 3]
+make opt: Option[i64] = Some(42)
+make widened: i64 = (count as i32) as i64
+make sum: i64 = add_nums(count, widened)
+say sum

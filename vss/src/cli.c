@@ -16,6 +16,12 @@
 #include "platform.h"
 #include "version.h"
 #include "cli.h"
+#include "systems/type_check.h"
+#include "systems/mir.h"
+#include "systems/mir_cfg.h"
+#include "systems/mir_builder.h"
+#include "systems/ownership.h"
+#include "systems/borrow.h"
 #include "lexer.h"
 #include "parser.h"
 #include "compiler.h"
@@ -228,6 +234,32 @@ static int run_file(const char *path) {
             free(source);
             vss_current_source = NULL;
             return 1;
+        }
+
+        if (vss_sys_source_has_systems_profile(source)) {
+            VSS_SysTypeChecker tc;
+            vss_sys_checker_init(&tc, source);
+            bool sys_ok = vss_sys_check_program(&tc, ast);
+            if (sys_ok) {
+                VSS_MirProgram mir_prog;
+                sys_ok = vss_mir_lower_program(&tc, ast, &mir_prog);
+                if (sys_ok) {
+                    sys_ok = vss_ownership_analyze_program(&mir_prog, &tc.diags);
+                }
+                if (sys_ok) {
+                    sys_ok = vss_borrow_check_program(&mir_prog, &tc.diags);
+                }
+                vss_mir_program_free(&mir_prog);
+            }
+            if (!sys_ok) {
+                vss_type_diag_print_all(&tc.diags);
+                vss_sys_checker_free(&tc);
+                vss_block_free(ast);
+                free(source);
+                vss_current_source = NULL;
+                return 1;
+            }
+            vss_sys_checker_free(&tc);
         }
         
         if (!vss_semantic_analyze(ast)) {
@@ -1355,6 +1387,7 @@ static void print_help(void) {
     printf("  vss test                   Run test suites in the current directory\n");
     printf("  vss format <file.vss>      Format a VSS source file\n");
     printf("  vss lint <file.vss>        Statically analyze a VSS file\n");
+    printf("  vss hdl <subcmd>           Hardware & HDL tools (Verilog, SystemVerilog, VHDL)\n");
     printf("  vss docs <file.vss>        Generate API documentation from notes\n");
     printf("  vss clean                  Clean build artifacts and temporary files\n");
     printf("  vss doctor                 Check environment setup and installation integrity\n");
@@ -2297,6 +2330,75 @@ int vss_run_cli(int argc, char **argv) {
         return run_lsp();
     }
 
+    if (strcmp(cmd, "check-systems") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss check-systems [--dump-mir] <file.vss>\n");
+            return 1;
+        }
+        bool dump_mir = false;
+        const char *file_arg = argv[2];
+        if (strcmp(argv[2], "--dump-mir") == 0) {
+            if (argc < 4) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument after --dump-mir.\n");
+                return 1;
+            }
+            dump_mir = true;
+            file_arg = argv[3];
+        }
+        char target[1024];
+        if (!resolve_vss_target(file_arg, target, sizeof(target))) {
+            fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", file_arg);
+            return 1;
+        }
+        char *source = read_file_text(target);
+        if (!source) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Could not read file '%s'\n", target);
+            return 1;
+        }
+        vss_current_source = source;
+        VSS_Lexer lexer;
+        vss_lexer_init(&lexer, source);
+        VSS_Parser parser;
+        vss_parser_init(&parser, &lexer);
+        VSS_Block ast = vss_parse_program(&parser);
+        int exit_code = 0;
+        if (parser.had_error) {
+            exit_code = 1;
+        } else {
+            VSS_SysTypeChecker tc;
+            vss_sys_checker_init(&tc, source);
+            if (!vss_sys_check_program(&tc, ast)) {
+                vss_type_diag_print_all(&tc.diags);
+                exit_code = 1;
+            } else {
+                VSS_MirProgram mir_prog;
+                if (!vss_mir_lower_program(&tc, ast, &mir_prog)) {
+                    vss_type_diag_print_all(&tc.diags);
+                    exit_code = 1;
+                } else {
+                    if (dump_mir) {
+                        for (size_t i = 0; i < mir_prog.func_count; i++) {
+                            vss_mir_dump_function(mir_prog.functions[i]);
+                        }
+                    }
+                    if (!vss_ownership_analyze_program(&mir_prog, &tc.diags)) {
+                        vss_type_diag_print_all(&tc.diags);
+                        exit_code = 1;
+                    } else if (!vss_borrow_check_program(&mir_prog, &tc.diags)) {
+                        vss_type_diag_print_all(&tc.diags);
+                        exit_code = 1;
+                    }
+                }
+                vss_mir_program_free(&mir_prog);
+            }
+            vss_sys_checker_free(&tc);
+        }
+        vss_block_free(ast);
+        free(source);
+        vss_current_source = NULL;
+        return exit_code;
+    }
+
     if (strcmp(cmd, "build") == 0) {
         bool release_mode = false;
         bool force_build = false;
@@ -2448,6 +2550,90 @@ int vss_run_cli(int argc, char **argv) {
         }
     }
 
+    if (strcmp(cmd, "hdl") == 0) {
+        if (argc < 3 || strcmp(argv[2], "help") == 0 || strcmp(argv[2], "--help") == 0) {
+            printf("\033[1;36mVSS Hardware & HDL Toolchain\033[0m\n\n");
+            printf("Supported Hardware Coding Languages:\n");
+            printf("  - Verilog       (IEEE 1364-2001) : Digital circuit design, FPGA, VLSI\n");
+            printf("  - SystemVerilog (IEEE 1800-2017) : Advanced digital design and verification\n");
+            printf("  - VHDL          (IEEE 1076-2008) : Digital circuit design and FPGA\n\n");
+            printf("Usage:\n");
+            printf("  vss hdl info                   Show supported HDLs & detect EDA tools\n");
+            printf("  vss hdl sim <file.v|.sv|.vhd>  Simulate an HDL file via external EDA tool\n");
+            printf("  vss hdl lint <file.v|.sv|.vhd> Lint/syntax-check an HDL file\n");
+            printf("  vss run <design.vss>           Run a VSS hardware design (grab \"hdl\")\n");
+            return 0;
+        }
+        const char *sub = argv[2];
+        if (strcmp(sub, "info") == 0) {
+            printf("\033[1;36mVSS Hardware / HDL Support\033[0m\n");
+            printf("  Package: packages/hdl.vss (grab \"hdl\")\n");
+            printf("  Targets:\n");
+            printf("    [1] Verilog       (IEEE 1364-2001) - Digital circuit design, FPGA, VLSI\n");
+            printf("    [2] SystemVerilog (IEEE 1800-2017) - Advanced digital design and verification\n");
+            printf("    [3] VHDL          (IEEE 1076-2008) - Digital circuit design and FPGA\n");
+            printf("  Built-in: Cycle-accurate RTL Simulator + IEEE 1364 VCD Waveform Exporter\n\n");
+            printf("External EDA Tools on PATH:\n");
+            const char *tools[] = {"iverilog", "vvp", "verilator", "ghdl", "yosys"};
+            for (int i = 0; i < 5; i++) {
+                char chk[256];
+#ifdef _WIN32
+                snprintf(chk, sizeof(chk), "where %s >nul 2>&1", tools[i]);
+#else
+                snprintf(chk, sizeof(chk), "command -v %s >/dev/null 2>&1", tools[i]);
+#endif
+                bool found = (vss_execute_cmd(chk) == 0);
+                printf("  %-12s %s\n", tools[i], found ? "\033[1;32m[FOUND]\033[0m" : "\033[1;33m[not found]\033[0m");
+            }
+            return 0;
+        }
+        if (strcmp(sub, "sim") == 0 || strcmp(sub, "lint") == 0) {
+            if (argc < 4) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Missing HDL file. Usage: vss hdl %s <file.v|.sv|.vhd>\n", sub);
+                return 1;
+            }
+            const char *target = argv[3];
+            if (!vss_file_exists(target)) {
+                fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", target);
+                return 1;
+            }
+            size_t len = strlen(target);
+            bool is_sv = (len > 3 && strcmp(target + len - 3, ".sv") == 0);
+            bool is_v = (len > 2 && strcmp(target + len - 2, ".v") == 0);
+            bool is_vhd = (len > 4 && strcmp(target + len - 4, ".vhd") == 0) ||
+                          (len > 5 && strcmp(target + len - 5, ".vhdl") == 0);
+            char cmd_buf[1024];
+            if (is_sv || is_v) {
+                if (strcmp(sub, "lint") == 0) {
+                    snprintf(cmd_buf, sizeof(cmd_buf), "iverilog %s -Wall -tnull \"%s\"", is_sv ? "-g2012" : "-g2001", target);
+                } else {
+                    snprintf(cmd_buf, sizeof(cmd_buf), "iverilog %s -o _vss_sim.vvp \"%s\" && vvp _vss_sim.vvp", is_sv ? "-g2012" : "-g2001", target);
+                }
+                int rc = vss_execute_cmd(cmd_buf);
+                if (rc != 0) {
+                    fprintf(stderr, "\033[1;33mNote:\033[0m External Verilog/SystemVerilog %s requires Icarus Verilog (iverilog) on PATH.\n", sub);
+                }
+                return rc;
+            } else if (is_vhd) {
+                if (strcmp(sub, "lint") == 0) {
+                    snprintf(cmd_buf, sizeof(cmd_buf), "ghdl -s --std=08 \"%s\"", target);
+                } else {
+                    snprintf(cmd_buf, sizeof(cmd_buf), "ghdl -a --std=08 \"%s\"", target);
+                }
+                int rc = vss_execute_cmd(cmd_buf);
+                if (rc != 0) {
+                    fprintf(stderr, "\033[1;33mNote:\033[0m External VHDL %s requires GHDL (ghdl) on PATH.\n", sub);
+                }
+                return rc;
+            } else {
+                fprintf(stderr, "\033[1;31mError:\033[0m Unsupported HDL extension for '%s'. Expected .v, .sv, .vhd, or .vhdl\n", target);
+                return 1;
+            }
+        }
+        fprintf(stderr, "\033[1;31mUnknown hdl subcommand:\033[0m %s. Run 'vss hdl help' for usage.\n", sub);
+        return 1;
+    }
+
     if (strcmp(cmd, "update") == 0) {
         printf("\033[1;36mChecking for updates...\033[0m\n");
         printf("VSS is up to date. Current version: %s\n", VSS_VERSION_STRING);
@@ -2457,7 +2643,7 @@ int vss_run_cli(int argc, char **argv) {
     // ── Priority 3: Unknown command with typo suggestions ────────────────────
     const char *commands[] = {
         "run", "repl", "lsp", "build", "new", "init", "test", "format", "lint",
-        "docs", "doctor", "clean", "package", "update", "help", "version"
+        "hdl", "docs", "doctor", "clean", "package", "update", "help", "version"
     };
     int num_commands = (int)(sizeof(commands) / sizeof(char *));
     const char *suggestion = NULL;

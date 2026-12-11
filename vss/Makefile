@@ -58,7 +58,17 @@ CORE_SRCS = src/ast.c \
             src/semantic.c \
             src/token.c \
             src/value.c \
-            src/vm.c
+            src/vm.c \
+            src/systems/type.c \
+            src/systems/type_diag.c \
+            src/systems/type_env.c \
+            src/systems/type_check.c \
+            src/systems/mir.c \
+            src/systems/mir_cfg.c \
+            src/systems/mir_builder.c \
+            src/systems/ownership.c \
+            src/systems/borrow_diag.c \
+            src/systems/borrow.c
 
 # Native CLI additionally compiles cli.c, main.c, and legacy interpreter.c.
 # (Removed missing src/vss_concurrency.c; nothing in src/ or include/ references it.)
@@ -92,7 +102,7 @@ $(WASM_TARGET): $(CORE_SRCS)
 	$(CC) $(ALL_CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 clean:
-	-$(RM) src/*.o src/*.obj $(TARGET) 2>/dev/null || true
+	-$(RM) src/*.o src/*.obj src/systems/*.o src/systems/*.obj $(TARGET) 2>/dev/null || true
 
 clean-wasm:
 	-$(RM) $(WASM_OUT_DIR)/vss_explorer.js $(WASM_OUT_DIR)/vss_explorer.wasm 2>/dev/null || true
