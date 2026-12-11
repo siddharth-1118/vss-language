@@ -111,6 +111,8 @@ static void check_rvalue(const VSS_MirFunction *fn,
         case VSS_MIR_RVAL_OPTION_SOME:
             check_operand(fn, &rv->as.option_some.inner, states, diags, line, col, emit_diags);
             break;
+        case VSS_MIR_RVAL_REF:
+            break;
     }
 }
 
