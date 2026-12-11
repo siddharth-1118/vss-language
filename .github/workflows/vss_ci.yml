@@ -38,31 +38,51 @@ jobs:
         shell: pwsh
         run: |
           cd vss
-          $srcs = Get-ChildItem src/*.c | ForEach-Object { "src/$($_.Name)" }
+          $srcs = @(Get-ChildItem src/*.c | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude $srcs -o vss.exe -lws2_32 -lshell32
 
       - name: Build & Run C Unit Tests (POSIX)
         if: runner.os != 'Windows'
         run: |
           cd vss
-          CORE=$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c')
+          CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c)"
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_memory_tests -lm -lpthread
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_pqc_tests.c src/pqc.c -o ../c_pqc_tests
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_type_tests.c $CORE -o ../c_systems_type_tests -lm -lpthread
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m4_integration_tests.c $CORE -o ../c_systems_m4_integration_tests -lm -lpthread
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m5_mir_ownership_tests.c $CORE -o ../c_systems_m5_mir_ownership_tests -lm -lpthread
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m6_borrow_tests.c $CORE -o ../c_systems_m6_borrow_tests -lm -lpthread
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m7_lifetime_tests.c $CORE -o ../c_systems_m7_lifetime_tests -lm -lpthread
           cd ..
           ./c_memory_tests
           ./c_pqc_tests
+          ./c_systems_type_tests
+          ./c_systems_m4_integration_tests
+          ./c_systems_m5_mir_ownership_tests
+          ./c_systems_m6_borrow_tests
+          ./c_systems_m7_lifetime_tests
 
       - name: Build & Run C Unit Tests (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cd vss
-          $core = Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }
+          $core = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_memory_tests.c $core -o ..\c_memory_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_pqc_tests.c src\pqc.c -o ..\c_pqc_tests.exe
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_type_tests.c $core -o ..\c_systems_type_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m4_integration_tests.c $core -o ..\c_systems_m4_integration_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m5_mir_ownership_tests.c $core -o ..\c_systems_m5_mir_ownership_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m6_borrow_tests.c $core -o ..\c_systems_m6_borrow_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m7_lifetime_tests.c $core -o ..\c_systems_m7_lifetime_tests.exe -lws2_32 -lshell32
           cd ..
           .\c_memory_tests.exe
           .\c_pqc_tests.exe
+          .\c_systems_type_tests.exe
+          .\c_systems_m4_integration_tests.exe
+          .\c_systems_m5_mir_ownership_tests.exe
+          .\c_systems_m6_borrow_tests.exe
+          .\c_systems_m7_lifetime_tests.exe
 
       - name: Run Core & PQC VSS Test Suite
         shell: pwsh
@@ -86,3 +106,7 @@ jobs:
             & $vss run $t
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          & $vss check-systems tests/systems/valid_systems.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $vss check-systems tests/systems/m7_lifetimes.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
