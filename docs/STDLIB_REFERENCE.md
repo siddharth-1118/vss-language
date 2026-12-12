@@ -10,6 +10,7 @@ Import any standard module using `grab <module>`.
 - **System Builtins:** `__system_args()`, `__system_env(name)`, `__system_exit(code)`, `__system_platform()`, `__system_run(cmd)`.
 - **Time:** `__time_now()`, `__time_ms()` (high-resolution monotonic ms), `__time_sleep(seconds)`, `__time_format(ts, fmt)`.
 - **GC:** `__gc_collect()` (runs cycle-detecting collector and returns freed container count).
+- **Generators & Coroutines (`coroutine task` / `async task`):** `gen.next()`, `gen.is_done()`, `gen.result()`, `gen.close()`, `gen.collect()`, `gen.take(n)`, `await gen`, `async_gather(list)`. Supports `repeat each` and list/map comprehensions.
 
 ## `json`
 - `json.parse(str)` -> list/map/value.

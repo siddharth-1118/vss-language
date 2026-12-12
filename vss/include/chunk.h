@@ -93,7 +93,10 @@ typedef enum {
 
     // VSS 3.4 Typed Exceptions
     VSS_OP_RAISE,
-    VSS_OP_ATTEMPT_TYPED
+    VSS_OP_ATTEMPT_TYPED,
+
+    // Lazy Iteration Protocol (lists, strings, buffers, and Generators)
+    VSS_OP_ITER_NEXT
 } VSS_OpCode;
 
 typedef struct {
