@@ -294,6 +294,12 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             printf("%-16s %4d -> %d (type const %d)\n", "VSS_OP_ATTEMPT_TYPED", offset, offset + 4 + jump, type_const);
             return offset + 4;
         }
+        case VSS_OP_ITER_NEXT: {
+            uint8_t idx_slot = chunk->code[offset + 1];
+            uint16_t jump = (uint16_t)(chunk->code[offset + 2] << 8) | chunk->code[offset + 3];
+            printf("%-16s slot %u -> %d\n", "VSS_OP_ITER_NEXT", idx_slot, offset + 4 + jump);
+            return offset + 4;
+        }
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

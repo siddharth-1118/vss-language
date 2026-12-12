@@ -50,16 +50,26 @@ repeat each item in items
     say item
 finish
 ```
+- `repeat each` and list/map comprehensions support lists, strings, buffers, and lazy `Generator` instances (`coroutine task` + `yield`).
 - `leave` (break) and `skip` (continue).
 
-## 6. Tasks (Functions) & Closures
+## 6. Tasks (Functions), Closures & Coroutines
 ```vss
 task add_nums needs a, b becomes 0
     send a + b
 finish
+
+coroutine task count_up needs limit
+    make i becomes 0
+    during i below limit
+        yield i
+        i becomes i + 1
+    finish
+finish
 ```
 - Variadic parameters: `task log_all needs prefix, gather rest` (`rest` is a list).
 - Lexical closures capture outer variables by upvalue.
+- Coroutines return a `Generator` supporting `next()`, `is_done()`, `result()`, `close()`, `collect()`, `take(n)`, `repeat each`, and `await`.
 
 ## 7. Objects, Inheritance & Interfaces
 ```vss

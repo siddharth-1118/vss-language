@@ -51,6 +51,7 @@ struct LoopCompiler {
     LoopCompiler *enclosing;
     bool is_during;
     int start_offset;
+    int scope_depth;
     int *leave_jumps;
     int leave_count;
     int leave_capacity;
@@ -216,6 +217,21 @@ static int emit_jump(uint8_t instruction, int line) {
     emit_byte(0xff, line);
     emit_byte(0xff, line);
     return current_chunk()->count - 2;
+}
+
+static int emit_iter_next_jump(uint8_t idx_slot, int line) {
+    emit_byte(VSS_OP_ITER_NEXT, line);
+    emit_byte(idx_slot, line);
+    emit_byte(0xff, line);
+    emit_byte(0xff, line);
+    return current_chunk()->count - 2;
+}
+
+static void emit_loop_unwind_pops(int line) {
+    for (int i = current_compiler->local_count - 1; i >= 0; i--) {
+        if (current_compiler->locals[i].depth <= current_loop->scope_depth) break;
+        emit_byte(VSS_OP_POP, line);
+    }
 }
 
 static void compile_error(int line, const char *message) {
@@ -599,18 +615,10 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
     int idx_slot = resolve_local(current_compiler, "$comp_idx");
 
     int loop_start = current_chunk()->count;
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
     emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    emit_byte(VSS_OP_SIZE_OF, line);
-    emit_byte(VSS_OP_BELOW, line);
-
-    int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
-    emit_byte(VSS_OP_POP, line);
+    int exit_jump = emit_iter_next_jump((uint8_t)idx_slot, line);
 
     begin_scope();
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
-    emit_byte(VSS_OP_GET_ITEM, line);
     add_local(var_name, false, line);
 
     int skip_filter = -1;
@@ -640,16 +648,9 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
 
     end_scope(line);
 
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
-    emit_constant(vss_value_new_number(1.0), line);
-    emit_byte(VSS_OP_ADD, line);
-    emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)idx_slot, line);
-    emit_byte(VSS_OP_POP, line);
-
     emit_loop(loop_start, line);
 
     patch_jump(exit_jump);
-    emit_byte(VSS_OP_POP, line);
 
     end_scope(line);
 
@@ -994,6 +995,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.scope_depth = current_compiler->scope_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1065,6 +1067,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             up_loop.enclosing = current_loop;
             up_loop.is_during = false;
             up_loop.start_offset = up_start;
+            up_loop.scope_depth = current_compiler->scope_depth;
             up_loop.leave_jumps = NULL;
             up_loop.leave_count = 0;
             up_loop.leave_capacity = 0;
@@ -1122,6 +1125,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             down_loop.enclosing = current_loop;
             down_loop.is_during = false;
             down_loop.start_offset = down_start;
+            down_loop.scope_depth = current_compiler->scope_depth;
             down_loop.leave_jumps = NULL;
             down_loop.leave_count = 0;
             down_loop.leave_capacity = 0;
@@ -1172,24 +1176,14 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             int list_slot = resolve_local(current_compiler, "$list");
             int index_slot = resolve_local(current_compiler, "$index");
             
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
             emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            emit_byte(VSS_OP_SIZE_OF, stmt->line);
-            emit_byte(VSS_OP_BELOW, stmt->line);
-            
-            int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
-            emit_byte(VSS_OP_POP, stmt->line);
-            
-            begin_scope();
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_byte(VSS_OP_GET_ITEM, stmt->line);
-            add_local(stmt->as.repeat_each.var_name, false, stmt->line);
+            int exit_jump = emit_iter_next_jump((uint8_t)index_slot, stmt->line);
             
             LoopCompiler loop;
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.scope_depth = current_compiler->scope_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1197,6 +1191,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.skip_count = 0;
             loop.skip_capacity = 0;
             current_loop = &loop;
+            
+            begin_scope();
+            add_local(stmt->as.repeat_each.var_name, false, stmt->line);
             
             compile_block(stmt->as.repeat_each.body, false, stmt->line);
             
@@ -1207,16 +1204,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             }
             free(loop.skip_jumps);
             
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_constant(vss_value_new_number(1.0), stmt->line);
-            emit_byte(VSS_OP_ADD, stmt->line);
-            emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_byte(VSS_OP_POP, stmt->line);
-            
             emit_loop(loop_start, stmt->line);
             
             patch_jump(exit_jump);
-            emit_byte(VSS_OP_POP, stmt->line);
             
             for (int k = 0; k < loop.leave_count; k++) {
                 patch_jump(loop.leave_jumps[k]);
@@ -1237,6 +1227,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = true;
             loop.start_offset = loop_start;
+            loop.scope_depth = current_compiler->scope_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1264,6 +1255,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Leave statement outside loop.");
                 break;
             }
+            emit_loop_unwind_pops(stmt->line);
             int jump = emit_jump(VSS_OP_JUMP, stmt->line);
             
             if (current_loop->leave_count >= current_loop->leave_capacity) {
@@ -1278,6 +1270,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Skip statement outside loop.");
                 break;
             }
+            emit_loop_unwind_pops(stmt->line);
             if (current_loop->is_during) {
                 emit_loop(current_loop->start_offset, stmt->line);
             } else {

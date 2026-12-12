@@ -1991,67 +1991,86 @@ extern VSS_THREAD_LOCAL VSS_VM *current_vm_instance;
 extern VSS_THREAD_LOCAL VSS_VM *vss_resume_vm;
 extern VSS_THREAD_LOCAL VSS_VM *vss_yield_target;
 
-static VSS_Value builtin_generator_create(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
-    if (arg_count < 1 || args[0].type != VSS_VAL_CLOSURE) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("generator_create expects a closure.");
-        return vss_value_new_empty();
+/* Generation-tagged opaque handle table for active coroutine/generator VMs */
+typedef struct {
+    VSS_VM *vm;
+    uint32_t generation;
+    bool active;
+} VssGeneratorSlot;
+
+static VSS_THREAD_LOCAL VssGeneratorSlot *g_gen_table = NULL;
+static VSS_THREAD_LOCAL size_t g_gen_capacity = 0;
+
+static double gen_register(VSS_VM *gen_vm) {
+    size_t idx = (size_t)-1;
+    for (size_t i = 0; i < g_gen_capacity; i++) {
+        if (!g_gen_table[i].active) {
+            idx = i;
+            break;
+        }
     }
-    
-    VSS_VM *calling_vm = current_vm_instance;
-    VSS_VM *gen_vm = malloc(sizeof(VSS_VM));
-    VSS_Env *globals = calling_vm ? calling_vm->globals : NULL;
-    vss_vm_init(gen_vm, globals);
-    gen_vm->prev_vm_instance = NULL;
-    
-    gen_vm->stack[0] = args[0];
-    vss_value_retain(args[0]);
-    
-    for (size_t i = 1; i < arg_count; i++) {
-        gen_vm->stack[i] = args[i];
-        vss_value_retain(args[i]);
+    if (idx == (size_t)-1) {
+        if (g_gen_capacity >= 0xFFFFFFU) {
+            return 0.0;
+        }
+        size_t new_cap = (g_gen_capacity == 0) ? 16 : g_gen_capacity * 2;
+        if (new_cap > 0xFFFFFFU) new_cap = 0xFFFFFFU;
+        VssGeneratorSlot *grown = (VssGeneratorSlot *)realloc(g_gen_table, new_cap * sizeof(VssGeneratorSlot));
+        if (!grown) return 0.0;
+        for (size_t i = g_gen_capacity; i < new_cap; i++) {
+            grown[i].vm = NULL;
+            grown[i].generation = 1;
+            grown[i].active = false;
+        }
+        g_gen_table = grown;
+        idx = g_gen_capacity;
+        g_gen_capacity = new_cap;
     }
-    gen_vm->stack_top = gen_vm->stack + arg_count;
-    
-    VSS_CallFrame *frame = &gen_vm->frames[gen_vm->frame_count++];
-    frame->closure = args[0].as.closure;
-    frame->ip = args[0].as.closure->function->chunk.code;
-    frame->slots = gen_vm->stack;
-    
-    current_vm_instance = calling_vm;
-    
-    double ptr_num = (double)(uintptr_t)gen_vm;
-    return vss_value_new_number(ptr_num);
+    if (g_gen_table[idx].generation == 0 || g_gen_table[idx].generation > 0x0FFFFFFFU) {
+        g_gen_table[idx].generation = 1;
+    }
+    g_gen_table[idx].vm = gen_vm;
+    g_gen_table[idx].active = true;
+    uint64_t tok = (((uint64_t)g_gen_table[idx].generation) << 24) | (uint64_t)(idx + 1);
+    return (double)tok;
 }
 
-static VSS_Value builtin_generator_next(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
-    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
-        *out_error = true;
-        *out_error_msg = safe_strdup("generator_next expects a generator pointer.");
-        return vss_value_new_empty();
+static VSS_VM *gen_lookup(double token_val, size_t *out_idx) {
+    if (!isfinite(token_val) || token_val < 1.0 || token_val > 9007199254740991.0) {
+        return NULL;
     }
-    
-    VSS_VM *gen_vm = (VSS_VM*)(uintptr_t)args[0].as.number;
-    if (gen_vm->frame_count == 0) {
-        return vss_value_new_empty();
+    uint64_t tok = (uint64_t)token_val;
+    if ((double)tok != token_val) {
+        return NULL;
     }
-    
-    gen_vm->prev_vm_instance = current_vm_instance;
-    vss_resume_vm = gen_vm;
-    vss_yield_target = gen_vm;
-    
-    vss_vm_run(NULL, NULL);
-    
-    VSS_Value ret_val = vss_value_new_empty();
-    if (gen_vm->yielded) {
-        ret_val = *(--gen_vm->stack_top);
-    } else {
-        ret_val = *(--gen_vm->stack_top);
-        vss_vm_free(gen_vm);
-        free(gen_vm);
+    uint64_t raw_idx = tok & 0xFFFFFFULL;
+    uint32_t gen = (uint32_t)(tok >> 24);
+    if (raw_idx == 0 || gen == 0) {
+        return NULL;
     }
-    
-    return ret_val;
+    size_t idx = (size_t)(raw_idx - 1);
+    if (idx >= g_gen_capacity || !g_gen_table[idx].active ||
+        g_gen_table[idx].generation != gen || g_gen_table[idx].vm == NULL) {
+        return NULL;
+    }
+    if (out_idx) *out_idx = idx;
+    return g_gen_table[idx].vm;
+}
+
+static void gen_release_slot(size_t idx) {
+    if (idx >= g_gen_capacity || !g_gen_table[idx].active) return;
+    VSS_VM *vm = g_gen_table[idx].vm;
+    g_gen_table[idx].vm = NULL;
+    g_gen_table[idx].active = false;
+    g_gen_table[idx].generation++;
+    if (g_gen_table[idx].generation == 0 || g_gen_table[idx].generation > 0x0FFFFFFFU) {
+        g_gen_table[idx].generation = 1;
+    }
+    if (vm) {
+        vm->prev_vm_instance = current_vm_instance;
+        vss_vm_free(vm);
+        free(vm);
+    }
 }
 
 static VSS_Value *gen_map_get(VSS_ValMap *m, const char *key) {
@@ -2085,6 +2104,320 @@ static void gen_map_set(VSS_ValMap *m, const char *key, VSS_Value val) {
     m->count++;
 }
 
+static bool gen_step_vm(VSS_VM *gen_vm, bool *out_yielded, VSS_Value *out_val, char **out_err_msg) {
+    if (!gen_vm || gen_vm->frame_count == 0) {
+        *out_yielded = false;
+        *out_val = vss_value_new_empty();
+        return true;
+    }
+
+    VSS_VM *prev_vm = current_vm_instance;
+    VSS_VM *prev_yield = vss_yield_target;
+
+    gen_vm->prev_vm_instance = prev_vm;
+    gen_vm->yielded = false;
+    gen_vm->last_error[0] = '\0';
+    vss_resume_vm = gen_vm;
+    vss_yield_target = gen_vm;
+
+    bool ok = vss_vm_run(NULL, NULL);
+
+    current_vm_instance = prev_vm;
+    vss_yield_target = prev_yield;
+
+    if (!ok) {
+        *out_yielded = false;
+        *out_val = vss_value_new_empty();
+        if (out_err_msg) {
+            *out_err_msg = safe_strdup(gen_vm->last_error[0] ? gen_vm->last_error : "Generator runtime error");
+        }
+        return false;
+    }
+
+    if (gen_vm->yielded) {
+        gen_vm->yielded = false;
+        *out_yielded = true;
+        *out_val = (gen_vm->stack_top > gen_vm->stack) ? *(--gen_vm->stack_top) : vss_value_new_empty();
+        return true;
+    }
+
+    *out_yielded = false;
+    *out_val = (gen_vm->stack_top > gen_vm->stack) ? *(--gen_vm->stack_top) : vss_value_new_empty();
+    return true;
+}
+
+bool vss_is_generator_instance(VSS_Value v) {
+    return v.type == VSS_VAL_INSTANCE && v.as.instance != NULL &&
+           v.as.instance->klass != NULL && v.as.instance->klass->name != NULL &&
+           strcmp(v.as.instance->klass->name, "Generator") == 0;
+}
+
+bool vss_generator_step_instance(VSS_Value gen_instance, bool *out_has_value, VSS_Value *out_value, char **out_err_msg) {
+    *out_has_value = false;
+    *out_value = vss_value_new_empty();
+    if (!vss_is_generator_instance(gen_instance)) {
+        if (out_err_msg) *out_err_msg = safe_strdup("Expected a Generator instance.");
+        return false;
+    }
+
+    VSS_ValMap *fields = gen_instance.as.instance->fields;
+    VSS_Value *done_val = gen_map_get(fields, "_done");
+    if (done_val && done_val->type == VSS_VAL_BOOL && done_val->as.boolean) {
+        return true;
+    }
+
+    VSS_Value *state_val = gen_map_get(fields, "_state");
+    size_t slot_idx = 0;
+    VSS_VM *gen_vm = (state_val && state_val->type == VSS_VAL_NUMBER)
+                     ? gen_lookup(state_val->as.number, &slot_idx)
+                     : NULL;
+    if (!gen_vm) {
+        gen_map_set(fields, "_done", vss_value_new_bool(true));
+        gen_map_set(fields, "_state", vss_value_new_number(0.0));
+        return true;
+    }
+
+    bool yielded = false;
+    VSS_Value step_val = vss_value_new_empty();
+    if (!gen_step_vm(gen_vm, &yielded, &step_val, out_err_msg)) {
+        gen_release_slot(slot_idx);
+        gen_map_set(fields, "_done", vss_value_new_bool(true));
+        gen_map_set(fields, "_state", vss_value_new_number(0.0));
+        vss_value_release(step_val);
+        return false;
+    }
+
+    if (yielded) {
+        *out_has_value = true;
+        *out_value = step_val;
+        return true;
+    }
+
+    gen_release_slot(slot_idx);
+    gen_map_set(fields, "_done", vss_value_new_bool(true));
+    gen_map_set(fields, "_result", step_val);
+    gen_map_set(fields, "_state", vss_value_new_number(0.0));
+    vss_value_release(step_val);
+    return true;
+}
+
+bool vss_generator_is_done_instance(VSS_Value gen_instance) {
+    if (!vss_is_generator_instance(gen_instance)) return true;
+    VSS_ValMap *fields = gen_instance.as.instance->fields;
+    VSS_Value *done_val = gen_map_get(fields, "_done");
+    if (done_val && done_val->type == VSS_VAL_BOOL && done_val->as.boolean) {
+        return true;
+    }
+    VSS_Value *state_val = gen_map_get(fields, "_state");
+    if (!state_val || state_val->type != VSS_VAL_NUMBER) return true;
+    return gen_lookup(state_val->as.number, NULL) == NULL;
+}
+
+void vss_generator_close_instance(VSS_Value gen_instance) {
+    if (!vss_is_generator_instance(gen_instance)) return;
+    VSS_ValMap *fields = gen_instance.as.instance->fields;
+    VSS_Value *state_val = gen_map_get(fields, "_state");
+    size_t slot_idx = 0;
+    if (state_val && state_val->type == VSS_VAL_NUMBER &&
+        gen_lookup(state_val->as.number, &slot_idx) != NULL) {
+        gen_release_slot(slot_idx);
+    }
+    gen_map_set(fields, "_done", vss_value_new_bool(true));
+    gen_map_set(fields, "_state", vss_value_new_number(0.0));
+}
+
+static VSS_Value builtin_generator_create(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_CLOSURE) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("generator_create expects a closure.");
+        return vss_value_new_empty();
+    }
+
+    VSS_ObjClosure *closure = args[0].as.closure;
+    VSS_ObjFunction *fn = closure->function;
+    size_t passed = arg_count - 1;
+
+    if (passed < fn->min_param_count) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Too few arguments passed to generator.");
+        return vss_value_new_empty();
+    }
+    if (!fn->has_gather && passed > fn->param_count) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Too many arguments passed to generator.");
+        return vss_value_new_empty();
+    }
+    if (1 + fn->param_count >= VSS_STACK_MAX) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Generator argument stack overflow.");
+        return vss_value_new_empty();
+    }
+
+    VSS_VM *calling_vm = current_vm_instance;
+    VSS_VM *gen_vm = (VSS_VM *)malloc(sizeof(VSS_VM));
+    if (!gen_vm) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory creating generator.");
+        return vss_value_new_empty();
+    }
+    VSS_Env *globals = calling_vm ? calling_vm->globals : NULL;
+    vss_vm_init(gen_vm, globals);
+    gen_vm->prev_vm_instance = NULL;
+    gen_vm->suppress_error_print = true;
+
+    gen_vm->stack[0] = args[0];
+    vss_value_retain(args[0]);
+    gen_vm->stack_top = gen_vm->stack + 1;
+
+    if (fn->has_gather) {
+        size_t fixed_count = fn->param_count - 1;
+        size_t copy_fixed = passed < fixed_count ? passed : fixed_count;
+        for (size_t i = 0; i < copy_fixed; i++) {
+            *gen_vm->stack_top = args[1 + i];
+            vss_value_retain(args[1 + i]);
+            gen_vm->stack_top++;
+        }
+        for (size_t i = copy_fixed; i < fixed_count; i++) {
+            *gen_vm->stack_top++ = vss_value_new_empty();
+        }
+        VSS_Value gather_val = vss_value_new_list();
+        for (size_t i = fixed_count; i < passed; i++) {
+            VSS_Value gv = args[1 + i];
+            vss_value_retain(gv);
+            vss_val_list_append(gather_val.as.list, gv);
+        }
+        *gen_vm->stack_top++ = gather_val;
+    } else {
+        for (size_t i = 0; i < passed; i++) {
+            *gen_vm->stack_top = args[1 + i];
+            vss_value_retain(args[1 + i]);
+            gen_vm->stack_top++;
+        }
+        for (size_t i = passed; i < fn->param_count; i++) {
+            *gen_vm->stack_top++ = vss_value_new_empty();
+        }
+    }
+
+    VSS_CallFrame *frame = &gen_vm->frames[gen_vm->frame_count++];
+    frame->closure = closure;
+    frame->ip = fn->chunk.code;
+    frame->slots = gen_vm->stack;
+    frame->prof_start_ms = 0.0;
+
+    current_vm_instance = calling_vm;
+
+    double handle = gen_register(gen_vm);
+    if (handle == 0.0) {
+        gen_vm->prev_vm_instance = calling_vm;
+        vss_vm_free(gen_vm);
+        free(gen_vm);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Maximum active generator handles exceeded.");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_number(handle);
+}
+
+static VSS_Value builtin_generator_next(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("generator_next expects a Generator or generator handle.");
+        return vss_value_new_empty();
+    }
+
+    if (vss_is_generator_instance(args[0])) {
+        VSS_ValMap *fields = args[0].as.instance->fields;
+        VSS_Value *done_val = gen_map_get(fields, "_done");
+        if (done_val && done_val->type == VSS_VAL_BOOL && done_val->as.boolean) {
+            return vss_value_new_empty();
+        }
+        VSS_Value *state_val = gen_map_get(fields, "_state");
+        size_t slot_idx = 0;
+        VSS_VM *gen_vm = (state_val && state_val->type == VSS_VAL_NUMBER)
+                         ? gen_lookup(state_val->as.number, &slot_idx)
+                         : NULL;
+        if (!gen_vm) {
+            gen_map_set(fields, "_done", vss_value_new_bool(true));
+            gen_map_set(fields, "_state", vss_value_new_number(0.0));
+            return vss_value_new_empty();
+        }
+        bool yielded = false;
+        VSS_Value ret_val = vss_value_new_empty();
+        if (!gen_step_vm(gen_vm, &yielded, &ret_val, out_error_msg)) {
+            gen_release_slot(slot_idx);
+            gen_map_set(fields, "_done", vss_value_new_bool(true));
+            gen_map_set(fields, "_state", vss_value_new_number(0.0));
+            vss_value_release(ret_val);
+            *out_error = true;
+            return vss_value_new_empty();
+        }
+        if (!yielded) {
+            gen_release_slot(slot_idx);
+            gen_map_set(fields, "_done", vss_value_new_bool(true));
+            gen_map_set(fields, "_result", ret_val);
+            gen_map_set(fields, "_state", vss_value_new_number(0.0));
+        }
+        return ret_val;
+    }
+
+    if (args[0].type != VSS_VAL_NUMBER) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("generator_next expects a Generator or generator handle.");
+        return vss_value_new_empty();
+    }
+
+    size_t slot_idx = 0;
+    VSS_VM *gen_vm = gen_lookup(args[0].as.number, &slot_idx);
+    if (!gen_vm) {
+        return vss_value_new_empty();
+    }
+
+    bool yielded = false;
+    VSS_Value ret_val = vss_value_new_empty();
+    if (!gen_step_vm(gen_vm, &yielded, &ret_val, out_error_msg)) {
+        gen_release_slot(slot_idx);
+        vss_value_release(ret_val);
+        *out_error = true;
+        return vss_value_new_empty();
+    }
+    if (!yielded) {
+        gen_release_slot(slot_idx);
+    }
+    return ret_val;
+}
+
+static VSS_Value builtin_generator_is_done(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__generator_is_done expects a Generator or generator handle.");
+        return vss_value_new_bool(true);
+    }
+    if (vss_is_generator_instance(args[0])) {
+        return vss_value_new_bool(vss_generator_is_done_instance(args[0]));
+    }
+    if (args[0].type == VSS_VAL_NUMBER) {
+        return vss_value_new_bool(gen_lookup(args[0].as.number, NULL) == NULL);
+    }
+    return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_generator_close(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count < 1) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__generator_close expects a Generator or generator handle.");
+        return vss_value_new_empty();
+    }
+    if (vss_is_generator_instance(args[0])) {
+        vss_generator_close_instance(args[0]);
+    } else if (args[0].type == VSS_VAL_NUMBER) {
+        size_t slot_idx = 0;
+        if (gen_lookup(args[0].as.number, &slot_idx) != NULL) {
+            gen_release_slot(slot_idx);
+        }
+    }
+    return vss_value_new_empty();
+}
+
 static VSS_Value builtin_await(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
     if (arg_count < 1) {
         *out_error = true;
@@ -2092,8 +2425,7 @@ static VSS_Value builtin_await(size_t arg_count, VSS_Value *args, bool *out_erro
         return vss_value_new_empty();
     }
     VSS_Value target = args[0];
-    if (target.type != VSS_VAL_INSTANCE || !target.as.instance || !target.as.instance->klass ||
-        strcmp(target.as.instance->klass->name, "Generator") != 0) {
+    if (!vss_is_generator_instance(target)) {
         vss_value_retain(target);
         return target;
     }
@@ -2110,34 +2442,41 @@ static VSS_Value builtin_await(size_t arg_count, VSS_Value *args, bool *out_erro
     }
 
     VSS_Value *state_val = gen_map_get(fields, "_state");
-    if (!state_val || state_val->type != VSS_VAL_NUMBER) {
-        return vss_value_new_empty();
-    }
-
-    VSS_VM *gen_vm = (VSS_VM *)(uintptr_t)state_val->as.number;
-    if (!gen_vm || gen_vm->frame_count == 0) {
+    size_t slot_idx = 0;
+    VSS_VM *gen_vm = (state_val && state_val->type == VSS_VAL_NUMBER)
+                     ? gen_lookup(state_val->as.number, &slot_idx)
+                     : NULL;
+    if (!gen_vm) {
+        gen_map_set(fields, "_done", vss_value_new_bool(true));
+        gen_map_set(fields, "_state", vss_value_new_number(0.0));
+        VSS_Value *res_val = gen_map_get(fields, "_result");
+        if (res_val) {
+            vss_value_retain(*res_val);
+            return *res_val;
+        }
         return vss_value_new_empty();
     }
 
     for (;;) {
-        gen_vm->prev_vm_instance = current_vm_instance;
-        vss_resume_vm = gen_vm;
-        vss_yield_target = gen_vm;
-        vss_vm_run(NULL, NULL);
-
-        if (gen_vm->yielded) {
-            VSS_Value yv = *(--gen_vm->stack_top);
-            vss_value_release(yv);
+        bool yielded = false;
+        VSS_Value step_val = vss_value_new_empty();
+        if (!gen_step_vm(gen_vm, &yielded, &step_val, out_error_msg)) {
+            gen_release_slot(slot_idx);
+            gen_map_set(fields, "_done", vss_value_new_bool(true));
+            gen_map_set(fields, "_state", vss_value_new_number(0.0));
+            vss_value_release(step_val);
+            *out_error = true;
+            return vss_value_new_empty();
+        }
+        if (yielded) {
+            vss_value_release(step_val);
             continue;
         }
-
-        VSS_Value ret_val = *(--gen_vm->stack_top);
-        vss_vm_free(gen_vm);
-        free(gen_vm);
-
+        gen_release_slot(slot_idx);
         gen_map_set(fields, "_done", vss_value_new_bool(true));
-        gen_map_set(fields, "_result", ret_val);
-        return ret_val;
+        gen_map_set(fields, "_result", step_val);
+        gen_map_set(fields, "_state", vss_value_new_number(0.0));
+        return step_val;
     }
 }
 
@@ -2154,6 +2493,14 @@ static VSS_Value builtin_async_gather(size_t arg_count, VSS_Value *args, bool *o
 
     bool *done = (bool *)calloc(n, sizeof(bool));
     VSS_Value *results = (VSS_Value *)malloc(sizeof(VSS_Value) * n);
+    if (!done || !results) {
+        free(done);
+        free(results);
+        vss_value_release(res_list);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory in async_gather.");
+        return vss_value_new_empty();
+    }
     for (size_t i = 0; i < n; i++) {
         results[i] = vss_value_new_empty();
     }
@@ -2161,8 +2508,7 @@ static VSS_Value builtin_async_gather(size_t arg_count, VSS_Value *args, bool *o
     size_t remaining = n;
     for (size_t i = 0; i < n; i++) {
         VSS_Value t = tasks->items[i];
-        if (t.type != VSS_VAL_INSTANCE || !t.as.instance || !t.as.instance->klass ||
-            strcmp(t.as.instance->klass->name, "Generator") != 0) {
+        if (!vss_is_generator_instance(t)) {
             vss_value_retain(t);
             results[i] = t;
             done[i] = true;
@@ -2186,32 +2532,43 @@ static VSS_Value builtin_async_gather(size_t arg_count, VSS_Value *args, bool *o
             if (done[i]) continue;
             VSS_ValMap *fields = tasks->items[i].as.instance->fields;
             VSS_Value *state_val = gen_map_get(fields, "_state");
-            if (!state_val || state_val->type != VSS_VAL_NUMBER) {
-                done[i] = true;
-                remaining--;
-                continue;
-            }
-            VSS_VM *gen_vm = (VSS_VM *)(uintptr_t)state_val->as.number;
-            if (!gen_vm || gen_vm->frame_count == 0) {
-                done[i] = true;
-                remaining--;
-                continue;
-            }
-            gen_vm->prev_vm_instance = current_vm_instance;
-            vss_resume_vm = gen_vm;
-            vss_yield_target = gen_vm;
-            vss_vm_run(NULL, NULL);
-
-            if (gen_vm->yielded) {
-                VSS_Value yv = *(--gen_vm->stack_top);
-                vss_value_release(yv);
-            } else {
-                VSS_Value ret_val = *(--gen_vm->stack_top);
-                vss_vm_free(gen_vm);
-                free(gen_vm);
+            size_t slot_idx = 0;
+            VSS_VM *gen_vm = (state_val && state_val->type == VSS_VAL_NUMBER)
+                             ? gen_lookup(state_val->as.number, &slot_idx)
+                             : NULL;
+            if (!gen_vm) {
                 gen_map_set(fields, "_done", vss_value_new_bool(true));
-                gen_map_set(fields, "_result", ret_val);
-                results[i] = ret_val;
+                gen_map_set(fields, "_state", vss_value_new_number(0.0));
+                done[i] = true;
+                remaining--;
+                continue;
+            }
+
+            bool yielded = false;
+            VSS_Value step_val = vss_value_new_empty();
+            if (!gen_step_vm(gen_vm, &yielded, &step_val, out_error_msg)) {
+                gen_release_slot(slot_idx);
+                gen_map_set(fields, "_done", vss_value_new_bool(true));
+                gen_map_set(fields, "_state", vss_value_new_number(0.0));
+                vss_value_release(step_val);
+                for (size_t j = 0; j < n; j++) {
+                    vss_value_release(results[j]);
+                }
+                free(done);
+                free(results);
+                vss_value_release(res_list);
+                *out_error = true;
+                return vss_value_new_empty();
+            }
+
+            if (yielded) {
+                vss_value_release(step_val);
+            } else {
+                gen_release_slot(slot_idx);
+                gen_map_set(fields, "_done", vss_value_new_bool(true));
+                gen_map_set(fields, "_result", step_val);
+                gen_map_set(fields, "_state", vss_value_new_number(0.0));
+                results[i] = step_val;
                 done[i] = true;
                 remaining--;
             }
@@ -4452,6 +4809,8 @@ void vss_register_builtins(VSS_Env *env) {
     // Generators & Async/Await Event Loop
     vss_env_define(env, "__generator_create", vss_value_new_native(builtin_generator_create));
     vss_env_define(env, "__generator_next", vss_value_new_native(builtin_generator_next));
+    vss_env_define(env, "__generator_is_done", vss_value_new_native(builtin_generator_is_done));
+    vss_env_define(env, "__generator_close", vss_value_new_native(builtin_generator_close));
     vss_env_define(env, "__await", vss_value_new_native(builtin_await));
     vss_env_define(env, "async_gather", vss_value_new_native(builtin_async_gather));
 
@@ -4572,7 +4931,38 @@ void vss_register_builtins(VSS_Env *env) {
         "        mine._result becomes empty\n"
         "    finish\n"
         "    task next needs\n"
-        "        send __generator_next(mine._state)\n"
+        "        send __generator_next(mine)\n"
+        "    finish\n"
+        "    task is_done needs\n"
+        "        send __generator_is_done(mine)\n"
+        "    finish\n"
+        "    task result needs\n"
+        "        send mine._result\n"
+        "    finish\n"
+        "    task close needs\n"
+        "        send __generator_close(mine)\n"
+        "    finish\n"
+        "    task collect needs\n"
+        "        make res becomes []\n"
+        "        repeat each v in mine\n"
+        "            put v into res\n"
+        "        finish\n"
+        "        send res\n"
+        "    finish\n"
+        "    task take needs n\n"
+        "        make res becomes []\n"
+        "        make count becomes 0\n"
+        "        when n at_most 0\n"
+        "            send res\n"
+        "        finish\n"
+        "        repeat each v in mine\n"
+        "            put v into res\n"
+        "            count becomes count + 1\n"
+        "            when count at_least n\n"
+        "                leave\n"
+        "            finish\n"
+        "        finish\n"
+        "        send res\n"
         "    finish\n"
         "finish\n"
         "\n"

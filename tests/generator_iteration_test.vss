@@ -1,0 +1,191 @@
+note First-Class Lazy Generator Iteration & Coroutine Lifecycle Test Suite
+
+say "=== 1. Basic Generator repeat each Iteration ==="
+coroutine task count_up needs start, stop
+    make i becomes start
+    during i below stop
+        yield i
+        i becomes i + 1
+    finish
+finish
+
+make nums becomes []
+repeat each n in count_up(1, 6)
+    put n into nums
+finish
+when __size(nums) not_same_as 5 or (nums item 0) not_same_as 1 or (nums item 4) not_same_as 5
+    raise "Basic generator repeat each mismatch"
+finish
+say "1. Basic generator repeat each OK"
+
+say "=== 2. Generator Yielding empty Explicitly ==="
+coroutine task with_empties
+    yield 10
+    yield empty
+    yield 20
+finish
+
+make emp_items becomes []
+repeat each v in with_empties()
+    put v into emp_items
+finish
+when __size(emp_items) not_same_as 3 or (emp_items item 1) not_same_as empty or (emp_items item 2) not_same_as 20
+    raise "Generator yielding empty stopped prematurely"
+finish
+say "2. Yielding empty preserved OK"
+
+say "=== 3. Infinite Lazy Generator with skip, leave, and Body Locals ==="
+coroutine task naturals
+    make n becomes 0
+    during yes
+        yield n
+        n becomes n + 1
+    finish
+finish
+
+make nat_gen becomes naturals()
+make evens becomes []
+repeat each x in nat_gen
+    make doubled becomes x * 2
+    when x % 2 not_same_as 0
+        skip
+    finish
+    when x above 6
+        leave
+    finish
+    put doubled into evens
+finish
+when __size(evens) not_same_as 4 or (evens item 0) not_same_as 0 or (evens item 3) not_same_as 12
+    raise "Infinite generator skip/leave mismatch"
+finish
+note Verify nat_gen continues from 9 after leaving on x=8!
+make next_after_leave becomes nat_gen.next()
+when next_after_leave not_same_as 9 or nat_gen.is_done() same_as yes
+    raise "Generator resume after leave mismatch"
+finish
+nat_gen.close()
+when nat_gen.is_done() not_same_as yes
+    raise "Generator close() did not mark done"
+finish
+say "3. Infinite generator skip/leave/resume/close OK"
+
+say "=== 4. Generator Lifecycle Methods (next, is_done, result, collect, take) ==="
+coroutine task squares_with_result needs limit
+    make i becomes 1
+    during i at_most limit
+        yield i * i
+        i becomes i + 1
+    finish
+    send "finished_" + limit
+finish
+
+make sg becomes squares_with_result(4)
+when sg.is_done() not_same_as no
+    raise "Fresh generator should not be done"
+finish
+make first_two becomes sg.take(2)
+when __size(first_two) not_same_as 2 or (first_two item 0) not_same_as 1 or (first_two item 1) not_same_as 4
+    raise "take(2) mismatch"
+finish
+make rest_items becomes sg.collect()
+when __size(rest_items) not_same_as 2 or (rest_items item 0) not_same_as 9 or (rest_items item 1) not_same_as 16
+    raise "collect() mismatch"
+finish
+when sg.is_done() not_same_as yes or sg.result() not_same_as "finished_4"
+    raise "Generator result() or is_done() mismatch"
+finish
+
+note Safe repeated next() after exhaustion and stale numeric handles (no UAF!)
+when sg.next() not_same_as empty or sg.next() not_same_as empty
+    raise "Repeated next() after completion should return empty"
+finish
+when __generator_next(0) not_same_as empty or __generator_next(999999999) not_same_as empty
+    raise "Stale/invalid generator handle should safely return empty"
+finish
+say "4. Lifecycle methods & UAF safety OK"
+
+say "=== 5. List & Map Comprehensions over Generators ==="
+make comp_list becomes [x * 10 each x in count_up(1, 6) when x % 2 same_as 1]
+when __size(comp_list) not_same_as 3 or (comp_list item 0) not_same_as 10 or (comp_list item 2) not_same_as 50
+    raise "List comprehension over generator mismatch"
+finish
+
+make comp_map becomes map [ "k" + x : x * x each x in count_up(1, 4) ]
+when (comp_map field "k1") not_same_as 1 or (comp_map field "k3") not_same_as 9
+    raise "Map comprehension over generator mismatch"
+finish
+say "5. Comprehensions over generators OK"
+
+say "=== 6. Functional Stdlib & Nested Generators ==="
+make mapped becomes map_list(count_up(1, 5), { x -> x + 100 })
+make filtered becomes filter(count_up(1, 7), { x -> x % 2 same_as 0 })
+make total becomes reduce(count_up(1, 5), 0, { acc, x -> acc + x })
+when __size(mapped) not_same_as 4 or (mapped item 3) not_same_as 104
+    raise "map_list on generator mismatch"
+finish
+when __size(filtered) not_same_as 3 or (filtered item 2) not_same_as 6
+    raise "filter on generator mismatch"
+finish
+when total not_same_as 10
+    raise "reduce on generator mismatch"
+finish
+
+coroutine task pipeline needs limit
+    repeat each x in count_up(1, limit)
+        when x % 2 same_as 0
+            yield x * 10
+        finish
+    finish
+finish
+make piped becomes pipeline(7).collect()
+when __size(piped) not_same_as 3 or (piped item 0) not_same_as 20 or (piped item 2) not_same_as 60
+    raise "Nested generator pipeline mismatch"
+finish
+say "6. Functional stdlib & nested generators OK"
+
+say "=== 7. Error Propagation & Partial Stepping + await ==="
+coroutine task failing_gen
+    yield 1
+    raise "gen_boom"
+finish
+
+make caught_gen_err becomes no
+attempt
+    repeat each x in failing_gen()
+        make _ignored becomes x
+    finish
+rescue err
+    caught_gen_err becomes yes
+finish
+when caught_gen_err not_same_as yes
+    raise "Generator error was not caught by caller attempt/rescue"
+finish
+
+async task partial_async needs n
+    yield n
+    yield n + 1
+    send n * 100
+finish
+make pa becomes partial_async(5)
+make p0 becomes pa.next()
+make p_final becomes await pa
+make p_cached becomes await pa
+when p0 not_same_as 5 or p_final not_same_as 500 or p_cached not_same_as 500
+    raise "Partial step + await mismatch"
+finish
+say "7. Error propagation & partial await OK"
+
+say "=== 8. Slot Reuse Stress Test (>128 Generators) ==="
+make stress_sum becomes 0
+repeat idx through 1 to 150
+    make g_tmp becomes count_up(1, 4)
+    repeat each v in g_tmp
+        stress_sum becomes stress_sum + v
+    finish
+finish
+when stress_sum not_same_as 900
+    raise "Generator handle slot reuse stress test failed"
+finish
+say "8. Slot reuse stress test OK"
+
+say "ALL_GENERATOR_ITERATION_TESTS_PASSED"

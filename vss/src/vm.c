@@ -114,6 +114,7 @@ void vss_vm_profile_print(void) {
 }
 
 static bool runtime_error(const char *format, ...);
+static void close_upvalues(VSS_VM *vm, VSS_Value *last);
 
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     vm->stack_top = vm->stack;
@@ -126,10 +127,13 @@ void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     }
     vm->prev_vm_instance = current_vm_instance;
     vm->yielded = false;
+    vm->suppress_error_print = false;
+    vm->last_error[0] = '\0';
     current_vm_instance = vm;
 }
 
 void vss_vm_free(VSS_VM *vm) {
+    close_upvalues(vm, vm->stack);
     if (vm->globals) {
         vss_env_release(vm->globals);
     }
@@ -265,7 +269,7 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
 
     if (vss_explorer_is_active()) {
         vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
-    } else {
+    } else if (!vm->suppress_error_print) {
         if (vm->trap_count > 0) {
             fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
         }
@@ -293,7 +297,9 @@ static bool runtime_error(const char *format, ...) {
     vsnprintf(err_msg, sizeof(err_msg), format, args);
     va_end(args);
 
-    if (!vss_explorer_is_active() && vm->trap_count == 0) {
+    snprintf(vm->last_error, sizeof(vm->last_error), "%s", err_msg);
+
+    if (!vss_explorer_is_active() && vm->trap_count == 0 && !vm->suppress_error_print) {
         fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
     }
 
@@ -1493,7 +1499,8 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     snprintf(err_msg, sizeof(err_msg), "%s", s ? s : "Error");
                     free(s);
                 }
-                if (!vss_explorer_is_active() && vm.trap_count == 0) {
+                snprintf(vm.last_error, sizeof(vm.last_error), "%s", err_msg);
+                if (!vss_explorer_is_active() && vm.trap_count == 0 && !vm.suppress_error_print) {
                     fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
                 }
                 bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
@@ -1815,6 +1822,71 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     free(buf);
                 }
                 vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                break;
+            }
+            case VSS_OP_ITER_NEXT: {
+                uint8_t idx_slot = *frame->ip++;
+                uint16_t exit_offset = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value target = pop();
+                if (target.type == VSS_VAL_LIST || target.type == VSS_VAL_STRING || target.type == VSS_VAL_BUFFER) {
+                    VSS_Value idx_val = frame->slots[idx_slot];
+                    size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                                 ? (size_t)idx_val.as.number
+                                 : 0;
+                    size_t len = 0;
+                    if (target.type == VSS_VAL_LIST) {
+                        len = target.as.list->count;
+                    } else if (target.type == VSS_VAL_BUFFER) {
+                        if (target.as.buffer->is_secret) {
+                            vss_value_release(target);
+                            raise_runtime_error("Iteration is not permitted on SecretBuffer.");
+                        }
+                        len = target.as.buffer->size;
+                    } else {
+                        len = target.as.string->chars ? strlen(target.as.string->chars) : 0;
+                    }
+
+                    if (idx < len) {
+                        VSS_Value item = vss_value_new_empty();
+                        if (target.type == VSS_VAL_LIST) {
+                            item = target.as.list->items[idx];
+                            vss_value_retain(item);
+                        } else if (target.type == VSS_VAL_BUFFER) {
+                            item = vss_value_new_number((double)target.as.buffer->data[idx]);
+                        } else {
+                            char ch_buf[2] = { target.as.string->chars[idx], '\0' };
+                            item = vss_value_new_string(ch_buf);
+                        }
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(item);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else if (vss_is_generator_instance(target)) {
+                    bool has_item = false;
+                    VSS_Value item = vss_value_new_empty();
+                    char *gen_err = NULL;
+                    bool ok = vss_generator_step_instance(target, &has_item, &item, &gen_err);
+                    vss_value_release(target);
+                    if (!ok) {
+                        char err_copy[512];
+                        snprintf(err_copy, sizeof(err_copy), "%s", gen_err ? gen_err : "Generator iteration error.");
+                        free(gen_err);
+                        raise_runtime_error("%s", err_copy);
+                    }
+                    if (has_item) {
+                        push(item);
+                    } else {
+                        vss_value_release(item);
+                        frame->ip += exit_offset;
+                    }
+                } else {
+                    vss_value_release(target);
+                    raise_runtime_error("Iteration expects a list, string, buffer, or Generator.");
+                }
                 break;
             }
             default:
