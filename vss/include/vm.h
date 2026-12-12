@@ -54,6 +54,7 @@ bool vss_is_generator_instance(VSS_Value v);
 bool vss_generator_step_instance(VSS_Value gen_instance, bool *out_has_value, VSS_Value *out_value, char **out_err_msg);
 bool vss_generator_is_done_instance(VSS_Value gen_instance);
 void vss_generator_close_instance(VSS_Value gen_instance);
+void vss_generator_cleanup_thread(void);
 
 extern bool vss_vm_profile_enabled;
 void vss_vm_profile_reset(void);

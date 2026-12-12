@@ -348,7 +348,12 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
 #define vm (*vm_ptr)
 #define raise_runtime_error(...) do { \
     if (runtime_error(__VA_ARGS__)) goto vm_dispatch; \
-    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); } \
+    if (!is_resumed) { \
+        VSS_VM *prev = vm.prev_vm_instance; \
+        vss_vm_free(vm_ptr); \
+        free(vm_ptr); \
+        if (prev == NULL) { clear_module_cache(); vss_generator_cleanup_thread(); } \
+    } \
     return false; \
 } while (0)
 
@@ -913,6 +918,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_vm_free(&vm);
                     if (vm.prev_vm_instance == NULL) {
                         clear_module_cache();
+                        vss_generator_cleanup_thread();
                     }
                     if (!is_resumed) {
                         free(vm_ptr);
@@ -946,6 +952,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         vss_vm_free(&vm);
                         if (vm.prev_vm_instance == NULL) {
                             clear_module_cache();
+                            vss_generator_cleanup_thread();
                         }
                         if (!is_resumed) {
                             free(vm_ptr);
@@ -1506,7 +1513,12 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
                 vss_value_release(err_val);
                 if (!trapped) {
-                    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); }
+                    if (!is_resumed) {
+                        VSS_VM *prev = vm.prev_vm_instance;
+                        vss_vm_free(vm_ptr);
+                        free(vm_ptr);
+                        if (prev == NULL) { clear_module_cache(); vss_generator_cleanup_thread(); }
+                    }
                     return false;
                 }
                 break;

@@ -2095,7 +2095,9 @@ static void gen_map_set(VSS_ValMap *m, const char *key, VSS_Value val) {
     }
     if (m->count >= m->capacity) {
         size_t new_cap = m->capacity == 0 ? 4 : m->capacity * 2;
-        m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        VSS_ValMapEntry *grown = (VSS_ValMapEntry *)realloc(m->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        if (!grown) return;
+        m->entries = grown;
         m->capacity = new_cap;
     }
     m->entries[m->count].key = safe_strdup(key);
@@ -2224,6 +2226,23 @@ void vss_generator_close_instance(VSS_Value gen_instance) {
     }
     gen_map_set(fields, "_done", vss_value_new_bool(true));
     gen_map_set(fields, "_state", vss_value_new_number(0.0));
+}
+
+void vss_generator_cleanup_thread(void) {
+    if (!g_gen_table) return;
+    for (size_t i = 0; i < g_gen_capacity; i++) {
+        if (g_gen_table[i].active && g_gen_table[i].vm != NULL) {
+            VSS_VM *vm = g_gen_table[i].vm;
+            g_gen_table[i].vm = NULL;
+            g_gen_table[i].active = false;
+            vm->prev_vm_instance = current_vm_instance;
+            vss_vm_free(vm);
+            free(vm);
+        }
+    }
+    free(g_gen_table);
+    g_gen_table = NULL;
+    g_gen_capacity = 0;
 }
 
 static VSS_Value builtin_generator_create(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {

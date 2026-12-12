@@ -115,9 +115,69 @@ static void test_explorer_iter_next_trace(void) {
     printf("PASS: test_explorer_iter_next_trace\n");
 }
 
+static void test_generator_adversarial_handles_and_cleanup(void) {
+    const char *src =
+        "coroutine task gen_one needs v\n"
+        "    yield v\n"
+        "    yield v + 1\n"
+        "    send v + 2\n"
+        "finish\n"
+        "make g1 becomes gen_one(10)\n"
+        "make h1 becomes g1._state\n"
+        "make first becomes g1.next()\n"
+        "g1.close()\n"
+        "g1.close()\n" /* double close */
+        "make g2 becomes gen_one(100)\n" /* reuses slot 0 with incremented generation */
+        "make stale_res becomes __generator_next(h1)\n"
+        "make bad_frac becomes __generator_next(1.5)\n"
+        "make bad_neg becomes __generator_next(-5)\n"
+        "make bad_huge becomes __generator_next(9007199254740992)\n"
+        "make g2_first becomes g2.next()\n"
+        /* Leave g2 suspended to test VM destruction cleanup under ASan */
+        "make abandoned becomes gen_one(999)\n"
+        "make ab_first becomes abandoned.next()\n";
+
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, src);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    VSS_Block ast = vss_parse_program(&parser);
+    assert(!parser.had_error);
+    assert(vss_semantic_analyze(ast));
+
+    VSS_ObjFunction *fn = vss_compile_program(ast);
+    vss_block_free(ast);
+    assert(fn != NULL);
+
+    VSS_Env *env = vss_env_new(NULL);
+    vss_register_builtins(env);
+    assert(vss_vm_run(fn, env));
+
+    VSS_Value v = vss_value_new_empty();
+    assert(vss_env_get(env, "first", &v) && v.type == VSS_VAL_NUMBER && v.as.number == 10.0);
+    vss_value_release(v);
+    assert(vss_env_get(env, "stale_res", &v) && v.type == VSS_VAL_EMPTY);
+    vss_value_release(v);
+    assert(vss_env_get(env, "bad_frac", &v) && v.type == VSS_VAL_EMPTY);
+    vss_value_release(v);
+    assert(vss_env_get(env, "bad_neg", &v) && v.type == VSS_VAL_EMPTY);
+    vss_value_release(v);
+    assert(vss_env_get(env, "bad_huge", &v) && v.type == VSS_VAL_EMPTY);
+    vss_value_release(v);
+    assert(vss_env_get(env, "g2_first", &v) && v.type == VSS_VAL_NUMBER && v.as.number == 100.0);
+    vss_value_release(v);
+    assert(vss_env_get(env, "ab_first", &v) && v.type == VSS_VAL_NUMBER && v.as.number == 999.0);
+    vss_value_release(v);
+
+    vss_env_release(env);
+    vss_function_release(fn);
+    printf("PASS: test_generator_adversarial_handles_and_cleanup\n");
+}
+
 int main(void) {
     test_generator_iteration_and_lifecycle_vm();
     test_explorer_iter_next_trace();
+    test_generator_adversarial_handles_and_cleanup();
     printf("ALL GENERATOR C UNIT TESTS PASSED.\n");
     return 0;
 }

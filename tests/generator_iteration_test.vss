@@ -188,4 +188,68 @@ when stress_sum not_same_as 900
 finish
 say "8. Slot reuse stress test OK"
 
+say "=== 9. Stale Handle After Slot Reuse, Double Close, Recursive & Nested Loops ==="
+make g_old becomes count_up(1, 4)
+make h_old becomes g_old._state
+make _v0 becomes g_old.next()
+g_old.close()
+g_old.close()
+make g_new becomes count_up(50, 53)
+when __generator_next(h_old) not_same_as empty
+    raise "Stale handle revalidated after slot reuse!"
+finish
+when g_new.next() not_same_as 50
+    raise "New generator corrupted by stale handle check"
+finish
+g_new.close()
+
+coroutine task rec_gen needs n
+    when n at_most 0
+        send 0
+    finish
+    yield n
+    repeat each sub in rec_gen(n - 1)
+        yield sub
+    finish
+finish
+make rec_out becomes rec_gen(4).collect()
+when __size(rec_out) not_same_as 4 or (rec_out item 0) not_same_as 4 or (rec_out item 3) not_same_as 1
+    raise "Recursive generator mismatch"
+finish
+
+make nested_sum becomes 0
+repeat each a in count_up(1, 4)
+    make outer_tmp becomes a * 10
+    when a same_as 2
+        skip
+    finish
+    repeat each b in count_up(1, 4)
+        make inner_tmp becomes b
+        when b same_as 2
+            skip
+        finish
+        when b same_as 3
+            leave
+        finish
+        nested_sum becomes nested_sum + outer_tmp + inner_tmp
+    finish
+finish
+note a=1 -> 10+1=11; a=2 -> skip; a=3 -> 30+1=31; total=42
+when nested_sum not_same_as 42
+    raise "Nested loop skip/leave stack balance mismatch"
+finish
+
+make caught_bad_iter becomes no
+attempt
+    repeat each x in 42
+        say x
+    finish
+rescue err
+    caught_bad_iter becomes yes
+finish
+when caught_bad_iter not_same_as yes
+    raise "Invalid iterator did not raise runtime error"
+finish
+say "9. Adversarial handles, recursive generators, nested loops & invalid iterator OK"
+
 say "ALL_GENERATOR_ITERATION_TESTS_PASSED"
