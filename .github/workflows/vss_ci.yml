@@ -75,6 +75,7 @@ jobs:
             "tests/pqc_pure_test.vss",
             "tests/thread_sync_test.vss",
             "tests/errors_test.vss",
+            "tests/exceptions_test.vss",
             "tests/stdlib_test.vss",
             "tests/packages_test.vss",
             "tests/lockfile_test.vss",

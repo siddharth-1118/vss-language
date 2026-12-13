@@ -8,6 +8,7 @@
 #include "object.h"
 #include "env.h"
 #include "compiler.h"
+#include "interpreter.h"
 #include "lexer.h"
 #include "parser.h"
 #include "vm.h"
@@ -99,10 +100,67 @@ static void test_env_hash_table(void) {
     printf("PASS: test_env_hash_table\n");
 }
 
+static bool run_vss_snippet(const char *src) {
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, src);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    VSS_Block ast = vss_parse_program(&parser);
+    if (parser.had_error) {
+        vss_block_free(ast);
+        return false;
+    }
+    VSS_ObjFunction *func = vss_compile_program(ast);
+    vss_block_free(ast);
+    if (!func) return false;
+    VSS_Env *env = vss_env_new(NULL);
+    vss_register_builtins(env);
+    bool ok = vss_vm_run(func, env);
+    vss_function_release(func);
+    vss_env_release(env);
+    return ok;
+}
+
+static void test_exception_unwinding_and_traps(void) {
+    const char *ok_prog =
+        "make log becomes []\n"
+        "task f\n"
+        "    attempt\n"
+        "        send 10\n"
+        "    always\n"
+        "        put 1 into log\n"
+        "    finish\n"
+        "finish\n"
+        "make v becomes f()\n"
+        "when v not_same_as 10 or (size of log) not_same_as 1\n"
+        "    raise \"fail\"\n"
+        "finish\n";
+    assert(run_vss_snippet(ok_prog));
+
+    const char *uncaught_with_always =
+        "attempt\n"
+        "    make x becomes 1\n"
+        "rescue IndexError as e\n"
+        "    make y becomes 2\n"
+        "always\n"
+        "    make z becomes 3\n"
+        "finish\n"
+        "attempt\n"
+        "    raise \"boom\"\n"
+        "rescue ZeroDivisionError as z\n"
+        "    make w becomes 0\n"
+        "always\n"
+        "    make cleanup becomes 1\n"
+        "finish\n";
+    assert(!run_vss_snippet(uncaught_with_always));
+    printf("PASS: test_exception_unwinding_and_traps\n");
+}
+
 int main(void) {
     test_closure_receiver_refcount();
     test_cycle_gc_collection();
     test_env_hash_table();
+    test_exception_unwinding_and_traps();
     printf("ALL C UNIT TESTS PASSED.\n");
     return 0;
 }

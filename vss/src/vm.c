@@ -119,6 +119,7 @@ void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     vm->stack_top = vm->stack;
     vm->frame_count = 0;
     vm->trap_count = 0;
+    vm->last_error_line = 0;
     vm->open_upvalues = NULL;
     vm->globals = global_env;
     if (global_env) {
@@ -198,6 +199,37 @@ static void close_upvalues(VSS_VM *vm, VSS_Value *last) {
     }
 }
 
+static void format_error_message(VSS_Value err_val, char *err_msg, size_t cap) {
+    if (err_val.type == VSS_VAL_STRING && err_val.as.string && err_val.as.string->chars) {
+        snprintf(err_msg, cap, "%s", err_val.as.string->chars);
+    } else if (err_val.type == VSS_VAL_INSTANCE && err_val.as.instance && err_val.as.instance->klass) {
+        snprintf(err_msg, cap, "%s", err_val.as.instance->klass->name);
+    } else if (err_val.type == VSS_VAL_MAP && err_val.as.map) {
+        const char *name = NULL;
+        const char *msg = NULL;
+        for (size_t i = 0; i < err_val.as.map->count; i++) {
+            VSS_ValMapEntry *e = &err_val.as.map->entries[i];
+            if (!e->key || e->value.type != VSS_VAL_STRING || !e->value.as.string) continue;
+            if (strcmp(e->key, "name") == 0) name = e->value.as.string->chars;
+            else if (strcmp(e->key, "message") == 0) msg = e->value.as.string->chars;
+        }
+        if (name && msg) {
+            snprintf(err_msg, cap, "%s: %s", name, msg);
+            return;
+        } else if (name) {
+            snprintf(err_msg, cap, "%s", name);
+            return;
+        }
+        char *s = vss_value_to_string(err_val);
+        snprintf(err_msg, cap, "%s", s ? s : "Error");
+        free(s);
+    } else {
+        char *s = vss_value_to_string(err_val);
+        snprintf(err_msg, cap, "%s", s ? s : "Error");
+        free(s);
+    }
+}
+
 static bool error_type_matches(const char *expected, VSS_Value err_val, const char *err_msg) {
     if (!expected || expected[0] == '\0') return true;
     if (strcmp(expected, "Error") == 0 || strcmp(expected, "RuntimeError") == 0) return true;
@@ -210,23 +242,64 @@ static bool error_type_matches(const char *expected, VSS_Value err_val, const ch
         }
     }
 
-    if (err_msg) {
+    if (err_val.type == VSS_VAL_MAP && err_val.as.map) {
+        for (size_t i = 0; i < err_val.as.map->count; i++) {
+            VSS_ValMapEntry *e = &err_val.as.map->entries[i];
+            if (!e->key || e->value.type != VSS_VAL_STRING || !e->value.as.string) continue;
+            if ((strcmp(e->key, "name") == 0 || strcmp(e->key, "type") == 0) &&
+                strcmp(e->value.as.string->chars, expected) == 0) {
+                return true;
+            }
+        }
+    }
+
+    const char *msg = err_msg;
+    if (!msg && err_val.type == VSS_VAL_STRING && err_val.as.string) {
+        msg = err_val.as.string->chars;
+    }
+
+    if (msg) {
         if (strcmp(expected, "ZeroDivisionError") == 0 &&
-            (strstr(err_msg, "Division by zero") || strstr(err_msg, "Modulo by zero"))) {
+            (strstr(msg, "Division by zero") || strstr(msg, "Modulo by zero"))) {
             return true;
         }
-        if (strcmp(expected, "NameError") == 0 && strstr(err_msg, "Undefined variable")) {
+        if (strcmp(expected, "NameError") == 0 &&
+            (strstr(msg, "Undefined variable") || strstr(msg, "Cannot reassign to"))) {
             return true;
         }
-        if (strcmp(expected, "IOError") == 0 && strstr(err_msg, "Could not open file")) {
+        if (strcmp(expected, "IOError") == 0 &&
+            (strstr(msg, "Could not open file") || strstr(msg, "Failed to open") ||
+             strstr(msg, "Failed to read") || strstr(msg, "Failed to write") ||
+             strstr(msg, "Failed to seek file") || strstr(msg, "Failed to close") ||
+             strstr(msg, "Could not determine file size") || strstr(msg, "Out of memory reading file"))) {
             return true;
         }
         if (strcmp(expected, "TypeError") == 0 &&
-            (strstr(err_msg, "must be") || strstr(err_msg, "expects") || strstr(err_msg, "Can only add"))) {
+            (strstr(msg, "must be") || strstr(msg, "expects") || strstr(msg, "Can only add") ||
+             strstr(msg, "Can only set") || strstr(msg, "is not callable") ||
+             strstr(msg, "Cannot access fields") || strstr(msg, "Cannot set fields") ||
+             strstr(msg, "Expected at least") || strstr(msg, "Expected at most"))) {
             return true;
         }
         if (strcmp(expected, "IndexError") == 0 &&
-            (strstr(err_msg, "out of bounds") || strstr(err_msg, "bounds"))) {
+            (strstr(msg, "out of bounds") || strstr(msg, "bounds") ||
+             strstr(msg, "index out of range") || strstr(msg, "rear offset"))) {
+            return true;
+        }
+        if (strcmp(expected, "KeyError") == 0 &&
+            (strstr(msg, "Map key") || strstr(msg, "Field or method") ||
+             strstr(msg, "Enum member") || strstr(msg, "Static method") ||
+             (strstr(msg, "Method '") && strstr(msg, "not found")))) {
+            return true;
+        }
+        if (strcmp(expected, "ValueError") == 0 &&
+            (strstr(msg, "finite integer") || strstr(msg, "Invalid ") ||
+             strstr(msg, "size out of range"))) {
+            return true;
+        }
+        if ((strcmp(expected, "ImportError") == 0 || strcmp(expected, "ModuleNotFoundError") == 0) &&
+            (strstr(msg, "Grab module") || strstr(msg, "grabbing module") ||
+             strstr(msg, "Syntax error in module"))) {
             return true;
         }
     }
@@ -236,10 +309,40 @@ static bool error_type_matches(const char *expected, VSS_Value err_val, const ch
 static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int line) {
     VSS_VM *vm = current_vm_instance;
     VSS_CallFrame *frame = &vm->frames[vm->frame_count - 1];
+    vm->last_error_line = line;
 
     while (vm->trap_count > 0) {
         vm->trap_count--;
         VSS_TrapFrame trap = vm->traps[vm->trap_count];
+
+        if (trap.kind == VSS_TRAP_FINALLY) {
+            close_upvalues(vm, vm->stack + trap.depth);
+            while (vm->stack_top > vm->stack + trap.depth) {
+                vss_value_release(pop());
+            }
+
+            vm->frame_count = trap.frame_index;
+            frame = &vm->frames[vm->frame_count - 1];
+
+            if (trap.depth >= 3) {
+                VSS_Value stored_err = (err_val.type != VSS_VAL_EMPTY)
+                    ? err_val
+                    : vss_value_new_string(err_msg ? err_msg : "Runtime error");
+                if (err_val.type != VSS_VAL_EMPTY) {
+                    vss_value_retain(stored_err);
+                }
+                vss_value_release(vm->stack[trap.depth - 3]);
+                vm->stack[trap.depth - 3] = vss_value_new_number(2.0);
+                vss_value_release(vm->stack[trap.depth - 2]);
+                vm->stack[trap.depth - 2] = stored_err;
+                vss_value_release(vm->stack[trap.depth - 1]);
+                vm->stack[trap.depth - 1] = vss_value_new_number((double)line);
+            }
+
+            frame->ip = trap.handler_ip;
+            return true;
+        }
+
         if (!error_type_matches(trap.error_type, err_val, err_msg)) {
             continue;
         }
@@ -266,9 +369,7 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
     if (vss_explorer_is_active()) {
         vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
     } else {
-        if (vm->trap_count > 0) {
-            fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
-        }
+        fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
         for (int i = vm->frame_count - 1; i >= 0; i--) {
             VSS_CallFrame *f = &vm->frames[i];
             VSS_ObjFunction *func = f->closure->function;
@@ -292,10 +393,6 @@ static bool runtime_error(const char *format, ...) {
     va_start(args, format);
     vsnprintf(err_msg, sizeof(err_msg), format, args);
     va_end(args);
-
-    if (!vss_explorer_is_active() && vm->trap_count == 0) {
-        fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-    }
 
     return dispatch_error_to_trap(vss_value_new_empty(), err_msg, line);
 }
@@ -894,6 +991,9 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_retain(ret_val);
                 }
                 
+                while (vm.trap_count > 0 && vm.traps[vm.trap_count - 1].frame_index >= vm.frame_count) {
+                    vm.trap_count--;
+                }
                 vm.frame_count--;
                 if (vm.frame_count == 0) {
                     vss_value_release(pop()); // pop closure
@@ -933,6 +1033,9 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     return true;
                 } else {
                     close_upvalues(&vm, frame->slots);
+                    while (vm.trap_count > 0 && vm.traps[vm.trap_count - 1].frame_index >= vm.frame_count) {
+                        vm.trap_count--;
+                    }
                     vm.frame_count--;
                     if (vm.frame_count == 0) {
                         vss_value_release(pop());
@@ -1461,6 +1564,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 trap->frame_index = vm.frame_count;
                 trap->handler_ip = frame->ip + offset;
                 trap->error_type = NULL;
+                trap->kind = VSS_TRAP_RESCUE;
                 break;
             }
             case VSS_OP_ATTEMPT_TYPED: {
@@ -1477,6 +1581,34 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 trap->frame_index = vm.frame_count;
                 trap->handler_ip = base_ip + offset;
                 trap->error_type = (type_val.type == VSS_VAL_STRING) ? type_val.as.string->chars : NULL;
+                trap->kind = VSS_TRAP_RESCUE;
+                break;
+            }
+            case VSS_OP_FINALLY: {
+                uint16_t offset = (uint16_t)(frame->ip[0] << 8) | frame->ip[1];
+                frame->ip += 2;
+                if (vm.trap_count >= VSS_TRAPS_MAX) {
+                    raise_runtime_error("Too many nested rescue attempt traps.");
+                }
+                VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
+                trap->depth = (int)(vm.stack_top - vm.stack);
+                trap->frame_index = vm.frame_count;
+                trap->handler_ip = frame->ip + offset;
+                trap->error_type = NULL;
+                trap->kind = VSS_TRAP_FINALLY;
+                break;
+            }
+            case VSS_OP_MATCH_ERR: {
+                uint16_t type_const = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value err_val = peek(0);
+                VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
+                const char *expected = (type_val.type == VSS_VAL_STRING && type_val.as.string)
+                    ? type_val.as.string->chars : NULL;
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                bool matched = error_type_matches(expected, err_val, err_msg);
+                push(vss_value_new_bool(matched));
                 break;
             }
             case VSS_OP_RAISE: {
@@ -1484,23 +1616,55 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 size_t off = frame->ip - frame->closure->function->chunk.code - 1;
                 int line = frame->closure->function->chunk.lines[off];
                 char err_msg[512];
-                if (err_val.type == VSS_VAL_STRING && err_val.as.string) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.string->chars);
-                } else if (err_val.type == VSS_VAL_INSTANCE && err_val.as.instance && err_val.as.instance->klass) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.instance->klass->name);
-                } else {
-                    char *s = vss_value_to_string(err_val);
-                    snprintf(err_msg, sizeof(err_msg), "%s", s ? s : "Error");
-                    free(s);
-                }
-                if (!vss_explorer_is_active() && vm.trap_count == 0) {
-                    fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-                }
+                format_error_message(err_val, err_msg, sizeof(err_msg));
                 bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
                 vss_value_release(err_val);
                 if (!trapped) {
                     if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); }
                     return false;
+                }
+                break;
+            }
+            case VSS_OP_RETHROW: {
+                VSS_Value err_val = pop();
+                size_t off = frame->ip - frame->closure->function->chunk.code - 1;
+                int line = (vm.last_error_line > 0) ? vm.last_error_line : frame->closure->function->chunk.lines[off];
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
+                vss_value_release(err_val);
+                if (!trapped) {
+                    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); }
+                    return false;
+                }
+                break;
+            }
+            case VSS_OP_RETHROW_AT: {
+                VSS_Value line_val = pop();
+                VSS_Value err_val = pop();
+                size_t off = frame->ip - frame->closure->function->chunk.code - 1;
+                int line = (line_val.type == VSS_VAL_NUMBER && line_val.as.number > 0)
+                    ? (int)line_val.as.number
+                    : frame->closure->function->chunk.lines[off];
+                vss_value_release(line_val);
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
+                vss_value_release(err_val);
+                if (!trapped) {
+                    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); }
+                    return false;
+                }
+                break;
+            }
+            case VSS_OP_UNWIND: {
+                uint8_t slot = *frame->ip++;
+                VSS_Value *target = frame->slots + slot;
+                if (target < vm.stack_top) {
+                    close_upvalues(&vm, target);
+                    while (vm.stack_top > target) {
+                        vss_value_release(pop());
+                    }
                 }
                 break;
             }

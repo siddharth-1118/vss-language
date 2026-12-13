@@ -163,6 +163,12 @@ typedef struct {
     VSS_Block block;
 } VSS_ChooseCase;
 
+typedef struct {
+    char *error_type;
+    char *problem_var;
+    VSS_Block body;
+} VSS_RescueClause;
+
 struct VSS_Stmt {
     VSS_StmtKind kind;
     int line;
@@ -232,9 +238,8 @@ struct VSS_Stmt {
         } grab;
         struct {
             VSS_Block try_body;
-            char *error_type;
-            char *problem_var;
-            VSS_Block rescue_body;
+            VSS_RescueClause *rescues;
+            size_t rescue_count;
             VSS_Block always_body;
         } attempt;
         struct {
@@ -344,6 +349,7 @@ VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column);
 VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column);
 VSS_Stmt *vss_stmt_new_attempt_full(VSS_Block try_body, const char *error_type, const char *problem_var, VSS_Block rescue_body, VSS_Block always_body, int line, int column);
+VSS_Stmt *vss_stmt_new_attempt_clauses(VSS_Block try_body, VSS_RescueClause *rescues, size_t rescue_count, VSS_Block always_body, int line, int column);
 VSS_Stmt *vss_stmt_new_raise(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case_count, VSS_Block otherwise_branch, int line, int column);
 VSS_Stmt *vss_stmt_new_put(VSS_Expr *value, VSS_Expr *list, int line, int column);

@@ -1524,31 +1524,50 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
     if (match(parser, VSS_TOKEN_ATTEMPT)) {
         VSS_Token op = parser->previous;
         VSS_Block try_body = parse_block(parser);
-        consume(parser, VSS_TOKEN_RESCUE, "Expected 'rescue' after 'attempt' block.");
-        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected error type or variable name after 'rescue'.");
-        char *first_id = parse_string_value(parser->previous.start, parser->previous.length);
-        char *error_type = NULL;
-        char *prob_var = NULL;
-        if (check(parser, VSS_TOKEN_IDENTIFIER) &&
-            parser->current.length == 2 &&
-            strncmp(parser->current.start, "as", 2) == 0) {
-            advance(parser); // consume 'as'
-            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'as'.");
-            error_type = first_id;
-            prob_var = parse_string_value(parser->previous.start, parser->previous.length);
-        } else {
-            prob_var = first_id;
+
+        VSS_RescueClause *rescues = NULL;
+        size_t rescue_count = 0;
+        while (match(parser, VSS_TOKEN_RESCUE)) {
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected error type or variable name after 'rescue'.");
+            char *first_id = parse_string_value(parser->previous.start, parser->previous.length);
+            char *error_type = NULL;
+            char *prob_var = NULL;
+            if (check(parser, VSS_TOKEN_IDENTIFIER) &&
+                parser->current.length == 2 &&
+                strncmp(parser->current.start, "as", 2) == 0) {
+                advance(parser); // consume 'as'
+                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'as'.");
+                error_type = first_id;
+                prob_var = parse_string_value(parser->previous.start, parser->previous.length);
+            } else {
+                prob_var = first_id;
+            }
+            VSS_Block rescue_body = parse_block(parser);
+            VSS_RescueClause *next = realloc(rescues, sizeof(VSS_RescueClause) * (rescue_count + 1));
+            if (next) {
+                rescues = next;
+                rescues[rescue_count].error_type = error_type;
+                rescues[rescue_count].problem_var = prob_var;
+                rescues[rescue_count].body = rescue_body;
+                rescue_count++;
+            } else {
+                free(error_type);
+                free(prob_var);
+                vss_block_free(rescue_body);
+            }
         }
-        VSS_Block rescue_body = parse_block(parser);
+
         VSS_Block always_body = {NULL, 0};
+        bool has_always = false;
         if (match(parser, VSS_TOKEN_ALWAYS) || match(parser, VSS_TOKEN_FINALLY)) {
+            has_always = true;
             always_body = parse_block(parser);
         }
+        if (rescue_count == 0 && !has_always) {
+            error_at(parser, &parser->current, "Expected 'rescue' or 'always' after 'attempt' block.");
+        }
         consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'attempt' block.");
-        VSS_Stmt *stmt = vss_stmt_new_attempt_full(try_body, error_type, prob_var, rescue_body, always_body, op.line, op.column);
-        free(error_type);
-        free(prob_var);
-        return stmt;
+        return vss_stmt_new_attempt_clauses(try_body, rescues, rescue_count, always_body, op.line, op.column);
     }
     
     // Choose/Match: choose / match
