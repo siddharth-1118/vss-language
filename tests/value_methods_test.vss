@@ -1,0 +1,213 @@
+note Comprehensive test suite for built-in value methods (string, list, map, buffer)
+note and cycle-safe value stringification / GC.
+
+task assert_eq needs actual, expected, label
+    when actual not_same_as expected
+        raise "Assertion failed (" + label + "): expected '" + expected + "', got '" + actual + "'"
+    finish
+finish
+
+say "=== 1. String Methods ==="
+make raw becomes "  Hello, VSS World!  "
+assert_eq(raw.trim(), "Hello, VSS World!", "trim")
+assert_eq(raw.trim_start(), "Hello, VSS World!  ", "trim_start")
+assert_eq(raw.trim_end(), "  Hello, VSS World!", "trim_end")
+assert_eq(raw.trim().lower().replace("vss", "lang").upper(), "HELLO, LANG WORLD!", "chained string methods")
+assert_eq("abc".length(), 3, "string length")
+assert_eq("".is_empty(), yes, "empty string is_empty")
+assert_eq("a".is_empty(), no, "non-empty string is_empty")
+assert_eq("hello world".contains("wor"), yes, "contains true")
+assert_eq("hello world".contains("xyz"), no, "contains false")
+assert_eq("hello.vss".starts_with("hello"), yes, "starts_with")
+assert_eq("hello.vss".ends_with(".vss"), yes, "ends_with")
+assert_eq("banana".find("na"), 2, "find default start")
+assert_eq("banana".find("na", 3), 4, "find with start")
+assert_eq("banana".find("zz"), -1, "find missing")
+assert_eq("abcdef".substring(1, 4), "bcd", "substring 2 args")
+assert_eq("abcdef".substring(2), "cdef", "substring 1 arg")
+assert_eq("abcdef".slice(-3, -1), "de", "slice negative")
+assert_eq("ab".repeat(3), "ababab", "repeat")
+assert_eq("ab".repeat(0), "", "repeat 0")
+assert_eq("42".pad_left(5, "0"), "00042", "pad_left")
+assert_eq("hi".pad_right(4, "."), "hi..", "pad_right")
+assert_eq("  3.5 ".to_number(), 3.5, "to_number")
+
+make ws_parts becomes "  one   two\tthree  ".split()
+assert_eq(ws_parts.length(), 3, "split whitespace length")
+assert_eq(ws_parts.join("-"), "one-two-three", "join with sep")
+
+make csv_parts becomes "a,b,c".split(",")
+assert_eq(csv_parts.length(), 3, "split delimiter")
+assert_eq(csv_parts item 1, "b", "split delimiter item")
+assert_eq("xyz".chars().join("|"), "x|y|z", "chars")
+
+note First-class bound string method
+make upper_fn becomes "vss".upper
+assert_eq(upper_fn(), "VSS", "bound string method variable")
+
+say "=== 2. List Methods & Higher-Order Callbacks ==="
+make nums becomes [3, 1, 4]
+nums.push(1).push(5)
+assert_eq(nums.length(), 5, "list push chaining")
+assert_eq(nums.count(1), 2, "list count")
+assert_eq(nums.contains(4), yes, "list contains yes")
+assert_eq(nums.contains(99), no, "list contains no")
+assert_eq(nums.index_of(4), 2, "list index_of")
+assert_eq(nums.index_of(99), -1, "list index_of missing")
+assert_eq(nums.first(), 3, "list first")
+assert_eq(nums.last(), 5, "list last")
+
+make popped becomes nums.pop()
+assert_eq(popped, 5, "list pop value")
+assert_eq(nums.length(), 4, "list length after pop")
+
+nums.insert(1, 99)
+assert_eq(nums item 1, 99, "list insert")
+make removed becomes nums.remove_at(-1)
+assert_eq(removed, 1, "list remove_at negative")
+
+make sorted_nums becomes [5, 2, 9, 1].sort()
+assert_eq(sorted_nums.join(","), "1,2,5,9", "list sort numbers")
+assert_eq(sorted_nums.reverse().join(","), "9,5,2,1", "list reverse")
+
+make words becomes ["pear", "apple", "fig"].sort()
+assert_eq(words.join(","), "apple,fig,pear", "list sort strings")
+
+make cloned becomes sorted_nums.copy()
+cloned.push(42)
+assert_eq(sorted_nums.length(), 4, "copy isolation original")
+assert_eq(cloned.length(), 5, "copy isolation clone")
+assert_eq(cloned.slice(1, -1).join(","), "5,2,1", "list slice")
+
+cloned.clear()
+assert_eq(cloned.is_empty(), yes, "list clear & is_empty")
+
+make base_nums becomes [1, 2, 3, 4, 5]
+make doubled becomes base_nums.map({ x -> x * 2 })
+assert_eq(doubled.join(","), "2,4,6,8,10", "list map")
+
+make evens becomes base_nums.filter({ x -> (x % 2) same_as 0 })
+assert_eq(evens.join(","), "2,4", "list filter")
+
+make sum_with_init becomes base_nums.reduce(10, { acc, x -> acc + x })
+assert_eq(sum_with_init, 25, "list reduce with initial")
+
+make sum_no_init becomes base_nums.reduce({ acc, x -> acc + x })
+assert_eq(sum_no_init, 15, "list reduce without initial")
+
+assert_eq(base_nums.any({ x -> x above 4 }), yes, "list any true")
+assert_eq(base_nums.any({ x -> x above 10 }), no, "list any false")
+assert_eq(base_nums.all({ x -> x above 0 }), yes, "list all true")
+assert_eq(base_nums.all({ x -> x below 5 }), no, "list all false")
+
+note Upvalue mutation inside list.each()
+make acc_total becomes 0
+base_nums.each({ x ->
+    acc_total becomes acc_total + x
+})
+assert_eq(acc_total, 15, "list each upvalue mutation")
+
+note Error propagation out of list.map() callback into attempt/rescue
+make caught_cb_err becomes no
+attempt
+    [1, 0].map({ x -> 10 / x })
+rescue ZeroDivisionError as err
+    caught_cb_err becomes yes
+finish
+assert_eq(caught_cb_err, yes, "callback error propagates to rescue")
+
+say "=== 3. Map Methods & Backwards Compatibility ==="
+make cfg becomes map [ "host": "localhost", "port": 8080 ]
+assert_eq(cfg.length(), 2, "map length")
+assert_eq(cfg.is_empty(), no, "map is_empty")
+assert_eq(cfg.has("host"), yes, "map has yes")
+assert_eq(cfg.has("missing"), no, "map has no")
+assert_eq(cfg.get("port", 80), 8080, "map get present")
+assert_eq(cfg.get("timeout", 30), 30, "map get fallback")
+assert_eq(cfg.get("timeout"), empty, "map get default empty")
+assert_eq(cfg.keys().sort().join(","), "host,port", "map keys")
+assert_eq(cfg.entries().length(), 2, "map entries")
+
+cfg.set("tls", yes)
+assert_eq(cfg.has("tls"), yes, "map set")
+make removed_port becomes cfg.remove("port")
+assert_eq(removed_port, 8080, "map remove")
+assert_eq(cfg.has("port"), no, "map removed absent")
+
+make extra becomes map [ "port": 9090, "env": "prod" ]
+make merged becomes cfg.merge(extra)
+assert_eq(merged.get("port"), 9090, "map merge overlay")
+assert_eq(merged.get("host"), "localhost", "map merge original")
+assert_eq(cfg.has("port"), no, "map merge non-mutating")
+
+make cfg_copy becomes merged.copy()
+cfg_copy.clear()
+assert_eq(cfg_copy.is_empty(), yes, "map clear")
+assert_eq(merged.length(), 4, "map copy isolation")
+
+note Key shadowing safety: explicit 'keys' entry in map takes precedence
+make custom_map becomes map [ "keys": "shadowed_ok" ]
+assert_eq(custom_map.keys, "shadowed_ok", "explicit map key shadows method")
+
+note Missing non-method key still raises Map key not found
+make caught_missing_key becomes no
+attempt
+    make bad becomes cfg.nonexistent_field
+rescue Error as err
+    when err.contains("Map key 'nonexistent_field' not found")
+        caught_missing_key becomes yes
+    finish
+finish
+assert_eq(caught_missing_key, yes, "missing map key error preserved")
+
+say "=== 4. Buffer Methods & SecretBuffer Guard ==="
+make buf becomes __buffer_alloc(6)
+assert_eq(buf.length(), 6, "buffer length")
+assert_eq(buf.is_empty(), no, "buffer is_empty")
+assert_eq(buf.is_secret(), no, "buffer is_secret")
+buf.set_u8(0, 72)
+buf.set_u8(1, 105)
+buf.set_u8(2, 33)
+assert_eq(buf.get_u8(0), 72, "buffer get_u8")
+assert_eq(buf.slice(0, 3).to_string(), "Hi!", "buffer slice + to_string")
+assert_eq(buf.slice(0, 2).to_hex(), "4869", "buffer to_hex")
+
+make fbuf becomes __buffer_alloc(8)
+fbuf.set_f64(0, 3.25)
+assert_eq(fbuf.get_f64(0), 3.25, "buffer f64 roundtrip")
+
+make sb becomes __secret_random(8)
+assert_eq(sb.length(), 8, "secret buffer length")
+assert_eq(sb.is_secret(), yes, "secret buffer is_secret")
+make sb_blocked becomes no
+attempt
+    make leaked becomes sb.to_hex()
+rescue Error as err
+    sb_blocked becomes yes
+finish
+assert_eq(sb_blocked, yes, "secret buffer to_hex blocked")
+
+say "=== 5. Cycle-Safe Stringification & Bound Method Cycle GC ==="
+task test_cycles
+    make cyc becomes []
+    put cyc into cyc
+    make s becomes "" + cyc
+    assert_eq(s, "[[...]]", "cycle-safe list stringify")
+
+    make mcyc becomes map []
+    set mcyc field "self" becomes mcyc
+    make ms becomes "" + mcyc
+    when ms.contains("...") not_same_as yes
+        raise "Expected cycle marker in map stringification"
+    finish
+
+    make bcyc becomes []
+    put bcyc.push into bcyc
+finish
+test_cycles()
+make collected becomes __gc_collect()
+when collected below 2
+    raise "Expected cycle GC to collect cyclic containers and bound methods"
+finish
+
+say "ALL_VALUE_METHODS_TESTS_PASSED"

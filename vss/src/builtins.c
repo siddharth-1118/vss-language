@@ -26,6 +26,7 @@
 #include "semantic.h"
 #include "compiler.h"
 #include "vm.h"
+#include "interpreter.h"
 #include "explorer.h"
 #include "pqc.h"
 #include "argon2id.h"
@@ -4337,6 +4338,7 @@ static VSS_Value builtin_type(size_t arg_count, VSS_Value *args, bool *err, char
         case VSS_VAL_INSTANCE: return vss_value_new_string("object");
         case VSS_VAL_TASK:
         case VSS_VAL_NATIVE:
+        case VSS_VAL_BOUND_NATIVE:
         case VSS_VAL_CLOSURE:
         case VSS_VAL_FUNCTION: return vss_value_new_string("task");
         default: return vss_value_new_string("unknown");
@@ -4369,6 +4371,986 @@ static VSS_Value builtin_to_number(size_t arg_count, VSS_Value *args, bool *err,
         return vss_value_new_number(val);
     }
     return vss_value_new_number(0.0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BUILT-IN VALUE METHODS (string, list, map, buffer)
+// ─────────────────────────────────────────────────────────────────────────────
+
+static bool is_valid_int_index(double num, long long *out) {
+    if (!isfinite(num) || num < -9007199254740991.0 || num > 9007199254740991.0) {
+        return false;
+    }
+    *out = (long long)num;
+    return true;
+}
+
+static size_t clamp_slice_index(long long idx, size_t len) {
+    long long eff = (idx < 0) ? ((long long)len + idx) : idx;
+    if (eff < 0) eff = 0;
+    if ((size_t)eff > len) eff = (long long)len;
+    return (size_t)eff;
+}
+
+static void map_set_entry(VSS_ValMap *m, const char *key, VSS_Value val) {
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_retain(val);
+            vss_value_release(m->entries[i].value);
+            m->entries[i].value = val;
+            return;
+        }
+    }
+    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
+    m->entries[m->count].key = safe_strdup(key);
+    m->entries[m->count].value = val;
+    vss_value_retain(val);
+    m->count++;
+}
+
+// --- String Methods ---
+
+static VSS_Value method_str_is_empty(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("is_empty expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(args[0].as.string->chars[0] == '\0');
+}
+
+static VSS_Value method_str_trim_edge(size_t arg_count, VSS_Value *args, bool trim_left, bool trim_right, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("trim method expects no arguments"); return vss_value_new_empty();
+    }
+    const char *start = args[0].as.string->chars;
+    const char *end = start + strlen(start);
+    if (trim_left) {
+        while (start < end && isspace((unsigned char)*start)) start++;
+    }
+    if (trim_right) {
+        while (end > start && isspace((unsigned char)*(end - 1))) end--;
+    }
+    size_t len = (size_t)(end - start);
+    char *out = (char *)malloc(len + 1);
+    if (!out) {
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+    if (len > 0) memcpy(out, start, len);
+    out[len] = '\0';
+    VSS_Value res = vss_value_new_string(out);
+    free(out);
+    return res;
+}
+
+static VSS_Value method_str_trim_start(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_str_trim_edge(arg_count, args, true, false, err, msg);
+}
+
+static VSS_Value method_str_trim_end(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_str_trim_edge(arg_count, args, false, true, err, msg);
+}
+
+static VSS_Value method_str_split(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count == 2) {
+        return builtin_string_split(arg_count, args, err, msg);
+    }
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("split expects 0 or 1 string separator"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    VSS_Value list = vss_value_new_list();
+    while (*s) {
+        while (*s && isspace((unsigned char)*s)) s++;
+        if (!*s) break;
+        const char *start = s;
+        while (*s && !isspace((unsigned char)*s)) s++;
+        size_t len = (size_t)(s - start);
+        char *part = (char *)malloc(len + 1);
+        memcpy(part, start, len);
+        part[len] = '\0';
+        vss_val_list_append(list.as.list, vss_value_new_string(part));
+        free(part);
+    }
+    return list;
+}
+
+static VSS_Value method_str_find(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count == 2) {
+        return builtin_string_find(arg_count, args, err, msg);
+    }
+    if (arg_count != 3 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("find expects (substring) or (substring, start)"); return vss_value_new_empty();
+    }
+    long long start_raw = 0;
+    if (!is_valid_int_index(args[2].as.number, &start_raw)) {
+        *err = true; *msg = safe_strdup("find start index must be a finite integer"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    size_t slen = strlen(s);
+    size_t start = clamp_slice_index(start_raw, slen);
+    const char *found = strstr(s + start, args[1].as.string->chars);
+    if (!found) return vss_value_new_number(-1);
+    return vss_value_new_number((double)(found - s));
+}
+
+static VSS_Value method_str_contains(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("contains expects a string argument"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(strstr(args[0].as.string->chars, args[1].as.string->chars) != NULL);
+}
+
+static VSS_Value method_str_starts_with(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("starts_with expects a prefix string"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    const char *pre = args[1].as.string->chars;
+    size_t plen = strlen(pre);
+    return vss_value_new_bool(strncmp(s, pre, plen) == 0);
+}
+
+static VSS_Value method_str_ends_with(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("ends_with expects a suffix string"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    const char *suf = args[1].as.string->chars;
+    size_t slen = strlen(s);
+    size_t plen = strlen(suf);
+    if (plen > slen) return vss_value_new_bool(false);
+    return vss_value_new_bool(strcmp(s + slen - plen, suf) == 0);
+}
+
+static VSS_Value method_str_substring(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count == 2 && args[0].type == VSS_VAL_STRING && args[1].type == VSS_VAL_NUMBER) {
+        VSS_Value full_args[3] = { args[0], args[1], vss_value_new_number((double)strlen(args[0].as.string->chars)) };
+        return builtin_string_substring(3, full_args, err, msg);
+    }
+    return builtin_string_substring(arg_count, args, err, msg);
+}
+
+static VSS_Value method_str_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if ((arg_count != 2 && arg_count != 3) || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER ||
+        (arg_count == 3 && args[2].type != VSS_VAL_NUMBER)) {
+        *err = true; *msg = safe_strdup("slice expects (start) or (start, end)"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    size_t len = strlen(s);
+    long long s_raw = 0, e_raw = (long long)len;
+    if (!is_valid_int_index(args[1].as.number, &s_raw) ||
+        (arg_count == 3 && !is_valid_int_index(args[2].as.number, &e_raw))) {
+        *err = true; *msg = safe_strdup("slice indices must be finite integers"); return vss_value_new_empty();
+    }
+    size_t start = clamp_slice_index(s_raw, len);
+    size_t end = (arg_count == 3) ? clamp_slice_index(e_raw, len) : len;
+    if (end < start) end = start;
+    size_t sub_len = end - start;
+    char *buf = (char *)malloc(sub_len + 1);
+    if (!buf) {
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+    if (sub_len > 0) memcpy(buf, s + start, sub_len);
+    buf[sub_len] = '\0';
+    VSS_Value res = vss_value_new_string(buf);
+    free(buf);
+    return res;
+}
+
+static VSS_Value method_str_repeat(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("repeat expects a numeric count"); return vss_value_new_empty();
+    }
+    long long n = 0;
+    if (!is_valid_int_index(args[1].as.number, &n) || n < 0) {
+        *err = true; *msg = safe_strdup("repeat count must be a non-negative integer"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    size_t slen = strlen(s);
+    if (n == 0 || slen == 0) return vss_value_new_string("");
+    if ((size_t)n > (16u * 1024u * 1024u) / slen) {
+        *err = true; *msg = safe_strdup("repeat result exceeds maximum allowed size"); return vss_value_new_empty();
+    }
+    size_t total = slen * (size_t)n;
+    char *buf = (char *)malloc(total + 1);
+    if (!buf) {
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+    for (long long i = 0; i < n; i++) {
+        memcpy(buf + (size_t)i * slen, s, slen);
+    }
+    buf[total] = '\0';
+    VSS_Value res = vss_value_new_string(buf);
+    free(buf);
+    return res;
+}
+
+static VSS_Value method_str_chars(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("chars expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_Value empty_sep = vss_value_new_string("");
+    VSS_Value split_args[2] = { args[0], empty_sep };
+    VSS_Value res = builtin_string_split(2, split_args, err, msg);
+    vss_value_release(empty_sep);
+    return res;
+}
+
+static VSS_Value method_str_pad_impl(size_t arg_count, VSS_Value *args, bool pad_left, bool *err, char **msg) {
+    if ((arg_count != 2 && arg_count != 3) || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_NUMBER ||
+        (arg_count == 3 && args[2].type != VSS_VAL_STRING)) {
+        *err = true; *msg = safe_strdup("pad expects (width) or (width, fill_string)"); return vss_value_new_empty();
+    }
+    long long width_raw = 0;
+    if (!is_valid_int_index(args[1].as.number, &width_raw)) {
+        *err = true; *msg = safe_strdup("pad width must be a finite integer"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    size_t slen = strlen(s);
+    if (width_raw <= 0 || (size_t)width_raw <= slen) {
+        return vss_value_new_string(s);
+    }
+    size_t target_len = (size_t)width_raw;
+    if (target_len > 16u * 1024u * 1024u) {
+        *err = true; *msg = safe_strdup("pad width exceeds maximum allowed size"); return vss_value_new_empty();
+    }
+    const char *fill = (arg_count == 3) ? args[2].as.string->chars : " ";
+    size_t flen = strlen(fill);
+    if (flen == 0) return vss_value_new_string(s);
+
+    size_t pad_len = target_len - slen;
+    char *buf = (char *)malloc(target_len + 1);
+    if (!buf) {
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+    if (pad_left) {
+        for (size_t i = 0; i < pad_len; i++) buf[i] = fill[i % flen];
+        memcpy(buf + pad_len, s, slen);
+    } else {
+        memcpy(buf, s, slen);
+        for (size_t i = 0; i < pad_len; i++) buf[slen + i] = fill[i % flen];
+    }
+    buf[target_len] = '\0';
+    VSS_Value res = vss_value_new_string(buf);
+    free(buf);
+    return res;
+}
+
+static VSS_Value method_str_pad_left(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_str_pad_impl(arg_count, args, true, err, msg);
+}
+
+static VSS_Value method_str_pad_right(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_str_pad_impl(arg_count, args, false, err, msg);
+}
+
+static VSS_Value method_str_to_number(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("to_number expects no arguments"); return vss_value_new_empty();
+    }
+    const char *s = args[0].as.string->chars;
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (*s == '\0') {
+        *err = true; *msg = safe_strdup("Cannot convert empty string to number"); return vss_value_new_empty();
+    }
+    char *endp = NULL;
+    double val = strtod(s, &endp);
+    while (endp && *endp && isspace((unsigned char)*endp)) endp++;
+    if (!endp || *endp != '\0') {
+        *err = true; *msg = safe_strdup("Invalid numeric string in to_number()"); return vss_value_new_empty();
+    }
+    return vss_value_new_number(val);
+}
+
+// --- List Methods ---
+
+static VSS_Value method_list_length(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("length expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)args[0].as.list->count);
+}
+
+static VSS_Value method_list_is_empty(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("is_empty expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(args[0].as.list->count == 0);
+}
+
+static VSS_Value method_list_push(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("push expects 1 argument"); return vss_value_new_empty();
+    }
+    vss_value_retain(args[1]);
+    vss_val_list_append(args[0].as.list, args[1]);
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_list_pop(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("pop expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    if (l->count == 0) {
+        *err = true; *msg = safe_strdup("Cannot pop from empty list"); return vss_value_new_empty();
+    }
+    VSS_Value item = l->items[--l->count];
+    return item; // ownership transferred directly from list
+}
+
+static VSS_Value method_list_insert(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("insert expects (index, value)"); return vss_value_new_empty();
+    }
+    long long raw_idx = 0;
+    if (!is_valid_int_index(args[1].as.number, &raw_idx)) {
+        *err = true; *msg = safe_strdup("insert index must be a finite integer"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    size_t idx = clamp_slice_index(raw_idx, l->count);
+    if (l->count >= l->capacity) {
+        l->capacity = l->capacity == 0 ? 8 : l->capacity * 2;
+        l->items = realloc(l->items, sizeof(VSS_Value) * l->capacity);
+    }
+    for (size_t i = l->count; i > idx; i--) {
+        l->items[i] = l->items[i - 1];
+    }
+    vss_value_retain(args[2]);
+    l->items[idx] = args[2];
+    l->count++;
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_list_remove_at(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("remove_at expects a numeric index"); return vss_value_new_empty();
+    }
+    long long raw_idx = 0;
+    if (!is_valid_int_index(args[1].as.number, &raw_idx)) {
+        *err = true; *msg = safe_strdup("remove_at index must be a finite integer"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    long long eff = (raw_idx < 0) ? ((long long)l->count + raw_idx) : raw_idx;
+    if (eff < 0 || (size_t)eff >= l->count) {
+        *err = true; *msg = safe_strdup("List index out of bounds"); return vss_value_new_empty();
+    }
+    size_t idx = (size_t)eff;
+    VSS_Value removed = l->items[idx];
+    for (size_t i = idx; i + 1 < l->count; i++) {
+        l->items[i] = l->items[i + 1];
+    }
+    l->count--;
+    return removed;
+}
+
+static VSS_Value method_list_clear(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("clear expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    for (size_t i = 0; i < l->count; i++) {
+        vss_value_release(l->items[i]);
+    }
+    l->count = 0;
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_list_contains(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("contains expects 1 argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    for (size_t i = 0; i < l->count; i++) {
+        if (vss_value_same_as(l->items[i], args[1])) return vss_value_new_bool(true);
+    }
+    return vss_value_new_bool(false);
+}
+
+static VSS_Value method_list_index_of(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("index_of expects 1 argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    for (size_t i = 0; i < l->count; i++) {
+        if (vss_value_same_as(l->items[i], args[1])) return vss_value_new_number((double)i);
+    }
+    return vss_value_new_number(-1);
+}
+
+static VSS_Value method_list_count(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("count expects 1 argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    size_t matches = 0;
+    for (size_t i = 0; i < l->count; i++) {
+        if (vss_value_same_as(l->items[i], args[1])) matches++;
+    }
+    return vss_value_new_number((double)matches);
+}
+
+static VSS_Value method_list_first(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("first expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    if (l->count == 0) {
+        *err = true; *msg = safe_strdup("List is empty in first()"); return vss_value_new_empty();
+    }
+    vss_value_retain(l->items[0]);
+    return l->items[0];
+}
+
+static VSS_Value method_list_last(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("last expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    if (l->count == 0) {
+        *err = true; *msg = safe_strdup("List is empty in last()"); return vss_value_new_empty();
+    }
+    vss_value_retain(l->items[l->count - 1]);
+    return l->items[l->count - 1];
+}
+
+static VSS_Value method_list_reverse(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("reverse expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    for (size_t i = 0; i < l->count / 2; i++) {
+        VSS_Value tmp = l->items[i];
+        l->items[i] = l->items[l->count - 1 - i];
+        l->items[l->count - 1 - i] = tmp;
+    }
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static int cmp_list_numbers(const void *a, const void *b) {
+    const VSS_Value *va = (const VSS_Value *)a;
+    const VSS_Value *vb = (const VSS_Value *)b;
+    if (va->as.number < vb->as.number) return -1;
+    if (va->as.number > vb->as.number) return 1;
+    return 0;
+}
+
+static int cmp_list_strings(const void *a, const void *b) {
+    const VSS_Value *va = (const VSS_Value *)a;
+    const VSS_Value *vb = (const VSS_Value *)b;
+    return strcmp(va->as.string->chars, vb->as.string->chars);
+}
+
+static VSS_Value method_list_sort(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("sort expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    if (l->count > 1) {
+        VSS_ValueType first_type = l->items[0].type;
+        if (first_type != VSS_VAL_NUMBER && first_type != VSS_VAL_STRING) {
+            *err = true; *msg = safe_strdup("sort() supports lists of numbers or strings"); return vss_value_new_empty();
+        }
+        for (size_t i = 1; i < l->count; i++) {
+            if (l->items[i].type != first_type) {
+                *err = true; *msg = safe_strdup("sort() cannot compare mixed element types"); return vss_value_new_empty();
+            }
+        }
+        qsort(l->items, l->count, sizeof(VSS_Value),
+              first_type == VSS_VAL_NUMBER ? cmp_list_numbers : cmp_list_strings);
+    }
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_list_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if ((arg_count != 2 && arg_count != 3) || args[0].type != VSS_VAL_LIST || args[1].type != VSS_VAL_NUMBER ||
+        (arg_count == 3 && args[2].type != VSS_VAL_NUMBER)) {
+        *err = true; *msg = safe_strdup("slice expects (start) or (start, end)"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    long long s_raw = 0, e_raw = (long long)l->count;
+    if (!is_valid_int_index(args[1].as.number, &s_raw) ||
+        (arg_count == 3 && !is_valid_int_index(args[2].as.number, &e_raw))) {
+        *err = true; *msg = safe_strdup("slice indices must be finite integers"); return vss_value_new_empty();
+    }
+    size_t start = clamp_slice_index(s_raw, l->count);
+    size_t end = (arg_count == 3) ? clamp_slice_index(e_raw, l->count) : l->count;
+    if (end < start) end = start;
+    VSS_Value res = vss_value_new_list();
+    for (size_t i = start; i < end; i++) {
+        vss_value_retain(l->items[i]);
+        vss_val_list_append(res.as.list, l->items[i]);
+    }
+    return res;
+}
+
+static VSS_Value method_list_join(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count == 1 && args[0].type == VSS_VAL_LIST) {
+        VSS_Value empty_sep = vss_value_new_string("");
+        VSS_Value jargs[2] = { args[0], empty_sep };
+        VSS_Value res = builtin_string_join(2, jargs, err, msg);
+        vss_value_release(empty_sep);
+        return res;
+    }
+    return builtin_string_join(arg_count, args, err, msg);
+}
+
+static VSS_Value method_list_copy(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("copy expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value res = vss_value_new_list();
+    for (size_t i = 0; i < l->count; i++) {
+        vss_value_retain(l->items[i]);
+        vss_val_list_append(res.as.list, l->items[i]);
+    }
+    return res;
+}
+
+static VSS_Value method_list_map(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("map expects 1 callback argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value fn = args[1];
+    VSS_Value res = vss_value_new_list();
+    for (size_t i = 0; i < l->count; i++) {
+        VSS_Value item = l->items[i];
+        vss_value_retain(item);
+        VSS_Value mapped = vss_vm_invoke_value(fn, 1, &item, err, msg);
+        vss_value_release(item);
+        if (*err) {
+            vss_value_release(res);
+            return vss_value_new_empty();
+        }
+        vss_val_list_append(res.as.list, mapped);
+    }
+    return res;
+}
+
+static VSS_Value method_list_filter(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("filter expects 1 predicate callback"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value fn = args[1];
+    VSS_Value res = vss_value_new_list();
+    for (size_t i = 0; i < l->count; i++) {
+        VSS_Value item = l->items[i];
+        vss_value_retain(item);
+        VSS_Value pred = vss_vm_invoke_value(fn, 1, &item, err, msg);
+        if (*err) {
+            vss_value_release(item);
+            vss_value_release(res);
+            return vss_value_new_empty();
+        }
+        bool keep = vss_value_truthy(pred);
+        vss_value_release(pred);
+        if (keep) {
+            vss_val_list_append(res.as.list, item);
+        } else {
+            vss_value_release(item);
+        }
+    }
+    return res;
+}
+
+static VSS_Value method_list_reduce(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if ((arg_count != 2 && arg_count != 3) || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("reduce expects (fn) or (initial, fn)"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    size_t start_idx = 0;
+    VSS_Value acc;
+    VSS_Value fn;
+    if (arg_count == 2) {
+        if (l->count == 0) {
+            *err = true; *msg = safe_strdup("reduce() of empty list with no initial value"); return vss_value_new_empty();
+        }
+        acc = l->items[0];
+        vss_value_retain(acc);
+        fn = args[1];
+        start_idx = 1;
+    } else {
+        acc = args[1];
+        vss_value_retain(acc);
+        fn = args[2];
+        start_idx = 0;
+    }
+    for (size_t i = start_idx; i < l->count; i++) {
+        VSS_Value item = l->items[i];
+        vss_value_retain(item);
+        VSS_Value pair[2] = { acc, item };
+        VSS_Value next_acc = vss_vm_invoke_value(fn, 2, pair, err, msg);
+        vss_value_release(acc);
+        vss_value_release(item);
+        if (*err) return vss_value_new_empty();
+        acc = next_acc;
+    }
+    return acc;
+}
+
+static VSS_Value method_list_quantifier(size_t arg_count, VSS_Value *args, bool is_all, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("predicate method expects 1 callback argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value fn = args[1];
+    for (size_t i = 0; i < l->count; i++) {
+        VSS_Value item = l->items[i];
+        vss_value_retain(item);
+        VSS_Value pred = vss_vm_invoke_value(fn, 1, &item, err, msg);
+        vss_value_release(item);
+        if (*err) return vss_value_new_empty();
+        bool ok = vss_value_truthy(pred);
+        vss_value_release(pred);
+        if (is_all && !ok) return vss_value_new_bool(false);
+        if (!is_all && ok) return vss_value_new_bool(true);
+    }
+    return vss_value_new_bool(is_all);
+}
+
+static VSS_Value method_list_any(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_list_quantifier(arg_count, args, false, err, msg);
+}
+
+static VSS_Value method_list_all(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    return method_list_quantifier(arg_count, args, true, err, msg);
+}
+
+static VSS_Value method_list_each(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("each expects 1 callback argument"); return vss_value_new_empty();
+    }
+    VSS_ValList *l = args[0].as.list;
+    VSS_Value fn = args[1];
+    for (size_t i = 0; i < l->count; i++) {
+        VSS_Value item = l->items[i];
+        vss_value_retain(item);
+        VSS_Value res = vss_vm_invoke_value(fn, 1, &item, err, msg);
+        vss_value_release(item);
+        if (*err) return vss_value_new_empty();
+        vss_value_release(res);
+    }
+    return vss_value_new_empty();
+}
+
+// --- Map Methods ---
+
+static VSS_Value method_map_length(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("length expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_number((double)args[0].as.map->count);
+}
+
+static VSS_Value method_map_is_empty(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("is_empty expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(args[0].as.map->count == 0);
+}
+
+static VSS_Value method_map_values(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("values expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value list = vss_value_new_list();
+    for (size_t i = 0; i < m->count; i++) {
+        vss_value_retain(m->entries[i].value);
+        vss_val_list_append(list.as.list, m->entries[i].value);
+    }
+    return list;
+}
+
+static VSS_Value method_map_entries(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("entries expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value list = vss_value_new_list();
+    for (size_t i = 0; i < m->count; i++) {
+        VSS_Value pair = vss_value_new_list();
+        vss_val_list_append(pair.as.list, vss_value_new_string(m->entries[i].key));
+        vss_value_retain(m->entries[i].value);
+        vss_val_list_append(pair.as.list, m->entries[i].value);
+        vss_val_list_append(list.as.list, pair);
+    }
+    return list;
+}
+
+static VSS_Value method_map_has(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("has expects a string key"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) return vss_value_new_bool(true);
+    }
+    return vss_value_new_bool(false);
+}
+
+static VSS_Value method_map_get(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if ((arg_count != 2 && arg_count != 3) || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("get expects (key) or (key, fallback)"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_retain(m->entries[i].value);
+            return m->entries[i].value;
+        }
+    }
+    if (arg_count == 3) {
+        vss_value_retain(args[2]);
+        return args[2];
+    }
+    return vss_value_new_empty();
+}
+
+static VSS_Value method_map_set(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("set expects (key, value)"); return vss_value_new_empty();
+    }
+    map_set_entry(args[0].as.map, args[1].as.string->chars, args[2]);
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_map_remove(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("remove expects a string key"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            VSS_Value removed = m->entries[i].value;
+            free(m->entries[i].key);
+            for (size_t j = i; j + 1 < m->count; j++) {
+                m->entries[j] = m->entries[j + 1];
+            }
+            m->count--;
+            return removed;
+        }
+    }
+    return vss_value_new_empty();
+}
+
+static VSS_Value method_map_merge(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("merge expects a map argument"); return vss_value_new_empty();
+    }
+    VSS_Value merged = vss_value_new_map();
+    VSS_ValMap *a = args[0].as.map;
+    VSS_ValMap *b = args[1].as.map;
+    for (size_t i = 0; i < a->count; i++) {
+        map_set_entry(merged.as.map, a->entries[i].key, a->entries[i].value);
+    }
+    for (size_t i = 0; i < b->count; i++) {
+        map_set_entry(merged.as.map, b->entries[i].key, b->entries[i].value);
+    }
+    return merged;
+}
+
+static VSS_Value method_map_clear(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("clear expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    for (size_t i = 0; i < m->count; i++) {
+        free(m->entries[i].key);
+        vss_value_release(m->entries[i].value);
+    }
+    m->count = 0;
+    vss_value_retain(args[0]);
+    return args[0];
+}
+
+static VSS_Value method_map_copy(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
+        *err = true; *msg = safe_strdup("copy expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    VSS_Value cp = vss_value_new_map();
+    for (size_t i = 0; i < m->count; i++) {
+        map_set_entry(cp.as.map, m->entries[i].key, m->entries[i].value);
+    }
+    return cp;
+}
+
+// --- Buffer Methods ---
+
+static VSS_Value method_buf_is_empty(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("is_empty expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(args[0].as.buffer->size == 0);
+}
+
+static VSS_Value method_buf_is_secret(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("is_secret expects no arguments"); return vss_value_new_empty();
+    }
+    return vss_value_new_bool(args[0].as.buffer->is_secret);
+}
+
+static VSS_Value method_buf_to_hex(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_BUFFER) {
+        *err = true; *msg = safe_strdup("to_hex expects no arguments"); return vss_value_new_empty();
+    }
+    VSS_ValBuffer *buf = args[0].as.buffer;
+    if (buf->is_secret) {
+        *err = true; *msg = safe_strdup("to_hex is not permitted on SecretBuffer."); return vss_value_new_empty();
+    }
+    static const char hex_digits[] = "0123456789abcdef";
+    char *out = (char *)malloc(buf->size * 2 + 1);
+    if (!out) {
+        *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty();
+    }
+    for (size_t i = 0; i < buf->size; i++) {
+        out[i * 2] = hex_digits[(buf->data[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hex_digits[buf->data[i] & 0x0F];
+    }
+    out[buf->size * 2] = '\0';
+    VSS_Value res = vss_value_new_string(out);
+    free(out);
+    return res;
+}
+
+static VSS_Value method_buf_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count == 2 && args[0].type == VSS_VAL_BUFFER && args[1].type == VSS_VAL_NUMBER) {
+        VSS_ValBuffer *buf = args[0].as.buffer;
+        size_t start = (args[1].as.number < 0) ? 0 : (size_t)args[1].as.number;
+        size_t len = (start < buf->size) ? (buf->size - start) : 0;
+        VSS_Value sargs[3] = { args[0], args[1], vss_value_new_number((double)len) };
+        return builtin_buffer_slice(3, sargs, err, msg);
+    }
+    return builtin_buffer_slice(arg_count, args, err, msg);
+}
+
+typedef struct {
+    const char *name;
+    VSS_NativeFnPtr fn;
+} VssMethodEntry;
+
+static const VssMethodEntry k_string_methods[] = {
+    {"length", builtin_string_length},
+    {"is_empty", method_str_is_empty},
+    {"upper", builtin_string_upper},
+    {"lower", builtin_string_lower},
+    {"trim", builtin_string_trim},
+    {"trim_start", method_str_trim_start},
+    {"trim_end", method_str_trim_end},
+    {"split", method_str_split},
+    {"replace", builtin_string_replace},
+    {"find", method_str_find},
+    {"contains", method_str_contains},
+    {"starts_with", method_str_starts_with},
+    {"ends_with", method_str_ends_with},
+    {"substring", method_str_substring},
+    {"slice", method_str_slice},
+    {"repeat", method_str_repeat},
+    {"chars", method_str_chars},
+    {"pad_left", method_str_pad_left},
+    {"pad_right", method_str_pad_right},
+    {"to_number", method_str_to_number},
+};
+
+static const VssMethodEntry k_list_methods[] = {
+    {"length", method_list_length},
+    {"is_empty", method_list_is_empty},
+    {"push", method_list_push},
+    {"pop", method_list_pop},
+    {"insert", method_list_insert},
+    {"remove_at", method_list_remove_at},
+    {"clear", method_list_clear},
+    {"contains", method_list_contains},
+    {"index_of", method_list_index_of},
+    {"count", method_list_count},
+    {"first", method_list_first},
+    {"last", method_list_last},
+    {"reverse", method_list_reverse},
+    {"sort", method_list_sort},
+    {"slice", method_list_slice},
+    {"join", method_list_join},
+    {"copy", method_list_copy},
+    {"map", method_list_map},
+    {"filter", method_list_filter},
+    {"reduce", method_list_reduce},
+    {"any", method_list_any},
+    {"all", method_list_all},
+    {"each", method_list_each},
+};
+
+static const VssMethodEntry k_map_methods[] = {
+    {"length", method_map_length},
+    {"is_empty", method_map_is_empty},
+    {"keys", builtin_map_keys},
+    {"values", method_map_values},
+    {"entries", method_map_entries},
+    {"has", method_map_has},
+    {"get", method_map_get},
+    {"set", method_map_set},
+    {"remove", method_map_remove},
+    {"merge", method_map_merge},
+    {"clear", method_map_clear},
+    {"copy", method_map_copy},
+};
+
+static const VssMethodEntry k_buffer_methods[] = {
+    {"length", builtin_buffer_size},
+    {"is_empty", method_buf_is_empty},
+    {"is_secret", method_buf_is_secret},
+    {"to_string", builtin_buffer_to_string},
+    {"to_hex", method_buf_to_hex},
+    {"slice", method_buf_slice},
+    {"get_u8", builtin_buffer_get_u8},
+    {"set_u8", builtin_buffer_set_u8},
+    {"get_u32", builtin_buffer_get_u32},
+    {"set_u32", builtin_buffer_set_u32},
+    {"get_f64", builtin_buffer_get_f64},
+    {"set_f64", builtin_buffer_set_f64},
+};
+
+static bool lookup_method_in_table(VSS_Value receiver, const char *name,
+                                   const VssMethodEntry *table, size_t count,
+                                   VSS_Value *out_bound) {
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(table[i].name, name) == 0) {
+            *out_bound = vss_value_new_bound_native(receiver, table[i].fn, name);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool vss_lookup_builtin_method(VSS_Value receiver, const char *name, VSS_Value *out_bound) {
+    if (!name || !out_bound) return false;
+    switch (receiver.type) {
+        case VSS_VAL_STRING:
+            return lookup_method_in_table(receiver, name, k_string_methods,
+                                          sizeof(k_string_methods) / sizeof(k_string_methods[0]), out_bound);
+        case VSS_VAL_LIST:
+            return lookup_method_in_table(receiver, name, k_list_methods,
+                                          sizeof(k_list_methods) / sizeof(k_list_methods[0]), out_bound);
+        case VSS_VAL_MAP:
+            return lookup_method_in_table(receiver, name, k_map_methods,
+                                          sizeof(k_map_methods) / sizeof(k_map_methods[0]), out_bound);
+        case VSS_VAL_BUFFER:
+            return lookup_method_in_table(receiver, name, k_buffer_methods,
+                                          sizeof(k_buffer_methods) / sizeof(k_buffer_methods[0]), out_bound);
+        default:
+            return false;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

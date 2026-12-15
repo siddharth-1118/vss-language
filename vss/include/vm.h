@@ -39,12 +39,15 @@ typedef struct VSS_VM {
     VSS_Env *globals;
     jmp_buf jump_buffer;
     bool yielded;
+    bool suppress_error_print;
+    char *last_error;
     struct VSS_VM *prev_vm_instance;
 } VSS_VM;
 
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env);
 void vss_vm_free(VSS_VM *vm);
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env);
+VSS_Value vss_vm_invoke_value(VSS_Value callee, size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg);
 void vss_vm_clear_module_cache(void);
 
 extern bool vss_vm_profile_enabled;

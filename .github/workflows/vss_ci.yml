@@ -79,7 +79,8 @@ jobs:
             "tests/packages_test.vss",
             "tests/lockfile_test.vss",
             "tests/go_features_test.vss",
-            "tests/go_stdlib_test.vss"
+            "tests/go_stdlib_test.vss",
+            "tests/value_methods_test.vss"
           )
           foreach ($t in $tests) {
             Write-Host "Running $t..."

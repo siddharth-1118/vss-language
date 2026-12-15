@@ -99,10 +99,43 @@ static void test_env_hash_table(void) {
     printf("PASS: test_env_hash_table\n");
 }
 
+static VSS_Value dummy_bound_fn(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)arg_count; (void)args; (void)err; (void)msg;
+    return vss_value_new_empty();
+}
+
+static void test_bound_native_refcount_and_cycle_gc(void) {
+    vss_gc_collect();
+
+    VSS_Value lst = vss_value_new_list();
+    VSS_Value bound = vss_value_new_bound_native(lst, dummy_bound_fn, "dummy");
+    assert(lst.as.list->ref_count == 2);
+
+    /* Cycle: list -> bound_native -> list */
+    vss_value_retain(bound);
+    vss_val_list_append(lst.as.list, bound);
+    assert(bound.as.bound_native->ref_count == 2);
+
+    /* Cycle-safe to_string must terminate cleanly */
+    vss_value_retain(lst);
+    vss_val_list_append(lst.as.list, lst);
+    char *str = vss_value_to_string(lst);
+    assert(str != NULL && strstr(str, "[...]") != NULL);
+    free(str);
+
+    vss_value_release(bound);
+    vss_value_release(lst);
+
+    size_t collected = vss_gc_collect();
+    assert(collected >= 2);
+    printf("PASS: test_bound_native_refcount_and_cycle_gc (collected=%zu)\n", collected);
+}
+
 int main(void) {
     test_closure_receiver_refcount();
     test_cycle_gc_collection();
     test_env_hash_table();
+    test_bound_native_refcount_and_cycle_gc();
     printf("ALL C UNIT TESTS PASSED.\n");
     return 0;
 }

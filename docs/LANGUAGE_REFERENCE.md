@@ -91,3 +91,10 @@ finish
 
 ## 9. Modules (`grab`)
 - `grab json` loads `packages/json.vss`, `.vss_modules/json.vss`, or `./json.vss` and binds its exported symbols under `json.*`.
+
+## 10. Built-in Value Methods
+Strings, lists, maps, and buffers support first-class dot-method syntax (methods can also be stored and invoked as bound callables):
+- **Strings:** `.length()`, `.is_empty()`, `.upper()`, `.lower()`, `.trim()`, `.trim_start()`, `.trim_end()`, `.split(sep?)`, `.replace(old, new)`, `.find(sub, start?)`, `.contains(sub)`, `.starts_with(prefix)`, `.ends_with(suffix)`, `.substring(start, end?)`, `.slice(start, end?)`, `.repeat(n)`, `.chars()`, `.pad_left(width, fill?)`, `.pad_right(width, fill?)`, `.to_number()`.
+- **Lists:** `.length()`, `.is_empty()`, `.push(val)`, `.pop()`, `.insert(idx, val)`, `.remove_at(idx)`, `.clear()`, `.contains(val)`, `.index_of(val)`, `.count(val)`, `.first()`, `.last()`, `.reverse()`, `.sort()`, `.slice(start, end?)`, `.join(sep?)`, `.copy()`, `.map(fn)`, `.filter(fn)`, `.reduce(init?, fn)`, `.any(fn)`, `.all(fn)`, `.each(fn)`.
+- **Maps** *(resolved when key is not present in the map)*: `.length()`, `.is_empty()`, `.keys()`, `.values()`, `.entries()`, `.has(key)`, `.get(key, fallback?)`, `.set(key, val)`, `.remove(key)`, `.merge(other)`, `.clear()`, `.copy()`.
+- **Buffers:** `.length()`, `.is_empty()`, `.is_secret()`, `.to_string()`, `.to_hex()`, `.slice(start, len?)`, `.get_u8(off)`, `.set_u8(off, v)`, `.get_u32(off)`, `.set_u32(off, v)`, `.get_f64(off)`, `.set_f64(off, v)` (SecretBuffer content-reading methods remain blocked).
