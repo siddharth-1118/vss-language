@@ -205,6 +205,10 @@ static int run_file(const char *path) {
         // Run pre-compiled bytecode file
         if (fread(magic, 1, 4, f) == 4) { // discard magic
             main_func = vss_deserialize_function(f);
+            if (main_func && !main_func->source_path && path) {
+                main_func->source_path = malloc(strlen(path) + 1);
+                if (main_func->source_path) strcpy(main_func->source_path, path);
+            }
         }
         fclose(f);
     } else {
@@ -237,7 +241,7 @@ static int run_file(const char *path) {
             return 1;
         }
         
-        main_func = vss_compile_program(ast);
+        main_func = vss_compile_program_with_path(ast, path);
         vss_block_free(ast);
         free(source);
         vss_current_source = NULL;
@@ -640,7 +644,7 @@ static int build_file_ex(const char *path, const char *out_override, bool releas
         return 1;
     }
 
-    VSS_ObjFunction *main_func = vss_compile_program(ast);
+    VSS_ObjFunction *main_func = vss_compile_program_with_path(ast, path);
     vss_block_free(ast);
     free(source);
     vss_current_source = NULL;

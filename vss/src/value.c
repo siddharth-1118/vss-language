@@ -40,13 +40,17 @@ static VSS_THREAD_LOCAL size_t gc_roots_capacity = 0;
 static VSS_THREAD_LOCAL bool gc_collecting = false;
 
 static bool gc_is_container(VSS_Value v) {
-    return v.type == VSS_VAL_LIST || v.type == VSS_VAL_MAP || v.type == VSS_VAL_INSTANCE || v.type == VSS_VAL_BOUND_NATIVE;
+    return v.type == VSS_VAL_LIST || v.type == VSS_VAL_MAP ||
+           v.type == VSS_VAL_INSTANCE || v.type == VSS_VAL_CLOSURE ||
+           v.type == VSS_VAL_CLASS || v.type == VSS_VAL_BOUND_NATIVE;
 }
 
 static int *gc_get_ref_count(VSS_Value v) {
     if (v.type == VSS_VAL_LIST) return &v.as.list->ref_count;
     if (v.type == VSS_VAL_MAP) return &v.as.map->ref_count;
     if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->ref_count;
+    if (v.type == VSS_VAL_CLOSURE) return &v.as.closure->ref_count;
+    if (v.type == VSS_VAL_CLASS) return &v.as.klass->ref_count;
     if (v.type == VSS_VAL_BOUND_NATIVE) return &v.as.bound_native->ref_count;
     return NULL;
 }
@@ -55,6 +59,8 @@ static int *gc_get_gc_refs(VSS_Value v) {
     if (v.type == VSS_VAL_LIST) return &v.as.list->gc_refs;
     if (v.type == VSS_VAL_MAP) return &v.as.map->gc_refs;
     if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_refs;
+    if (v.type == VSS_VAL_CLOSURE) return &v.as.closure->gc_refs;
+    if (v.type == VSS_VAL_CLASS) return &v.as.klass->gc_refs;
     if (v.type == VSS_VAL_BOUND_NATIVE) return &v.as.bound_native->gc_refs;
     return NULL;
 }
@@ -63,6 +69,8 @@ static uint8_t *gc_get_color(VSS_Value v) {
     if (v.type == VSS_VAL_LIST) return &v.as.list->gc_color;
     if (v.type == VSS_VAL_MAP) return &v.as.map->gc_color;
     if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_color;
+    if (v.type == VSS_VAL_CLOSURE) return &v.as.closure->gc_color;
+    if (v.type == VSS_VAL_CLASS) return &v.as.klass->gc_color;
     if (v.type == VSS_VAL_BOUND_NATIVE) return &v.as.bound_native->gc_color;
     return NULL;
 }
@@ -71,6 +79,8 @@ static bool *gc_get_buffered(VSS_Value v) {
     if (v.type == VSS_VAL_LIST) return &v.as.list->gc_buffered;
     if (v.type == VSS_VAL_MAP) return &v.as.map->gc_buffered;
     if (v.type == VSS_VAL_INSTANCE) return &v.as.instance->gc_buffered;
+    if (v.type == VSS_VAL_CLOSURE) return &v.as.closure->gc_buffered;
+    if (v.type == VSS_VAL_CLASS) return &v.as.klass->gc_buffered;
     if (v.type == VSS_VAL_BOUND_NATIVE) return &v.as.bound_native->gc_buffered;
     return NULL;
 }
@@ -79,6 +89,8 @@ static void *gc_get_ptr(VSS_Value v) {
     if (v.type == VSS_VAL_LIST) return v.as.list;
     if (v.type == VSS_VAL_MAP) return v.as.map;
     if (v.type == VSS_VAL_INSTANCE) return v.as.instance;
+    if (v.type == VSS_VAL_CLOSURE) return v.as.closure;
+    if (v.type == VSS_VAL_CLASS) return v.as.klass;
     if (v.type == VSS_VAL_BOUND_NATIVE) return v.as.bound_native;
     return NULL;
 }
@@ -118,6 +130,15 @@ static void gc_unbuffer(void *ptr) {
     }
 }
 
+void vss_gc_possible_root_val(VSS_Value v) {
+    gc_possible_root(v);
+    if (gc_roots_count >= 256) vss_gc_collect();
+}
+
+void vss_gc_unbuffer_ptr(void *ptr) {
+    gc_unbuffer(ptr);
+}
+
 typedef void (*GCChildFn)(VSS_Value child);
 
 static void gc_for_each_child(VSS_Value v, GCChildFn fn) {
@@ -133,11 +154,39 @@ static void gc_for_each_child(VSS_Value v, GCChildFn fn) {
                 fn(v.as.map->entries[i].value);
             }
         }
-    } else if (v.type == VSS_VAL_INSTANCE && v.as.instance && v.as.instance->fields) {
-        VSS_Value fval;
-        fval.type = VSS_VAL_MAP;
-        fval.as.map = v.as.instance->fields;
-        fn(fval);
+    } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
+        if (v.as.instance->klass) {
+            VSS_Value kval;
+            kval.type = VSS_VAL_CLASS;
+            kval.as.klass = v.as.instance->klass;
+            fn(kval);
+        }
+        if (v.as.instance->fields) {
+            VSS_Value fval;
+            fval.type = VSS_VAL_MAP;
+            fval.as.map = v.as.instance->fields;
+            fn(fval);
+        }
+    } else if (v.type == VSS_VAL_CLASS && v.as.klass) {
+        if (v.as.klass->parent) {
+            VSS_Value pval;
+            pval.type = VSS_VAL_CLASS;
+            pval.as.klass = v.as.klass->parent;
+            fn(pval);
+        }
+        if (v.as.klass->methods) {
+            VSS_Value mval;
+            mval.type = VSS_VAL_MAP;
+            mval.as.map = v.as.klass->methods;
+            fn(mval);
+        }
+    } else if (v.type == VSS_VAL_CLOSURE && v.as.closure) {
+        if (gc_is_container(v.as.closure->receiver)) {
+            fn(v.as.closure->receiver);
+        }
+        if (gc_is_container(v.as.closure->module_ns)) {
+            fn(v.as.closure->module_ns);
+        }
     } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
         if (gc_is_container(v.as.bound_native->receiver)) {
             fn(v.as.bound_native->receiver);
@@ -256,7 +305,9 @@ static void gc_release_external_from_white_node(VSS_Value v) {
             VSS_Value kval;
             kval.type = VSS_VAL_CLASS;
             kval.as.klass = v.as.instance->klass;
-            vss_value_release(kval);
+            if ((*gc_get_color(kval) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(kval);
+            }
         }
         if (v.as.instance->fields) {
             VSS_Value fval;
@@ -265,6 +316,31 @@ static void gc_release_external_from_white_node(VSS_Value v) {
             if ((*gc_get_color(fval) & 0x0F) == VSS_GC_BLACK) {
                 vss_value_release(fval);
             }
+        }
+    } else if (v.type == VSS_VAL_CLASS && v.as.klass) {
+        if (v.as.klass->parent) {
+            VSS_Value pval;
+            pval.type = VSS_VAL_CLASS;
+            pval.as.klass = v.as.klass->parent;
+            if ((*gc_get_color(pval) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(pval);
+            }
+        }
+        if (v.as.klass->methods) {
+            VSS_Value mval;
+            mval.type = VSS_VAL_MAP;
+            mval.as.map = v.as.klass->methods;
+            if ((*gc_get_color(mval) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(mval);
+            }
+        }
+    } else if (v.type == VSS_VAL_CLOSURE && v.as.closure) {
+        VSS_ObjClosure *cls = v.as.closure;
+        if (!gc_is_container(cls->receiver) || (*gc_get_color(cls->receiver) & 0x0F) == VSS_GC_BLACK) {
+            vss_value_release(cls->receiver);
+        }
+        if (!gc_is_container(cls->module_ns) || (*gc_get_color(cls->module_ns) & 0x0F) == VSS_GC_BLACK) {
+            vss_value_release(cls->module_ns);
         }
     } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
         VSS_Value recv = v.as.bound_native->receiver;
@@ -288,6 +364,23 @@ static void gc_free_white_node(VSS_Value v) {
         gc_collected_count++;
     } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
         free(v.as.instance);
+        gc_collected_count++;
+    } else if (v.type == VSS_VAL_CLASS && v.as.klass) {
+        free(v.as.klass->name);
+        free(v.as.klass);
+        gc_collected_count++;
+    } else if (v.type == VSS_VAL_CLOSURE && v.as.closure) {
+        VSS_ObjClosure *cls = v.as.closure;
+        vss_function_release(cls->function);
+        if (cls->upvalue_count > 0) {
+            for (int i = 0; i < cls->upvalue_count; i++) {
+                if (cls->upvalues[i]) {
+                    vss_upvalue_release(cls->upvalues[i]);
+                }
+            }
+            free(cls->upvalues);
+        }
+        free(cls);
         gc_collected_count++;
     } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
         free(v.as.bound_native->name);
@@ -543,6 +636,9 @@ VSS_Value vss_value_new_function(VSS_ObjFunction *func) {
 VSS_Value vss_value_new_class(const char *name, VSS_ObjClass *parent) {
     VSS_ObjClass *klass = malloc(sizeof(VSS_ObjClass));
     klass->ref_count = 1;
+    klass->gc_refs = 0;
+    klass->gc_color = VSS_GC_BLACK;
+    klass->gc_buffered = false;
     klass->name = safe_strdup(name);
     klass->parent = parent;
     if (parent) {
@@ -738,6 +834,7 @@ void vss_value_release(VSS_Value v) {
         case VSS_VAL_CLASS:
             v.as.klass->ref_count--;
             if (v.as.klass->ref_count == 0) {
+                if (v.as.klass->gc_buffered) gc_unbuffer(v.as.klass);
                 free(v.as.klass->name);
                 if (v.as.klass->parent) {
                     VSS_Value pval;
@@ -752,6 +849,9 @@ void vss_value_release(VSS_Value v) {
                     vss_value_release(mval);
                 }
                 free(v.as.klass);
+            } else {
+                gc_possible_root(v);
+                if (gc_roots_count >= 256) vss_gc_collect();
             }
             break;
         case VSS_VAL_INSTANCE:

@@ -100,7 +100,11 @@ typedef enum {
     VSS_OP_MATCH_ERR,
     VSS_OP_RETHROW,
     VSS_OP_RETHROW_AT,
-    VSS_OP_UNWIND
+    VSS_OP_UNWIND,
+
+    // Module Aliasing
+    VSS_OP_GRAB_AS,
+    VSS_OP_GRAB_AS_LONG
 } VSS_OpCode;
 
 typedef struct {

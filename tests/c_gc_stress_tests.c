@@ -218,7 +218,7 @@ static void test_extended_adversarial_gc_scenarios(void) {
     map_put((VSS_Value){.type = VSS_VAL_MAP, .as = {.map = inst.as.instance->fields}}, "lst", lst);
     vss_value_release(inst);
     vss_value_release(cls);
-    assert(vss_gc_collect() == 4); /* inst + fields + lst + bound_native */
+    assert(vss_gc_collect() == 6); /* inst + fields + lst + bound_native + cls + methods */
 
     /* 17. Re-anchored before collection: becomes unreachable, then re-anchored, then collected */
     VSS_Value r = vss_value_new_list();

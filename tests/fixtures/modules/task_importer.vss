@@ -1,0 +1,5 @@
+note Tests relative grab executed inside a task
+task load_inner_label
+    grab "./pkg/inner" as inner_mod
+    send inner_mod.inner_tag()
+finish

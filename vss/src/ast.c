@@ -645,15 +645,20 @@ VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column) {
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
+VSS_Stmt *vss_stmt_new_grab_aliased(const char *module_name, const char *alias, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_GRAB;
         stmt->line = line;
         stmt->column = column;
         stmt->as.grab.module_name = safe_strdup(module_name);
+        stmt->as.grab.alias = (alias && alias[0] != '\0') ? safe_strdup(alias) : NULL;
     }
     return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
+    return vss_stmt_new_grab_aliased(module_name, NULL, line, column);
 }
 
 VSS_Stmt *vss_stmt_new_attempt_clauses(VSS_Block try_body, VSS_RescueClause *rescues, size_t rescue_count, VSS_Block always_body, int line, int column) {
@@ -860,6 +865,7 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_GRAB:
             free(stmt->as.grab.module_name);
+            free(stmt->as.grab.alias);
             break;
         case VSS_STMT_ATTEMPT:
             vss_block_free(stmt->as.attempt.try_body);
