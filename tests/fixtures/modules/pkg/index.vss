@@ -1,0 +1,11 @@
+note Directory module entrypoint (index.vss)
+grab "./inner" as inner
+grab "../shared" as shared_from_pkg
+
+task pkg_info
+    send "pkg:" + inner.inner_tag()
+finish
+
+task bump_shared
+    send shared_from_pkg.bump()
+finish

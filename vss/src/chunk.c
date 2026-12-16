@@ -260,8 +260,39 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return simple_instruction("VSS_OP_END_ATTEMPT", offset);
         case VSS_OP_GRAB:
             return constant_instruction("VSS_OP_GRAB", chunk, offset);
-        case VSS_OP_GRAB_LONG:
+        case VSS_OP_GRAB_LONG: {
+            uint32_t constant = (uint32_t)chunk->code[offset + 1] |
+                                ((uint32_t)chunk->code[offset + 2] << 8) |
+                                ((uint32_t)chunk->code[offset + 3] << 16);
+            printf("%-16s %4d '", "VSS_OP_GRAB_LONG", constant);
+            vss_value_say(chunk->constants[constant]);
+            printf("'\n");
             return offset + 4;
+        }
+        case VSS_OP_GRAB_AS: {
+            uint8_t mod_const = chunk->code[offset + 1];
+            uint8_t alias_const = chunk->code[offset + 2];
+            printf("%-16s %4d '", "VSS_OP_GRAB_AS", mod_const);
+            vss_value_say(chunk->constants[mod_const]);
+            printf("' as %4d '", alias_const);
+            vss_value_say(chunk->constants[alias_const]);
+            printf("'\n");
+            return offset + 3;
+        }
+        case VSS_OP_GRAB_AS_LONG: {
+            uint32_t mod_const = (uint32_t)chunk->code[offset + 1] |
+                                 ((uint32_t)chunk->code[offset + 2] << 8) |
+                                 ((uint32_t)chunk->code[offset + 3] << 16);
+            uint32_t alias_const = (uint32_t)chunk->code[offset + 4] |
+                                   ((uint32_t)chunk->code[offset + 5] << 8) |
+                                   ((uint32_t)chunk->code[offset + 6] << 16);
+            printf("%-16s %4u '", "VSS_OP_GRAB_AS_LONG", mod_const);
+            vss_value_say(chunk->constants[mod_const]);
+            printf("' as %4u '", alias_const);
+            vss_value_say(chunk->constants[alias_const]);
+            printf("'\n");
+            return offset + 7;
+        }
         case VSS_OP_HI_HTMVSS:
             return simple_instruction("VSS_OP_HI_HTMVSS", offset);
         case VSS_OP_BYE_HTMVSS:
@@ -304,6 +335,23 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return offset + 4;
         case VSS_OP_RANGE_CHECK:
             return byte_instruction("VSS_OP_RANGE_CHECK", chunk, offset);
+        case VSS_OP_FINALLY:
+            return jump_instruction("VSS_OP_FINALLY", 1, chunk, offset);
+        case VSS_OP_MATCH_ERR: {
+            uint16_t type_const = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+            printf("%-16s %4d '", "VSS_OP_MATCH_ERR", type_const);
+            if ((int)type_const < chunk->const_count) {
+                vss_value_say(chunk->constants[type_const]);
+            }
+            printf("'\n");
+            return offset + 3;
+        }
+        case VSS_OP_RETHROW:
+            return simple_instruction("VSS_OP_RETHROW", offset);
+        case VSS_OP_RETHROW_AT:
+            return simple_instruction("VSS_OP_RETHROW_AT", offset);
+        case VSS_OP_UNWIND:
+            return byte_instruction("VSS_OP_UNWIND", chunk, offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

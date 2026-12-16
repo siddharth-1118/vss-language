@@ -100,7 +100,18 @@ typedef enum {
     VSS_OP_IS_MAP,
     VSS_OP_IS_TYPE,
     VSS_OP_IS_TYPE_LONG,
-    VSS_OP_RANGE_CHECK
+    VSS_OP_RANGE_CHECK,
+
+    // Deterministic Exception Unwinding & Multi-Rescue
+    VSS_OP_FINALLY,
+    VSS_OP_MATCH_ERR,
+    VSS_OP_RETHROW,
+    VSS_OP_RETHROW_AT,
+    VSS_OP_UNWIND,
+
+    // Module Aliasing
+    VSS_OP_GRAB_AS,
+    VSS_OP_GRAB_AS_LONG
 } VSS_OpCode;
 
 typedef struct {
