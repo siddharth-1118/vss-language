@@ -20,6 +20,7 @@ Import any standard module using `grab <module>`.
 ## `math` & `string`
 - `math.sin`, `math.cos`, `math.tan`, `math.sqrt`, `math.log`, `math.ceil`, `math.floor`, `math.pow`.
 - `string.length`, `string.lower`, `string.upper`, `string.trim`, `string.substring`, `string.find`, `string.replace`, `string.split`, `string.join`.
+- **Direct Value Methods:** Strings (`s.trim().upper()`, `s.split(",")`, `s.contains("x")`, `s.slice(0, 4)`), lists (`lst.push(v)`, `lst.sort()`, `lst.map(fn)`, `lst.filter(fn)`, `lst.reduce(init, fn)`, `lst.join(", ")`), maps (`m.keys()`, `m.values()`, `m.entries()`, `m.has(k)`, `m.get(k, fallback)`, `m.merge(other)`), and buffers (`buf.length()`, `buf.to_hex()`, `buf.slice(0, n)`) support direct method calls without importing extra modules.
 
 ## `buffer`
 - `buffer.allocate(bytes)` / `buffer.from_text(str)` / `buffer.to_text(buf)` / `buffer.length(buf)`
