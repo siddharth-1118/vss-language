@@ -968,7 +968,8 @@ static const char *value_type_label(VSS_Value v) {
         case VSS_VAL_MAP:      return "map";
         case VSS_VAL_FUNCTION: return "function";
         case VSS_VAL_CLOSURE:  return "closure";
-        case VSS_VAL_NATIVE:   return "native";
+        case VSS_VAL_NATIVE:       return "native";
+        case VSS_VAL_BOUND_NATIVE: return "native";
         case VSS_VAL_CLASS:    return "class";
         case VSS_VAL_INSTANCE: return "instance";
         case VSS_VAL_ENUM:     return "enum";
