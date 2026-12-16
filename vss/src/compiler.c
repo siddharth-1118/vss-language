@@ -281,13 +281,6 @@ static int emit_iter_next_jump(uint8_t idx_slot, int line) {
     return current_chunk()->count - 2;
 }
 
-static void emit_loop_unwind_pops(int line) {
-    for (int i = current_compiler->local_count - 1; i >= 0; i--) {
-        if (current_compiler->locals[i].depth <= current_loop->scope_depth) break;
-        emit_byte(VSS_OP_POP, line);
-    }
-}
-
 static void compile_error(int line, const char *message) {
     if (vss_explorer_is_active()) {
         vss_explorer_report_error(VSS_STAGE_COMPILER, line, 0, message);
