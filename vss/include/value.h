@@ -105,6 +105,9 @@ struct VSS_ValTask {
 
 struct VSS_ObjClass {
     int ref_count;
+    int gc_refs;
+    uint8_t gc_color;
+    bool gc_buffered;
     char *name;
     struct VSS_ObjClass *parent;
     VSS_ValMap *methods;
@@ -174,6 +177,8 @@ VSS_Value vss_value_new_bound_native(VSS_Value receiver, VSS_NativeFnPtr method,
 void vss_value_retain(VSS_Value v);
 void vss_value_release(VSS_Value v);
 size_t vss_gc_collect(void);
+void vss_gc_possible_root_val(VSS_Value v);
+void vss_gc_unbuffer_ptr(void *ptr);
 void vss_gc_thread_cleanup(void);
 
 // Utility functions

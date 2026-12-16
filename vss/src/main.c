@@ -185,7 +185,7 @@ static void start_server(int port) {
                             vss_parser_init(&parser, &lexer);
                             VSS_Block ast = vss_parse_program(&parser);
                             if (!parser.had_error) {
-                                VSS_ObjFunction *main_func = vss_compile_program(ast);
+                                VSS_ObjFunction *main_func = vss_compile_program_with_path(ast, filename);
                                 VSS_Env *global_env = vss_env_new(NULL);
                                 vss_register_builtins(global_env);
                                 bool run_success = vss_vm_run(main_func, global_env);

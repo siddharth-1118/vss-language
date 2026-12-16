@@ -30,6 +30,37 @@ typedef enum {
     TYPE_TASK
 } FunctionType;
 
+// Loop & Attempt tracking
+typedef struct LoopCompiler LoopCompiler;
+struct LoopCompiler {
+    LoopCompiler *enclosing;
+    bool is_during;
+    int start_offset;
+    int body_local_count;
+    int *leave_jumps;
+    int leave_count;
+    int leave_capacity;
+    int *skip_jumps;
+    int skip_count;
+    int skip_capacity;
+};
+
+typedef struct AttemptCompiler AttemptCompiler;
+struct AttemptCompiler {
+    AttemptCompiler *enclosing;
+    LoopCompiler *enclosing_loop;
+    bool has_rescue;
+    bool has_always;
+    bool in_try_body;
+    int r_slot;
+    int v_slot;
+    int l_slot;
+    int body_local_count;
+    int *to_always_jumps;
+    int to_always_count;
+    int to_always_capacity;
+};
+
 typedef struct Compiler Compiler;
 struct Compiler {
     Compiler *enclosing;
@@ -43,34 +74,38 @@ struct Compiler {
     int scope_depth;
     int owner_ast_id;
     int owner_token_id;
-};
-
-// Loop tracking
-typedef struct LoopCompiler LoopCompiler;
-struct LoopCompiler {
-    LoopCompiler *enclosing;
-    bool is_during;
-    int start_offset;
-    int *leave_jumps;
-    int leave_count;
-    int leave_capacity;
-    int *skip_jumps;
-    int skip_count;
-    int skip_capacity;
+    LoopCompiler *prev_loop;
+    AttemptCompiler *prev_attempt;
 };
 
 // Global compile state
 static Compiler *current_compiler = NULL;
 static LoopCompiler *current_loop = NULL;
+static AttemptCompiler *current_attempt = NULL;
+static const char *current_compile_source_path = NULL;
+
+static char *compiler_strdup(const char *s) {
+    if (!s) return NULL;
+    char *dup = malloc(strlen(s) + 1);
+    if (dup) strcpy(dup, s);
+    return dup;
+}
 
 static void compiler_init(Compiler *compiler, const char *name, FunctionType type) {
     compiler->enclosing = current_compiler;
     compiler->function = vss_function_new(name, 0);
+    if (current_compile_source_path) {
+        compiler->function->source_path = compiler_strdup(current_compile_source_path);
+    }
     compiler->type = type;
     compiler->local_count = 0;
     compiler->scope_depth = 0;
     compiler->owner_ast_id = -1;
     compiler->owner_token_id = -1;
+    compiler->prev_loop = current_loop;
+    compiler->prev_attempt = current_attempt;
+    current_loop = NULL;
+    current_attempt = NULL;
     if (vss_explorer_is_active()) {
         vss_explorer_get_current_provenance(&compiler->owner_ast_id, &compiler->owner_token_id);
     }
@@ -103,6 +138,8 @@ static VSS_ObjFunction *compiler_end(void) {
     }
     current_compiler->local_count = 0;
     
+    current_loop = current_compiler->prev_loop;
+    current_attempt = current_compiler->prev_attempt;
     current_compiler = current_compiler->enclosing;
     return func;
 }
@@ -188,6 +225,22 @@ static void emit_grab(int name_const, int line) {
         emit_byte(name_const & 0xff, line);
         emit_byte((name_const >> 8) & 0xff, line);
         emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_grab_as(int name_const, int alias_const, int line) {
+    if (name_const <= 255 && alias_const <= 255) {
+        emit_byte(VSS_OP_GRAB_AS, line);
+        emit_byte((uint8_t)name_const, line);
+        emit_byte((uint8_t)alias_const, line);
+    } else {
+        emit_byte(VSS_OP_GRAB_AS_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+        emit_byte(alias_const & 0xff, line);
+        emit_byte((alias_const >> 8) & 0xff, line);
+        emit_byte((alias_const >> 16) & 0xff, line);
     }
 }
 
@@ -345,6 +398,133 @@ static int resolve_upvalue(Compiler *compiler, const char *name) {
     }
     
     return -1;
+}
+
+static void append_jump(int **arr, int *count, int *capacity, int jump) {
+    if (*count >= *capacity) {
+        *capacity = (*capacity < 4) ? 4 : (*capacity * 2);
+        *arr = realloc(*arr, (size_t)(*capacity) * sizeof(int));
+    }
+    (*arr)[(*count)++] = jump;
+}
+
+static AttemptCompiler *find_enclosing_always(AttemptCompiler *start) {
+    for (AttemptCompiler *a = start; a != NULL; a = a->enclosing) {
+        if (a->has_always) return a;
+    }
+    return NULL;
+}
+
+static AttemptCompiler *find_enclosing_always_in_loop(AttemptCompiler *start, LoopCompiler *loop) {
+    for (AttemptCompiler *a = start; a != NULL && a->enclosing_loop == loop; a = a->enclosing) {
+        if (a->has_always) return a;
+    }
+    return NULL;
+}
+
+static void emit_pop_traps_between(AttemptCompiler *from, AttemptCompiler *to_inclusive, int line) {
+    for (AttemptCompiler *a = from; a != NULL; a = a->enclosing) {
+        if (a->has_rescue && a->in_try_body) {
+            emit_byte(VSS_OP_END_ATTEMPT, line);
+        }
+        if (a->has_always) {
+            emit_byte(VSS_OP_END_ATTEMPT, line);
+        }
+        if (a == to_inclusive) break;
+    }
+}
+
+static void emit_pop_non_always_traps_in_loop(AttemptCompiler *from, LoopCompiler *loop, int line) {
+    for (AttemptCompiler *a = from; a != NULL && a->enclosing_loop == loop; a = a->enclosing) {
+        if (a->has_rescue && a->in_try_body) {
+            emit_byte(VSS_OP_END_ATTEMPT, line);
+        }
+    }
+}
+
+static void emit_unwind_to_slot(int target_slot, int line) {
+    if (current_compiler->local_count > target_slot) {
+        emit_bytes(VSS_OP_UNWIND, (uint8_t)target_slot, line);
+    }
+}
+
+static void emit_chain_to_always(AttemptCompiler *target, int reason, int line) {
+    emit_constant(vss_value_new_number((double)reason), line);
+    emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)target->r_slot, line);
+    emit_byte(VSS_OP_POP, line);
+    emit_pop_traps_between(current_attempt, target, line);
+    emit_unwind_to_slot(target->body_local_count, line);
+    int jmp = emit_jump(VSS_OP_JUMP, line);
+    append_jump(&target->to_always_jumps, &target->to_always_count, &target->to_always_capacity, jmp);
+}
+
+static void emit_direct_loop_jump(LoopCompiler *loop, bool is_skip, int line) {
+    emit_unwind_to_slot(loop->body_local_count, line);
+    if (is_skip) {
+        if (loop->is_during) {
+            emit_loop(loop->start_offset, line);
+        } else {
+            int jmp = emit_jump(VSS_OP_JUMP, line);
+            append_jump(&loop->skip_jumps, &loop->skip_count, &loop->skip_capacity, jmp);
+        }
+    } else {
+        int jmp = emit_jump(VSS_OP_JUMP, line);
+        append_jump(&loop->leave_jumps, &loop->leave_count, &loop->leave_capacity, jmp);
+    }
+}
+
+static void compile_block(VSS_Block block, bool new_scope, int line);
+
+static void compile_rescue_clauses(VSS_Stmt *stmt, bool has_always, AttemptCompiler *attempt_comp) {
+    size_t rcount = stmt->as.attempt.rescue_count;
+    int *end_jumps = malloc(sizeof(int) * (rcount > 0 ? rcount : 1));
+    size_t end_jump_count = 0;
+    bool had_catch_all = false;
+
+    for (size_t i = 0; i < rcount; i++) {
+        VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
+        int next_rescue = -1;
+        if (rc->error_type != NULL) {
+            int type_const = make_constant(vss_value_new_string(rc->error_type), stmt->line);
+            emit_byte(VSS_OP_MATCH_ERR, stmt->line);
+            emit_byte((type_const >> 8) & 0xff, stmt->line);
+            emit_byte(type_const & 0xff, stmt->line);
+            next_rescue = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+        }
+
+        begin_scope();
+        add_local(rc->problem_var, true, stmt->line);
+        compile_block(rc->body, false, stmt->line);
+        end_scope(stmt->line);
+
+        if (has_always) {
+            emit_byte(VSS_OP_END_ATTEMPT, stmt->line);
+            int jmp = emit_jump(VSS_OP_JUMP, stmt->line);
+            append_jump(&attempt_comp->to_always_jumps,
+                        &attempt_comp->to_always_count,
+                        &attempt_comp->to_always_capacity, jmp);
+        } else {
+            end_jumps[end_jump_count++] = emit_jump(VSS_OP_JUMP, stmt->line);
+        }
+
+        if (rc->error_type != NULL) {
+            patch_jump(next_rescue);
+            emit_byte(VSS_OP_POP, stmt->line);
+        } else {
+            had_catch_all = true;
+            break;
+        }
+    }
+
+    if (!had_catch_all) {
+        emit_byte(VSS_OP_RETHROW, stmt->line);
+    }
+
+    for (size_t i = 0; i < end_jump_count; i++) {
+        patch_jump(end_jumps[i]);
+    }
+    free(end_jumps);
 }
 
 // Forward declarations
@@ -934,8 +1114,16 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             break;
         }
         case VSS_STMT_SEND: {
-            compile_expr(stmt->as.send.expression);
-            emit_byte(VSS_OP_RETURN, stmt->line);
+            AttemptCompiler *target = find_enclosing_always(current_attempt);
+            if (target == NULL) {
+                compile_expr(stmt->as.send.expression);
+                emit_byte(VSS_OP_RETURN, stmt->line);
+            } else {
+                compile_expr(stmt->as.send.expression);
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)target->v_slot, stmt->line);
+                emit_byte(VSS_OP_POP, stmt->line);
+                emit_chain_to_always(target, 1, stmt->line);
+            }
             break;
         }
         case VSS_STMT_YIELD: {
@@ -992,6 +1180,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.body_local_count = current_compiler->local_count;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1063,6 +1252,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             up_loop.enclosing = current_loop;
             up_loop.is_during = false;
             up_loop.start_offset = up_start;
+            up_loop.body_local_count = current_compiler->local_count;
             up_loop.leave_jumps = NULL;
             up_loop.leave_count = 0;
             up_loop.leave_capacity = 0;
@@ -1120,6 +1310,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             down_loop.enclosing = current_loop;
             down_loop.is_during = false;
             down_loop.start_offset = down_start;
+            down_loop.body_local_count = current_compiler->local_count;
             down_loop.leave_jumps = NULL;
             down_loop.leave_count = 0;
             down_loop.leave_capacity = 0;
@@ -1188,6 +1379,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.body_local_count = current_compiler->local_count - 1;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1235,6 +1427,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = true;
             loop.start_offset = loop_start;
+            loop.body_local_count = current_compiler->local_count;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1262,13 +1455,13 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Leave statement outside loop.");
                 break;
             }
-            int jump = emit_jump(VSS_OP_JUMP, stmt->line);
-            
-            if (current_loop->leave_count >= current_loop->leave_capacity) {
-                current_loop->leave_capacity = current_loop->leave_capacity < 4 ? 4 : current_loop->leave_capacity * 2;
-                current_loop->leave_jumps = realloc(current_loop->leave_jumps, current_loop->leave_capacity * sizeof(int));
+            AttemptCompiler *target = find_enclosing_always_in_loop(current_attempt, current_loop);
+            if (target != NULL) {
+                emit_chain_to_always(target, 3, stmt->line);
+            } else {
+                emit_pop_non_always_traps_in_loop(current_attempt, current_loop, stmt->line);
+                emit_direct_loop_jump(current_loop, false, stmt->line);
             }
-            current_loop->leave_jumps[current_loop->leave_count++] = jump;
             break;
         }
         case VSS_STMT_SKIP: {
@@ -1276,15 +1469,12 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Skip statement outside loop.");
                 break;
             }
-            if (current_loop->is_during) {
-                emit_loop(current_loop->start_offset, stmt->line);
+            AttemptCompiler *target = find_enclosing_always_in_loop(current_attempt, current_loop);
+            if (target != NULL) {
+                emit_chain_to_always(target, 4, stmt->line);
             } else {
-                int jump = emit_jump(VSS_OP_JUMP, stmt->line);
-                if (current_loop->skip_count >= current_loop->skip_capacity) {
-                    current_loop->skip_capacity = current_loop->skip_capacity < 4 ? 4 : current_loop->skip_capacity * 2;
-                    current_loop->skip_jumps = realloc(current_loop->skip_jumps, current_loop->skip_capacity * sizeof(int));
-                }
-                current_loop->skip_jumps[current_loop->skip_count++] = jump;
+                emit_pop_non_always_traps_in_loop(current_attempt, current_loop, stmt->line);
+                emit_direct_loop_jump(current_loop, true, stmt->line);
             }
             break;
         }
@@ -1308,37 +1498,175 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             break;
         }
         case VSS_STMT_ATTEMPT: {
-            int rescue_jump;
-            if (stmt->as.attempt.error_type != NULL) {
-                int type_const = make_constant(vss_value_new_string(stmt->as.attempt.error_type), stmt->line);
-                rescue_jump = emit_jump(VSS_OP_ATTEMPT_TYPED, stmt->line);
-                emit_byte((uint8_t)type_const, stmt->line);
-            } else {
+            bool has_rescue = (stmt->as.attempt.rescue_count > 0);
+            bool has_always = (stmt->as.attempt.always_body.count > 0);
+
+            if (!has_rescue && !has_always) {
+                compile_block(stmt->as.attempt.try_body, true, stmt->line);
+                break;
+            }
+
+            if (!has_always) {
+                AttemptCompiler attempt_comp;
+                memset(&attempt_comp, 0, sizeof(attempt_comp));
+                attempt_comp.enclosing = current_attempt;
+                attempt_comp.enclosing_loop = current_loop;
+                attempt_comp.has_rescue = true;
+                attempt_comp.has_always = false;
+                attempt_comp.in_try_body = true;
+                attempt_comp.body_local_count = current_compiler->local_count;
+                current_attempt = &attempt_comp;
+
+                int rescue_jump = emit_jump(VSS_OP_ATTEMPT, stmt->line);
+                compile_block(stmt->as.attempt.try_body, true, stmt->line);
+                emit_byte(VSS_OP_END_ATTEMPT, stmt->line);
+                int end_jump = emit_jump(VSS_OP_JUMP, stmt->line);
+
+                patch_jump(rescue_jump);
+                attempt_comp.in_try_body = false;
+                compile_rescue_clauses(stmt, false, &attempt_comp);
+
+                patch_jump(end_jump);
+                current_attempt = attempt_comp.enclosing;
+                break;
+            }
+
+            begin_scope();
+            emit_constant(vss_value_new_number(0.0), stmt->line);
+            add_local("$fin_reason", false, stmt->line);
+            int r_slot = current_compiler->local_count - 1;
+
+            emit_byte(VSS_OP_EMPTY, stmt->line);
+            add_local("$fin_val", false, stmt->line);
+            int v_slot = current_compiler->local_count - 1;
+
+            emit_constant(vss_value_new_number(0.0), stmt->line);
+            add_local("$fin_line", false, stmt->line);
+            int l_slot = current_compiler->local_count - 1;
+
+            int finally_jump = emit_jump(VSS_OP_FINALLY, stmt->line);
+
+            AttemptCompiler attempt_comp;
+            memset(&attempt_comp, 0, sizeof(attempt_comp));
+            attempt_comp.enclosing = current_attempt;
+            attempt_comp.enclosing_loop = current_loop;
+            attempt_comp.has_rescue = has_rescue;
+            attempt_comp.has_always = true;
+            attempt_comp.in_try_body = true;
+            attempt_comp.r_slot = r_slot;
+            attempt_comp.v_slot = v_slot;
+            attempt_comp.l_slot = l_slot;
+            attempt_comp.body_local_count = current_compiler->local_count;
+            current_attempt = &attempt_comp;
+
+            int rescue_jump = -1;
+            if (has_rescue) {
                 rescue_jump = emit_jump(VSS_OP_ATTEMPT, stmt->line);
             }
+
             compile_block(stmt->as.attempt.try_body, true, stmt->line);
+            if (has_rescue) {
+                emit_byte(VSS_OP_END_ATTEMPT, stmt->line);
+            }
             emit_byte(VSS_OP_END_ATTEMPT, stmt->line);
-            if (stmt->as.attempt.always_body.count > 0) {
-                compile_block(stmt->as.attempt.always_body, true, stmt->line);
+            int normal_jump = emit_jump(VSS_OP_JUMP, stmt->line);
+            append_jump(&attempt_comp.to_always_jumps,
+                        &attempt_comp.to_always_count,
+                        &attempt_comp.to_always_capacity, normal_jump);
+
+            if (has_rescue) {
+                patch_jump(rescue_jump);
+                attempt_comp.in_try_body = false;
+                compile_rescue_clauses(stmt, true, &attempt_comp);
             }
-            int end_jump = emit_jump(VSS_OP_JUMP, stmt->line);
-            
-            patch_jump(rescue_jump);
-            if (stmt->as.attempt.error_type != NULL) {
-                // Note: patch_jump patches the 2-byte offset right after opcode;
-                // VSS_OP_ATTEMPT_TYPED also has 1-byte type_const after the 2-byte offset,
-                // so the VM advances ip past the 1-byte type_const before adding offset.
+
+            patch_jump(finally_jump);
+            for (int i = 0; i < attempt_comp.to_always_count; i++) {
+                patch_jump(attempt_comp.to_always_jumps[i]);
             }
-            
-            begin_scope();
-            add_local(stmt->as.attempt.problem_var, true, stmt->line);
-            compile_block(stmt->as.attempt.rescue_body, false, stmt->line);
+            free(attempt_comp.to_always_jumps);
+
+            current_attempt = attempt_comp.enclosing;
+            compile_block(stmt->as.attempt.always_body, true, stmt->line);
+
+            // Dispatch pending control flow recorded in $fin_reason
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)r_slot, stmt->line);
+            emit_constant(vss_value_new_number(0.0), stmt->line);
+            emit_byte(VSS_OP_SAME_AS, stmt->line);
+            int not_normal = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            int done_normal = emit_jump(VSS_OP_JUMP, stmt->line);
+
+            // Check $fin_reason == 1 (send/return)
+            patch_jump(not_normal);
+            emit_byte(VSS_OP_POP, stmt->line);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)r_slot, stmt->line);
+            emit_constant(vss_value_new_number(1.0), stmt->line);
+            emit_byte(VSS_OP_SAME_AS, stmt->line);
+            int not_return = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            AttemptCompiler *outer_ret = find_enclosing_always(current_attempt);
+            if (outer_ret != NULL) {
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)v_slot, stmt->line);
+                emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)outer_ret->v_slot, stmt->line);
+                emit_byte(VSS_OP_POP, stmt->line);
+                emit_chain_to_always(outer_ret, 1, stmt->line);
+            } else {
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)v_slot, stmt->line);
+                emit_byte(VSS_OP_RETURN, stmt->line);
+            }
+
+            // Check $fin_reason == 2 (pending exception)
+            patch_jump(not_return);
+            emit_byte(VSS_OP_POP, stmt->line);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)r_slot, stmt->line);
+            emit_constant(vss_value_new_number(2.0), stmt->line);
+            emit_byte(VSS_OP_SAME_AS, stmt->line);
+            int not_error = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+            emit_byte(VSS_OP_POP, stmt->line);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)v_slot, stmt->line);
+            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)l_slot, stmt->line);
+            emit_byte(VSS_OP_RETHROW_AT, stmt->line);
+
+            patch_jump(not_error);
+            emit_byte(VSS_OP_POP, stmt->line);
+
+            if (attempt_comp.enclosing_loop != NULL) {
+                // Check $fin_reason == 3 (leave)
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)r_slot, stmt->line);
+                emit_constant(vss_value_new_number(3.0), stmt->line);
+                emit_byte(VSS_OP_SAME_AS, stmt->line);
+                int not_leave = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+                emit_byte(VSS_OP_POP, stmt->line);
+                AttemptCompiler *outer_loop_att = find_enclosing_always_in_loop(current_attempt, attempt_comp.enclosing_loop);
+                if (outer_loop_att != NULL) {
+                    emit_chain_to_always(outer_loop_att, 3, stmt->line);
+                } else {
+                    emit_pop_non_always_traps_in_loop(current_attempt, attempt_comp.enclosing_loop, stmt->line);
+                    emit_direct_loop_jump(attempt_comp.enclosing_loop, false, stmt->line);
+                }
+
+                // Check $fin_reason == 4 (skip)
+                patch_jump(not_leave);
+                emit_byte(VSS_OP_POP, stmt->line);
+                emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)r_slot, stmt->line);
+                emit_constant(vss_value_new_number(4.0), stmt->line);
+                emit_byte(VSS_OP_SAME_AS, stmt->line);
+                int not_skip = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
+                emit_byte(VSS_OP_POP, stmt->line);
+                if (outer_loop_att != NULL) {
+                    emit_chain_to_always(outer_loop_att, 4, stmt->line);
+                } else {
+                    emit_pop_non_always_traps_in_loop(current_attempt, attempt_comp.enclosing_loop, stmt->line);
+                    emit_direct_loop_jump(attempt_comp.enclosing_loop, true, stmt->line);
+                }
+
+                patch_jump(not_skip);
+                emit_byte(VSS_OP_POP, stmt->line);
+            }
+
+            patch_jump(done_normal);
             end_scope(stmt->line);
-            if (stmt->as.attempt.always_body.count > 0) {
-                compile_block(stmt->as.attempt.always_body, true, stmt->line);
-            }
-            
-            patch_jump(end_jump);
             break;
         }
         case VSS_STMT_CHOOSE: {
@@ -1416,7 +1744,12 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
         }
         case VSS_STMT_GRAB: {
             int name_const = make_constant(vss_value_new_string(stmt->as.grab.module_name), stmt->line);
-            emit_grab(name_const, stmt->line);
+            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
+                int alias_const = make_constant(vss_value_new_string(stmt->as.grab.alias), stmt->line);
+                emit_grab_as(name_const, alias_const, stmt->line);
+            } else {
+                emit_grab(name_const, stmt->line);
+            }
             break;
         }
         case VSS_STMT_CHOICES: {
@@ -1482,10 +1815,14 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
     }
 }
 
-VSS_ObjFunction *vss_compile_program(VSS_Block program) {
+VSS_ObjFunction *vss_compile_program_with_path(VSS_Block program, const char *source_path) {
     if (vss_explorer_is_active()) {
         vss_explorer_set_current_provenance(-1, -1);
     }
+    current_loop = NULL;
+    current_attempt = NULL;
+    const char *prev_source_path = current_compile_source_path;
+    current_compile_source_path = source_path;
     Compiler compiler;
     compiler_init(&compiler, "__main__", TYPE_MAIN);
     
@@ -1493,5 +1830,10 @@ VSS_ObjFunction *vss_compile_program(VSS_Block program) {
     
     emit_return(0);
     VSS_ObjFunction *func = compiler_end();
+    current_compile_source_path = prev_source_path;
     return func;
+}
+
+VSS_ObjFunction *vss_compile_program(VSS_Block program) {
+    return vss_compile_program_with_path(program, NULL);
 }

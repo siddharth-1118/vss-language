@@ -82,15 +82,24 @@ finish
 attempt
     make x becomes 10 / 0
 rescue ZeroDivisionError as err
-    say "Caught: " + err
+    say "Zero division: " + err
+rescue IndexError as err
+    say "Index error: " + err
+rescue err
+    say "Other error: " + err
 always
     say "Cleanup"
 finish
 ```
-- Built-in error categories: `ZeroDivisionError`, `NameError`, `IOError`, `TypeError`, `IndexError`, `Error`, `RuntimeError`, or custom `object` / string via `raise`.
+- `rescue` clauses are optional when `always` (or `finally`) is present (`attempt ... always ... finish`), and multiple `rescue` clauses are evaluated in order.
+- `always` / `finally` runs deterministically on normal exit, caught errors, uncaught errors, `send`, `leave`, and `skip`.
+- Built-in error categories: `ZeroDivisionError`, `NameError`, `IOError`, `TypeError`, `IndexError`, `KeyError`, `ValueError`, `ImportError`, `Error`, `RuntimeError`, structured `errors.*` error maps, or custom `object` subclasses via `raise`.
 
 ## 9. Modules (`grab`)
-- `grab json` loads `packages/json.vss`, `.vss_modules/json.vss`, or `./json.vss` and binds its exported symbols under `json.*`.
+- `grab json` loads `packages/json.vss`, `.vss_modules/json.vss`, or `./json.vss` and binds its exported symbols under `json.*` (and top-level convenience aliases).
+- `grab "./sub/helper"` resolves relative to the importing file's directory (and supports directory entrypoints via `<module>/index.vss`).
+- `grab "v1/config" as cfg1` binds the module exclusively under `cfg1.*` without polluting global scope, allowing multiple modules with the same basename or colliding export names to coexist cleanly.
+- Loaded modules are deduplicated by canonical file path in a per-VM cache, with full import-chain circular dependency reporting and failure-safe cleanup when module initialization fails.
 
 ## 10. Built-in Value Methods
 Strings, lists, maps, and buffers support first-class dot-method syntax (methods can also be stored and invoked as bound callables):

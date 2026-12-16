@@ -1,0 +1,327 @@
+note Comprehensive test suite for deterministic exception unwinding, multi-rescue, and typed error matching
+
+grab errors
+grab buffer
+grab cli
+
+task fail_if needs cond, msg
+    when cond
+        cli.error("FAIL: " + msg)
+        __system_exit(1)
+    finish
+finish
+
+note === 1. attempt ... always ... finish without rescue ===
+make log1 becomes []
+attempt
+    put "try" into log1
+always
+    put "always" into log1
+finish
+fail_if((size of log1) not_same_as 2, "try-always normal length")
+fail_if((log1 item 0) not_same_as "try" or (log1 item 1) not_same_as "always", "try-always normal order")
+
+note try-finally without rescue (using 'finally' synonym) + error propagation
+make log2 becomes []
+make caught_outer becomes ""
+attempt
+    attempt
+        put "inner_try" into log2
+        raise "PropagatedError"
+        put "unreachable" into log2
+    finally
+        put "inner_finally" into log2
+    finish
+rescue err
+    caught_outer becomes err
+    put "outer_rescue" into log2
+finish
+fail_if(caught_outer not_same_as "PropagatedError", "try-finally did not propagate error")
+fail_if((size of log2) not_same_as 3, "try-finally error log size")
+fail_if((log2 item 1) not_same_as "inner_finally" or (log2 item 2) not_same_as "outer_rescue", "try-finally order")
+
+note === 2. send (early return) inside attempt & rescue runs always ===
+make side_effects becomes []
+
+task return_from_try
+    make val becomes 10
+    attempt
+        put "try_before_send" into side_effects
+        send val
+    always
+        val becomes 999
+        put "always_after_send" into side_effects
+    finish
+    send 0
+finish
+
+make ret1 becomes return_from_try()
+fail_if(ret1 not_same_as 10, "send inside attempt should evaluate return value before always mutates local")
+make s1 becomes (size of side_effects) not_same_as 2 or (side_effects item 1) not_same_as "always_after_send"
+fail_if(s1, "always did not run on send in attempt")
+
+task return_from_rescue
+    attempt
+        make z becomes 1 / 0
+        send 0
+    rescue ZeroDivisionError as e
+        put "rescue_send" into side_effects
+        send 42
+    always
+        put "always_after_rescue_send" into side_effects
+    finish
+    send 0
+finish
+
+make ret2 becomes return_from_rescue()
+fail_if(ret2 not_same_as 42, "send inside rescue returned wrong value")
+make s2 becomes (size of side_effects) not_same_as 4 or (side_effects item 3) not_same_as "always_after_rescue_send"
+fail_if(s2, "always did not run on send in rescue")
+
+note === 3. Nested attempt ... always with send (LIFO cleanup) ===
+make nested_log becomes []
+task nested_always_send
+    attempt
+        attempt
+            make local_x becomes "secret"
+            put "inner_try" into nested_log
+            send 77
+        always
+            put "inner_always" into nested_log
+        finish
+    always
+        put "outer_always" into nested_log
+    finish
+    send 0
+finish
+
+make ret3 becomes nested_always_send()
+fail_if(ret3 not_same_as 77, "nested always send return value")
+fail_if((size of nested_log) not_same_as 3, "nested always send count")
+make ok_order becomes ((nested_log item 0) same_as "inner_try") and ((nested_log item 1) same_as "inner_always")
+fail_if(not ok_order or (nested_log item 2) not_same_as "outer_always", "nested always LIFO order")
+
+note send inside always overrides pending return/error
+task always_overrides_error
+    attempt
+        raise "IgnoredBoom"
+    always
+        send 123
+    finish
+    send 0
+finish
+fail_if(always_overrides_error() not_same_as 123, "send inside always did not override pending error")
+
+note === 4. leave & skip inside attempt / always across all loop types ===
+make loop_log becomes []
+make sum_skip becomes 0
+repeat each elem in [1, 2, 3, 4, 5]
+    attempt
+        when elem same_as 2
+            skip
+        finish
+        when elem same_as 4
+            leave
+        finish
+        sum_skip becomes sum_skip + elem
+    always
+        put elem into loop_log
+    finish
+finish
+fail_if(sum_skip not_same_as 4, "repeat each skip/leave sum expected 1+3=4, got " + sum_skip)
+fail_if((size of loop_log) not_same_as 4, "repeat each always should run 4 times (items 1,2,3,4)")
+
+make range_always becomes 0
+make range_sum becomes 0
+repeat i through 1 to 5
+    attempt
+        when i same_as 2
+            skip
+        finish
+        when i same_as 4
+            leave
+        finish
+        range_sum becomes range_sum + i
+    always
+        range_always becomes range_always + 1
+    finish
+finish
+fail_if(range_sum not_same_as 4 or range_always not_same_as 4, "repeat range skip/leave always mismatch")
+
+make during_i becomes 0
+make during_always becomes 0
+during during_i below 5
+    during_i becomes during_i + 1
+    attempt
+        when during_i same_as 2
+            skip
+        finish
+        when during_i same_as 4
+            leave
+        finish
+    always
+        during_always becomes during_always + 1
+    finish
+finish
+fail_if(during_i not_same_as 4 or during_always not_same_as 4, "during skip/leave always mismatch")
+
+note leave inside rescue with always
+make rescue_leave_always becomes no
+repeat 3 times
+    attempt
+        raise "break_now"
+    rescue e
+        leave
+    always
+        rescue_leave_always becomes yes
+    finish
+finish
+fail_if(rescue_leave_always not_same_as yes, "leave inside rescue did not run always")
+
+note === 5. Multiple rescue clauses + fallback + unmatched propagation with always ===
+task classify_case needs mode
+    make cleanup becomes no
+    make result becomes "none"
+    attempt
+        attempt
+            when mode same_as 1
+                make a becomes 10 / 0
+            orwhen mode same_as 2
+                make lst becomes [1, 2]
+                make b becomes lst item 9
+            orwhen mode same_as 3
+                make m becomes map [ "x": 1 ]
+                make c becomes m field "missing_key"
+            orwhen mode same_as 4
+                make d becomes "abc" - 1
+            orwhen mode same_as 5
+                raise errors.value_error("bad input", 400)
+            orwhen mode same_as 6
+                raise "UnmatchedCustom"
+            finish
+        rescue ZeroDivisionError as z
+            result becomes "zero"
+        rescue IndexError as idx
+            result becomes "index"
+        rescue KeyError as k
+            result becomes "key"
+        rescue TypeError as t
+            result becomes "type"
+        rescue ValueError as v
+            result becomes "value:" + (v field "code")
+        always
+            cleanup becomes yes
+        finish
+    rescue fallback
+        result becomes "outer:" + fallback
+    finish
+    fail_if(cleanup not_same_as yes, "cleanup did not run for mode " + mode)
+    send result
+finish
+
+fail_if(classify_case(1) not_same_as "zero", "ZeroDivisionError dispatch failed")
+fail_if(classify_case(2) not_same_as "index", "IndexError dispatch failed")
+fail_if(classify_case(3) not_same_as "key", "KeyError dispatch failed")
+fail_if(classify_case(4) not_same_as "type", "TypeError dispatch failed")
+fail_if(classify_case(5) not_same_as "value:400", "errors.value_error ValueError dispatch failed")
+fail_if(classify_case(6) not_same_as "outer:UnmatchedCustom", "unmatched typed rescue propagation failed")
+
+note === 6. IndexError on string, buffer, and rear access + IOError ===
+make idx_hits becomes 0
+attempt
+    make ch becomes "hi" item 10
+rescue IndexError as e
+    idx_hits becomes idx_hits + 1
+finish
+attempt
+    make b becomes buffer.allocate(2)
+    make byte becomes buffer.read_u8(b, 5)
+rescue IndexError as e
+    idx_hits becomes idx_hits + 1
+finish
+attempt
+    make r becomes [1, 2] rear 5
+rescue IndexError as e
+    idx_hits becomes idx_hits + 1
+finish
+fail_if(idx_hits not_same_as 3, "IndexError should match string, buffer, and rear index errors (got " + idx_hits + ")")
+
+make io_caught becomes no
+attempt
+    read "_definitely_missing_vss_test_file_xyz_.txt"
+rescue IOError as e
+    io_caught becomes yes
+finish
+fail_if(io_caught not_same_as yes, "IOError should match missing file read")
+
+note === 7. Custom object error inheritance + catch-all fallback ===
+object AppError
+    field msg
+    task create needs m
+        mine.msg becomes m
+    finish
+finish
+
+object NetworkTimeoutError extends AppError
+    task create needs m
+        parent.create(m)
+    finish
+finish
+
+make inherited_caught becomes ""
+attempt
+    raise NetworkTimeoutError("timed out")
+rescue ZeroDivisionError as z
+    inherited_caught becomes "wrong"
+rescue AppError as ae
+    inherited_caught becomes ae.msg
+rescue other
+    inherited_caught becomes "fallback"
+finish
+fail_if(inherited_caught not_same_as "timed out", "custom error inheritance rescue failed")
+
+note === 8. Error inside rescue runs always and propagates; inner attempt inside always does not clobber outer error ===
+make rescue_throw_always becomes no
+make rescue_throw_outer becomes ""
+attempt
+    attempt
+        raise "first"
+    rescue e
+        raise "second"
+    always
+        attempt
+            raise "inner_always_err"
+        rescue ie
+            note swallow inner cleanup error
+        finish
+        rescue_throw_always becomes yes
+    finish
+rescue outer_e
+    rescue_throw_outer becomes outer_e
+finish
+fail_if(rescue_throw_always not_same_as yes, "always did not run when rescue raised")
+fail_if(rescue_throw_outer not_same_as "second", "inner attempt inside always clobbered outer pending error")
+
+note === 9. Early send from attempt without always pops trap cleanly ===
+task early_send_in_attempt
+    attempt
+        send 55
+    rescue err
+        send -1
+    finish
+    send 0
+finish
+
+make r_early becomes early_send_in_attempt()
+fail_if(r_early not_same_as 55, "early send in attempt failed")
+
+note Triggering an error now must NOT jump into early_send_in_attempt's stale trap
+make post_early_caught becomes no
+attempt
+    make boom becomes 1 / 0
+rescue ZeroDivisionError as z
+    post_early_caught becomes yes
+finish
+fail_if(post_early_caught not_same_as yes, "stale trap check failed")
+
+cli.success("Deterministic exception unwinding, multi-rescue, and error matching verified!")

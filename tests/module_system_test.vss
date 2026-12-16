@@ -1,0 +1,124 @@
+note Module System Integration Test (script-relative resolution, aliasing, canonical cache, cycle chains, recovery)
+
+note 1. Contextual 'as' variable compatibility + aliased standard module
+make as becomes 99
+when as not_same_as 99
+    say "FAIL: contextual variable 'as' expected 99"
+    __system_exit(1)
+finish
+
+grab math as m
+when m.sqrt(144) not_same_as 12
+    say "FAIL: m.sqrt(144) expected 12"
+    __system_exit(1)
+finish
+
+note Verify aliased grab did not pollute globals with 'sqrt'
+make sqrt_leaked becomes no
+attempt
+    make x becomes sqrt(9)
+    sqrt_leaked becomes yes
+rescue err
+    sqrt_leaked becomes no
+finish
+when sqrt_leaked same_as yes
+    say "FAIL: aliased grab leaked 'sqrt' into global scope"
+    __system_exit(1)
+finish
+
+note 2. Aliased conflicting modules with identical basenames & export names
+grab "./fixtures/modules/v1/cfg" as cfg1
+grab "./fixtures/modules/v2/cfg" as cfg2
+when cfg1.ver not_same_as 1 or cfg2.ver not_same_as 2
+    say "FAIL: aliased config versions mismatch"
+    __system_exit(1)
+finish
+when cfg1.name() not_same_as "v1" or cfg2.name() not_same_as "v2"
+    say "FAIL: aliased config task dispatch mismatch"
+    __system_exit(1)
+finish
+
+note 3. Script-relative directory index.vss + parent '../' + canonical cache deduplication
+grab "./fixtures/modules/pkg" as mypkg
+when mypkg.pkg_info() not_same_as "pkg:inner-ok"
+    say "FAIL: directory index.vss resolution mismatch"
+    __system_exit(1)
+finish
+
+make c1 becomes mypkg.bump_shared()
+when c1 not_same_as 1
+    say "FAIL: expected first bump to be 1, got " + c1
+    __system_exit(1)
+finish
+
+note Grabbing shared directly via relative path must return the SAME cached module instance
+grab "./fixtures/modules/shared" as shared_direct
+make c2 becomes shared_direct.bump()
+when c2 not_same_as 2
+    say "FAIL: canonical cache deduplication failed, expected 2, got " + c2
+    __system_exit(1)
+finish
+
+note 4. Grab inside a task inherits source_path
+grab "./fixtures/modules/task_importer" as ti
+when ti.load_inner_label() not_same_as "inner-ok"
+    say "FAIL: grab inside task did not resolve relative to declaring file"
+    __system_exit(1)
+finish
+
+note 5. Explicit './math' must NOT fall back to packages/math.vss
+make rel_fallback_happened becomes no
+attempt
+    grab "./math" as bad_rel
+    rel_fallback_happened becomes yes
+rescue err
+    when __string_find(err, "not found") below 0
+        say "FAIL: unexpected error for missing relative module: " + err
+        __system_exit(1)
+    finish
+finish
+when rel_fallback_happened same_as yes
+    say "FAIL: explicit relative './math' should not fall back to packages/math.vss"
+    __system_exit(1)
+finish
+
+note 6. Circular dependency across relative paths reports full cycle chain
+make cycle_caught becomes no
+attempt
+    grab "./fixtures/modules/cyc_a" as cyc
+rescue err
+    cycle_caught becomes yes
+    when __string_find(err, "Circular dependency detected") below 0 or __string_find(err, "->") below 0
+        say "FAIL: expected cycle chain message, got: " + err
+        __system_exit(1)
+    finish
+finish
+when cycle_caught not_same_as yes
+    say "FAIL: circular dependency was not caught"
+    __system_exit(1)
+finish
+
+note 7. Failure-safe module cache cleanup: retrying a failed module must not falsely report cycle
+make fail1_msg becomes ""
+attempt
+    grab "./fixtures/modules/failing" as f1
+rescue err1
+    fail1_msg becomes err1
+finish
+when __string_find(fail1_msg, "boom_init") below 0
+    say "FAIL: expected boom_init on first failing grab, got: " + fail1_msg
+    __system_exit(1)
+finish
+
+make fail2_msg becomes ""
+attempt
+    grab "./fixtures/modules/failing" as f2
+rescue err2
+    fail2_msg becomes err2
+finish
+when __string_find(fail2_msg, "boom_init") below 0 or __string_find(fail2_msg, "Circular") at_least 0
+    say "FAIL: expected boom_init (not false cycle) on retry, got: " + fail2_msg
+    __system_exit(1)
+finish
+
+say "PASS: Module system (relative paths, aliasing, canonical cache, cycles, recovery) verified!"

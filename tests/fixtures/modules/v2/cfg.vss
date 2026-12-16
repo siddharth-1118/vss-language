@@ -1,0 +1,6 @@
+note v2 config fixture
+make ver becomes 2
+
+task name
+    send "v2"
+finish
