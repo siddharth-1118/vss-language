@@ -9,7 +9,7 @@
 
 #define VSS_STACK_MAX 1024
 #define VSS_FRAMES_MAX 256
-#define VSS_TRAPS_MAX 32
+#define VSS_TRAPS_MAX 128
 
 typedef struct {
     VSS_ObjClosure *closure;
@@ -18,11 +18,17 @@ typedef struct {
     double prof_start_ms;
 } VSS_CallFrame;
 
+typedef enum {
+    VSS_TRAP_RESCUE,
+    VSS_TRAP_FINALLY
+} VSS_TrapKind;
+
 typedef struct {
     int depth;
     int frame_index;
     uint8_t *handler_ip;
     const char *error_type;
+    VSS_TrapKind kind;
 } VSS_TrapFrame;
 
 typedef struct VSS_VM {
@@ -34,9 +40,11 @@ typedef struct VSS_VM {
     
     VSS_TrapFrame traps[VSS_TRAPS_MAX];
     int trap_count;
+    int last_error_line;
     
     VSS_Upvalue *open_upvalues;
     VSS_Env *globals;
+    VSS_Value module_ns;
     jmp_buf jump_buffer;
     bool yielded;
     bool suppress_error_print;
@@ -47,6 +55,7 @@ typedef struct VSS_VM {
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env);
 void vss_vm_free(VSS_VM *vm);
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env);
+bool vss_vm_run_module(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Value module_ns);
 VSS_Value vss_vm_invoke_value(VSS_Value callee, size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg);
 void vss_vm_clear_module_cache(void);
 

@@ -8,6 +8,7 @@
 struct VSS_ObjFunction {
     int ref_count;
     char *name;
+    char *source_path;
     size_t param_count;
     size_t min_param_count;
     bool has_gather;
@@ -25,10 +26,14 @@ struct VSS_Upvalue {
 
 struct VSS_ObjClosure {
     int ref_count;
+    int gc_refs;
+    uint8_t gc_color;
+    bool gc_buffered;
     VSS_ObjFunction *function;
     VSS_Upvalue **upvalues;
     int upvalue_count;
     VSS_Value receiver;
+    VSS_Value module_ns;
 };
 
 VSS_ObjFunction *vss_function_new(const char *name, size_t param_count);

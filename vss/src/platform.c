@@ -1,8 +1,15 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include "common.h"
 #include "platform.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -379,6 +386,7 @@ uint64_t vss_file_mtime(const char *path) {
 
 #else
 // POSIX Implementation (Linux/macOS)
+#include <limits.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -659,3 +667,201 @@ uint64_t vss_file_mtime(const char *path) {
 }
 
 #endif
+
+static bool is_sep(char c) {
+    return c == '/' || c == '\\';
+}
+
+static bool has_vss_extension(const char *path) {
+    if (!path) return false;
+    size_t len = strlen(path);
+    return len >= 4 && strcmp(path + len - 4, ".vss") == 0;
+}
+
+static bool is_explicit_relative_mod(const char *m) {
+    if (!m) return false;
+    if (m[0] == '.' && (m[1] == '/' || m[1] == '\\' || m[1] == '\0')) return true;
+    if (m[0] == '.' && m[1] == '.' && (m[2] == '/' || m[2] == '\\' || m[2] == '\0')) return true;
+    return false;
+}
+
+static bool is_absolute_mod_path(const char *m) {
+    if (!m || m[0] == '\0') return false;
+    if (is_sep(m[0])) return true;
+    if (isalpha((unsigned char)m[0]) && m[1] == ':' && is_sep(m[2])) return true;
+    return false;
+}
+
+static void extract_parent_dir(const char *filepath, char *out_dir, size_t out_size) {
+    if (!out_dir || out_size == 0) return;
+    out_dir[0] = '\0';
+    if (!filepath || filepath[0] == '\0') return;
+    const char *last_fwd = strrchr(filepath, '/');
+    const char *last_back = strrchr(filepath, '\\');
+    const char *sep = (last_fwd > last_back) ? last_fwd : last_back;
+    if (!sep) return;
+    if (sep == filepath) {
+        snprintf(out_dir, out_size, "/");
+        return;
+    }
+    size_t len = (size_t)(sep - filepath);
+    if (len >= out_size) len = out_size - 1;
+    memcpy(out_dir, filepath, len);
+    out_dir[len] = '\0';
+}
+
+bool vss_path_canonical(const char *path, char *out, size_t out_size) {
+    if (!path || !out || out_size == 0) return false;
+    out[0] = '\0';
+#if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
+    snprintf(out, out_size, "%s", path);
+    return path[0] != '\0';
+#elif defined(_WIN32)
+    char resolved[1024];
+    if (_fullpath(resolved, path, sizeof(resolved)) == NULL) {
+        snprintf(out, out_size, "%s", path);
+        return false;
+    }
+    size_t i = 0;
+    for (; resolved[i] != '\0' && i + 1 < out_size; i++) {
+        char c = resolved[i];
+        if (c == '\\') c = '/';
+        else c = (char)tolower((unsigned char)c);
+        out[i] = c;
+    }
+    out[i] = '\0';
+    return true;
+#else
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved) == NULL) {
+        snprintf(out, out_size, "%s", path);
+        return false;
+    }
+    snprintf(out, out_size, "%s", resolved);
+    return true;
+#endif
+}
+
+static bool try_module_file(const char *candidate, char *out_filepath, size_t out_size,
+                            char *out_canonical, size_t canon_size) {
+    if (!candidate || candidate[0] == '\0') return false;
+    if (!vss_file_exists(candidate) || vss_dir_exists(candidate)) return false;
+    if (out_filepath && out_size > 0) {
+        snprintf(out_filepath, out_size, "%s", candidate);
+    }
+    if (out_canonical && canon_size > 0) {
+        if (!vss_path_canonical(candidate, out_canonical, canon_size)) {
+            snprintf(out_canonical, canon_size, "%s", candidate);
+        }
+    }
+    return true;
+}
+
+static bool try_module_base(const char *base, char *out_filepath, size_t out_size,
+                            char *out_canonical, size_t canon_size) {
+    if (!base || base[0] == '\0') return false;
+    char cand[1024];
+    if (has_vss_extension(base)) {
+        return try_module_file(base, out_filepath, out_size, out_canonical, canon_size);
+    }
+    snprintf(cand, sizeof(cand), "%s.vss", base);
+    if (try_module_file(cand, out_filepath, out_size, out_canonical, canon_size)) {
+        return true;
+    }
+    snprintf(cand, sizeof(cand), "%s/index.vss", base);
+    return try_module_file(cand, out_filepath, out_size, out_canonical, canon_size);
+}
+
+bool vss_resolve_module_path(const char *module_name, const char *importer_path,
+                             char *out_filepath, size_t out_size,
+                             char *out_canonical, size_t canon_size) {
+    if (!module_name || module_name[0] == '\0') return false;
+    if (out_filepath && out_size > 0) out_filepath[0] = '\0';
+    if (out_canonical && canon_size > 0) out_canonical[0] = '\0';
+
+    char importer_dir[512];
+    extract_parent_dir(importer_path, importer_dir, sizeof(importer_dir));
+
+    char base[1024];
+    if (is_explicit_relative_mod(module_name)) {
+        const char *rel = module_name;
+        if (rel[0] == '.' && is_sep(rel[1])) rel += 2;
+        if (importer_dir[0] != '\0') {
+            snprintf(base, sizeof(base), "%s/%s", importer_dir, rel);
+        } else {
+            snprintf(base, sizeof(base), "%s", module_name);
+        }
+        return try_module_base(base, out_filepath, out_size, out_canonical, canon_size);
+    }
+
+    if (is_absolute_mod_path(module_name)) {
+        return try_module_base(module_name, out_filepath, out_size, out_canonical, canon_size);
+    }
+
+    /* 1. Importing script directory & its local .vss_modules */
+    if (importer_dir[0] != '\0') {
+        snprintf(base, sizeof(base), "%s/%s", importer_dir, module_name);
+        if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+        snprintf(base, sizeof(base), "%s/.vss_modules/%s", importer_dir, module_name);
+        if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+    }
+
+    /* 2. Current working directory & local .vss_modules */
+    if (try_module_base(module_name, out_filepath, out_size, out_canonical, canon_size)) return true;
+    snprintf(base, sizeof(base), ".vss_modules/%s", module_name);
+    if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+
+    /* 3. Standard repository package/example directories */
+    snprintf(base, sizeof(base), "packages/%s", module_name);
+    if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+    snprintf(base, sizeof(base), "browser/%s", module_name);
+    if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+    snprintf(base, sizeof(base), "examples/%s", module_name);
+    if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+
+    /* 4. Executable-relative packages */
+    char exe_dir[512] = {0};
+    if (vss_get_exe_dir(exe_dir, sizeof(exe_dir)) && exe_dir[0] != '\0') {
+        snprintf(base, sizeof(base), "%s/packages/%s", exe_dir, module_name);
+        if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+        snprintf(base, sizeof(base), "%s/../packages/%s", exe_dir, module_name);
+        if (try_module_base(base, out_filepath, out_size, out_canonical, canon_size)) return true;
+    }
+
+    return false;
+}
+
+void vss_derive_module_binding_name(const char *module_name, char *out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!module_name || module_name[0] == '\0') return;
+
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", module_name);
+    size_t len = strlen(buf);
+    while (len > 0 && is_sep(buf[len - 1])) {
+        buf[--len] = '\0';
+    }
+    if (len >= 4 && strcmp(buf + len - 4, ".vss") == 0) {
+        buf[len - 4] = '\0';
+        len -= 4;
+    }
+
+    char *last_fwd = strrchr(buf, '/');
+    char *last_back = strrchr(buf, '\\');
+    char *sep = (last_fwd > last_back) ? last_fwd : last_back;
+    const char *base = sep ? (sep + 1) : buf;
+
+    if (strcmp(base, "index") == 0 && sep != NULL) {
+        *sep = '\0';
+        char *p_fwd = strrchr(buf, '/');
+        char *p_back = strrchr(buf, '\\');
+        char *p_sep = (p_fwd > p_back) ? p_fwd : p_back;
+        const char *parent = p_sep ? (p_sep + 1) : buf;
+        if (parent[0] != '\0' && strcmp(parent, ".") != 0 && strcmp(parent, "..") != 0) {
+            base = parent;
+        }
+    }
+
+    snprintf(out, out_size, "%s", base);
+}
