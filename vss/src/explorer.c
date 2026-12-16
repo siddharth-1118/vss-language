@@ -453,6 +453,11 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_ATTEMPT_TYPED:      return "OP_ATTEMPT_TYPED";
         case VSS_OP_RAISE:              return "OP_RAISE";
         case VSS_OP_END_ATTEMPT:        return "OP_END_ATTEMPT";
+        case VSS_OP_FINALLY:            return "OP_FINALLY";
+        case VSS_OP_MATCH_ERR:          return "OP_MATCH_ERR";
+        case VSS_OP_RETHROW:            return "OP_RETHROW";
+        case VSS_OP_RETHROW_AT:         return "OP_RETHROW_AT";
+        case VSS_OP_UNWIND:             return "OP_UNWIND";
         case VSS_OP_GRAB:               return "OP_GRAB";
         case VSS_OP_GRAB_LONG:          return "OP_GRAB_LONG";
         case VSS_OP_GRAB_AS:            return "OP_GRAB_AS";
@@ -837,10 +842,23 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
         case VSS_STMT_ATTEMPT:
             vss_json_buf_append(b, ",\"try_body\":");
             serialize_block(b, stmt->as.attempt.try_body);
-            vss_json_buf_append(b, ",\"problem_var\":");
-            vss_json_buf_append_json_str(b, stmt->as.attempt.problem_var);
-            vss_json_buf_append(b, ",\"rescue_body\":");
-            serialize_block(b, stmt->as.attempt.rescue_body);
+            vss_json_buf_append(b, ",\"rescues\":[");
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                if (i > 0) vss_json_buf_append(b, ",");
+                vss_json_buf_append(b, "{\"error_type\":");
+                if (stmt->as.attempt.rescues[i].error_type) {
+                    vss_json_buf_append_json_str(b, stmt->as.attempt.rescues[i].error_type);
+                } else {
+                    vss_json_buf_append(b, "null");
+                }
+                vss_json_buf_append(b, ",\"problem_var\":");
+                vss_json_buf_append_json_str(b, stmt->as.attempt.rescues[i].problem_var);
+                vss_json_buf_append(b, ",\"rescue_body\":");
+                serialize_block(b, stmt->as.attempt.rescues[i].body);
+                vss_json_buf_append(b, "}");
+            }
+            vss_json_buf_append(b, "],\"always_body\":");
+            serialize_block(b, stmt->as.attempt.always_body);
             break;
         case VSS_STMT_CHOOSE:
             vss_json_buf_append(b, ",\"expr\":");
@@ -1052,7 +1070,8 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
         case VSS_OP_CALL:
         case VSS_OP_BUILD_LIST:
         case VSS_OP_BUILD_MAP:
-        case VSS_OP_PORTION: {
+        case VSS_OP_PORTION:
+        case VSS_OP_UNWIND: {
             uint8_t b = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;
             snprintf(operand_buf, operand_cap, "%u", b);
             return offset + 2;
@@ -1090,6 +1109,7 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
         case VSS_OP_JUMP:
         case VSS_OP_JUMP_IF_FALSE:
         case VSS_OP_ATTEMPT:
+        case VSS_OP_FINALLY:
         case VSS_OP_LOOP: {
             if (offset + 2 < chunk->count) {
                 uint16_t jmp = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
@@ -1097,6 +1117,26 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
                 snprintf(operand_buf, operand_cap, "%d -> %d", offset, target);
             }
             return offset + 3;
+        }
+        case VSS_OP_MATCH_ERR: {
+            if (offset + 2 < chunk->count) {
+                uint16_t idx = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+                if ((int)idx < chunk->const_count) {
+                    char *vs = vss_value_to_string(chunk->constants[idx]);
+                    snprintf(operand_buf, operand_cap, "type[%u] (%s)", idx, vs);
+                    free(vs);
+                } else {
+                    snprintf(operand_buf, operand_cap, "type[%u]", idx);
+                }
+            }
+            return offset + 3;
+        }
+        case VSS_OP_ATTEMPT_TYPED: {
+            if (offset + 3 < chunk->count) {
+                uint16_t jmp = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+                snprintf(operand_buf, operand_cap, "%d -> %d", offset, offset + 4 + jmp);
+            }
+            return offset + 4;
         }
         case VSS_OP_CLOSURE: {
             uint8_t idx = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;

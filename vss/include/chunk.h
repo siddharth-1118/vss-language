@@ -95,6 +95,13 @@ typedef enum {
     VSS_OP_RAISE,
     VSS_OP_ATTEMPT_TYPED,
 
+    // Deterministic Exception Unwinding & Multi-Rescue
+    VSS_OP_FINALLY,
+    VSS_OP_MATCH_ERR,
+    VSS_OP_RETHROW,
+    VSS_OP_RETHROW_AT,
+    VSS_OP_UNWIND,
+
     // Module Aliasing
     VSS_OP_GRAB_AS,
     VSS_OP_GRAB_AS_LONG

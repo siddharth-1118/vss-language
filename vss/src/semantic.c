@@ -528,19 +528,22 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                 }
             }
             scope_free(&sub_try);
-            
-            SemScope sub_rescue;
-            sub_rescue.vars = NULL;
-            sub_rescue.parent = scope;
-            scope_define(&sub_rescue, stmt->as.attempt.problem_var,
-                         stmt->as.attempt.error_type ? stmt->as.attempt.error_type : "text", true);
-            for (size_t j = 0; j < stmt->as.attempt.rescue_body.count; j++) {
-                if (!check_stmt(stmt->as.attempt.rescue_body.statements[j], &sub_rescue)) {
-                    scope_free(&sub_rescue);
-                    return false;
+
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
+                SemScope sub_rescue;
+                sub_rescue.vars = NULL;
+                sub_rescue.parent = scope;
+                scope_define(&sub_rescue, rc->problem_var,
+                             rc->error_type ? rc->error_type : "text", true);
+                for (size_t j = 0; j < rc->body.count; j++) {
+                    if (!check_stmt(rc->body.statements[j], &sub_rescue)) {
+                        scope_free(&sub_rescue);
+                        return false;
+                    }
                 }
+                scope_free(&sub_rescue);
             }
-            scope_free(&sub_rescue);
 
             if (stmt->as.attempt.always_body.count > 0) {
                 SemScope sub_always;

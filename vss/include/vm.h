@@ -9,7 +9,7 @@
 
 #define VSS_STACK_MAX 1024
 #define VSS_FRAMES_MAX 256
-#define VSS_TRAPS_MAX 32
+#define VSS_TRAPS_MAX 128
 
 typedef struct {
     VSS_ObjClosure *closure;
@@ -18,11 +18,17 @@ typedef struct {
     double prof_start_ms;
 } VSS_CallFrame;
 
+typedef enum {
+    VSS_TRAP_RESCUE,
+    VSS_TRAP_FINALLY
+} VSS_TrapKind;
+
 typedef struct {
     int depth;
     int frame_index;
     uint8_t *handler_ip;
     const char *error_type;
+    VSS_TrapKind kind;
 } VSS_TrapFrame;
 
 typedef struct VSS_VM {
@@ -34,6 +40,7 @@ typedef struct VSS_VM {
     
     VSS_TrapFrame traps[VSS_TRAPS_MAX];
     int trap_count;
+    int last_error_line;
     
     VSS_Upvalue *open_upvalues;
     VSS_Env *globals;

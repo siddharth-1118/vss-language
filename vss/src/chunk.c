@@ -325,6 +325,23 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             printf("%-16s %4d -> %d (type const %d)\n", "VSS_OP_ATTEMPT_TYPED", offset, offset + 4 + jump, type_const);
             return offset + 4;
         }
+        case VSS_OP_FINALLY:
+            return jump_instruction("VSS_OP_FINALLY", 1, chunk, offset);
+        case VSS_OP_MATCH_ERR: {
+            uint16_t type_const = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+            printf("%-16s %4d '", "VSS_OP_MATCH_ERR", type_const);
+            if ((int)type_const < chunk->const_count) {
+                vss_value_say(chunk->constants[type_const]);
+            }
+            printf("'\n");
+            return offset + 3;
+        }
+        case VSS_OP_RETHROW:
+            return simple_instruction("VSS_OP_RETHROW", offset);
+        case VSS_OP_RETHROW_AT:
+            return simple_instruction("VSS_OP_RETHROW_AT", offset);
+        case VSS_OP_UNWIND:
+            return byte_instruction("VSS_OP_UNWIND", chunk, offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

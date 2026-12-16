@@ -981,17 +981,41 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             VSS_FlowResult res = vss_interpret(stmt->as.attempt.try_body, try_env);
             vss_env_release(try_env);
 
-            if (res.type == VSS_FLOW_ERROR) {
-                VSS_Value err_str = vss_value_new_string(res.error_msg);
-                free(res.error_msg); // Free old error message
+            if (res.type == VSS_FLOW_ERROR && stmt->as.attempt.rescue_count > 0) {
+                for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                    VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
+                    if (rc->error_type != NULL &&
+                        strcmp(rc->error_type, "Error") != 0 &&
+                        strcmp(rc->error_type, "RuntimeError") != 0 &&
+                        strstr(res.error_msg ? res.error_msg : "", rc->error_type) == NULL) {
+                        continue;
+                    }
+                    VSS_Value err_str = vss_value_new_string(res.error_msg ? res.error_msg : "Runtime error");
+                    free(res.error_msg);
+                    res.error_msg = NULL;
 
-                VSS_Env *rescue_env = vss_env_new(env);
-                vss_env_define(rescue_env, stmt->as.attempt.problem_var, err_str);
-                vss_value_release(err_str);
+                    VSS_Env *rescue_env = vss_env_new(env);
+                    vss_env_define(rescue_env, rc->problem_var, err_str);
+                    vss_value_release(err_str);
 
-                VSS_FlowResult rescue_res = vss_interpret(stmt->as.attempt.rescue_body, rescue_env);
-                vss_env_release(rescue_env);
-                return rescue_res;
+                    res = vss_interpret(rc->body, rescue_env);
+                    vss_env_release(rescue_env);
+                    break;
+                }
+            }
+
+            if (stmt->as.attempt.always_body.count > 0) {
+                VSS_Env *always_env = vss_env_new(env);
+                VSS_FlowResult always_res = vss_interpret(stmt->as.attempt.always_body, always_env);
+                vss_env_release(always_env);
+                if (always_res.type != VSS_FLOW_NORMAL) {
+                    if (res.type == VSS_FLOW_SEND) {
+                        vss_value_release(res.value);
+                    } else if (res.type == VSS_FLOW_ERROR) {
+                        free(res.error_msg);
+                    }
+                    return always_res;
+                }
             }
 
             return res;

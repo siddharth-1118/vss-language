@@ -661,19 +661,33 @@ VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
     return vss_stmt_new_grab_aliased(module_name, NULL, line, column);
 }
 
-VSS_Stmt *vss_stmt_new_attempt_full(VSS_Block try_body, const char *error_type, const char *problem_var, VSS_Block rescue_body, VSS_Block always_body, int line, int column) {
+VSS_Stmt *vss_stmt_new_attempt_clauses(VSS_Block try_body, VSS_RescueClause *rescues, size_t rescue_count, VSS_Block always_body, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_ATTEMPT;
         stmt->line = line;
         stmt->column = column;
         stmt->as.attempt.try_body = try_body;
-        stmt->as.attempt.error_type = error_type ? safe_strdup(error_type) : NULL;
-        stmt->as.attempt.problem_var = safe_strdup(problem_var);
-        stmt->as.attempt.rescue_body = rescue_body;
+        stmt->as.attempt.rescues = rescues;
+        stmt->as.attempt.rescue_count = rescue_count;
         stmt->as.attempt.always_body = always_body;
     }
     return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_attempt_full(VSS_Block try_body, const char *error_type, const char *problem_var, VSS_Block rescue_body, VSS_Block always_body, int line, int column) {
+    VSS_RescueClause *clauses = NULL;
+    size_t count = 0;
+    if (problem_var != NULL) {
+        clauses = malloc(sizeof(VSS_RescueClause));
+        if (clauses) {
+            clauses[0].error_type = error_type ? safe_strdup(error_type) : NULL;
+            clauses[0].problem_var = safe_strdup(problem_var);
+            clauses[0].body = rescue_body;
+            count = 1;
+        }
+    }
+    return vss_stmt_new_attempt_clauses(try_body, clauses, count, always_body, line, column);
 }
 
 VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column) {
@@ -855,9 +869,12 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_ATTEMPT:
             vss_block_free(stmt->as.attempt.try_body);
-            free(stmt->as.attempt.error_type);
-            free(stmt->as.attempt.problem_var);
-            vss_block_free(stmt->as.attempt.rescue_body);
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                free(stmt->as.attempt.rescues[i].error_type);
+                free(stmt->as.attempt.rescues[i].problem_var);
+                vss_block_free(stmt->as.attempt.rescues[i].body);
+            }
+            free(stmt->as.attempt.rescues);
             vss_block_free(stmt->as.attempt.always_body);
             break;
         case VSS_STMT_RAISE:
