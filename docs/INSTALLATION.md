@@ -1,6 +1,23 @@
 # Installing & Building VSS
 
-## Prerequisites
+## Quick Install (No Compiler Required)
+
+### macOS & Linux (Homebrew)
+```sh
+brew install siddharth-1118/vss/vss
+```
+Or tap once and install:
+```sh
+brew tap siddharth-1118/vss
+brew install vss
+```
+
+### Windows / macOS / Linux (Upgrade Globally)
+```sh
+vss upgrade
+```
+
+## Prerequisites (Building from Source)
 - **Windows:** MinGW-w64 / TDM-GCC (`gcc`) or MSVC (`cl.exe` + `nmake`).
 - **Linux / macOS:** GCC or Clang (`cc`), `make`, `pthread`, `dl`.
 

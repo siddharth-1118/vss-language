@@ -1,5 +1,22 @@
-note VSS ORM Package
+note VSS ORM Package (Parameterized SQL Hardened)
 make db_conn becomes empty
+
+task _valid_ident needs name
+    make n becomes __size(name)
+    when n same_as 0
+        send no
+    finish
+    make allowed becomes "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    make i becomes 0
+    during i below n
+        make ch becomes __string_substring(name, i, i + 1)
+        when __string_find(allowed, ch) below 0
+            send no
+        finish
+        i becomes i + 1
+    finish
+    send yes
+finish
 
 task connect needs db_path
     grab database
@@ -11,31 +28,76 @@ task query needs sql
     send database.query(db_conn, sql)
 finish
 
+task query_params needs sql, params
+    grab database
+    send database.query_params(db_conn, sql, params)
+finish
+
 task execute needs sql
     grab database
-    database.execute(db_conn, sql)
+    send database.execute(db_conn, sql)
+finish
+
+task execute_params needs sql, params
+    grab database
+    send database.execute_params(db_conn, sql, params)
 finish
 
 task insert needs table, record, keys
     grab database
+    when _valid_ident(table) same_as no
+        send no
+    finish
     make cols becomes ""
-    make vals becomes ""
+    make placeholders becomes ""
+    make params becomes []
     make len becomes __size(keys)
     make i becomes 0
     during i below len
         make key becomes keys item i
+        when _valid_ident(key) same_as no
+            send no
+        finish
         make val becomes record field key
-        
         when i above 0
             cols becomes cols + ", "
-            vals becomes vals + ", "
+            placeholders becomes placeholders + ", "
         finish
-        
         cols becomes cols + key
-        vals becomes vals + "'" + val + "'"
+        placeholders becomes placeholders + "?"
+        put val into params
         i becomes i + 1
     finish
-    
-    make sql becomes "INSERT INTO " + table + " (" + cols + ") VALUES (" + vals + ")"
-    database.execute(db_conn, sql)
+    make sql becomes "INSERT INTO " + table + " (" + cols + ") VALUES (" + placeholders + ")"
+    send database.execute_params(db_conn, sql, params)
+finish
+
+task update_where needs table, updates, update_keys, where_col, where_val
+    grab database
+    when _valid_ident(table) same_as no
+        send no
+    finish
+    when _valid_ident(where_col) same_as no
+        send no
+    finish
+    make set_clause becomes ""
+    make params becomes []
+    make len becomes __size(update_keys)
+    make i becomes 0
+    during i below len
+        make key becomes update_keys item i
+        when _valid_ident(key) same_as no
+            send no
+        finish
+        make val becomes updates field key
+        when i above 0
+            set_clause becomes set_clause + ", "
+        finish
+        set_clause becomes set_clause + key + " = ?"
+        put val into params
+        i becomes i + 1
+    finish
+    put where_val into params
+    make sql becomes "UPDATE " + table + " SET " + set_clause + " WHERE " + where_col + " = ?"
+    send database.execute_params(db_conn, sql, params)
 finish

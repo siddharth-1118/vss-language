@@ -612,13 +612,18 @@ static VSS_Expr *parse_postfix(VSS_Parser *parser) {
             VSS_Token op = parser->previous;
             VSS_Expr **args = NULL;
             size_t count = 0;
+            while (match(parser, VSS_TOKEN_NEWLINE));
             if (!check(parser, VSS_TOKEN_RIGHT_PAREN)) {
                 do {
+                    while (match(parser, VSS_TOKEN_NEWLINE));
+                    if (check(parser, VSS_TOKEN_RIGHT_PAREN)) break;
                     VSS_Expr *arg = parse_expression(parser);
                     args = realloc(args, sizeof(VSS_Expr*) * (count + 1));
                     args[count++] = arg;
+                    while (match(parser, VSS_TOKEN_NEWLINE));
                 } while (match(parser, VSS_TOKEN_COMMA));
             }
+            while (match(parser, VSS_TOKEN_NEWLINE));
             consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after arguments.");
             expr = tag_expr(vss_expr_new_call(expr, args, count, op.line, op.column),
                             expr ? expr->token_id : op.id, expr ? expr->token_start_id : op.id, parser->previous.id);
@@ -915,7 +920,9 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
 
     if (match(parser, VSS_TOKEN_LEFT_PAREN)) {
         VSS_Token open_tok = parser->previous;
+        while (match(parser, VSS_TOKEN_NEWLINE));
         VSS_Expr *expr = parse_expression(parser);
+        while (match(parser, VSS_TOKEN_NEWLINE));
         consume(parser, VSS_TOKEN_RIGHT_PAREN, "Expected ')' after expression.");
         return tag_expr(expr, open_tok.id, open_tok.id, parser->previous.id);
     }
@@ -1808,7 +1815,10 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
             while (match(parser, VSS_TOKEN_NEWLINE));
         }
         consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end object declaration.");
-        return vss_stmt_new_object(name, parent_name, interfaces, interface_count, members, member_count, op.line, op.column);
+        VSS_Stmt *obj_stmt = vss_stmt_new_object(name, parent_name, interfaces, interface_count, members, member_count, op.line, op.column);
+        free(name);
+        free(parent_name);
+        return obj_stmt;
     }
 
     // Assignment or Expression Statement
@@ -1840,7 +1850,9 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
             int line = expr->line;
             int col = expr->column;
             vss_expr_free(expr);
-            return vss_stmt_new_assign(name, val, line, col);
+            VSS_Stmt *assign_stmt = vss_stmt_new_assign(name, val, line, col);
+            free(name);
+            return assign_stmt;
         } else if (expr->kind == VSS_EXPR_FIELD_ACCESS) {
             VSS_Expr *map = expr->as.field_access.map;
             VSS_Expr *field = expr->as.field_access.field;

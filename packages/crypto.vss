@@ -18,3 +18,15 @@ finish
 task random_hex needs byte_count becomes 32
     send __crypto_random_hex(byte_count)
 finish
+
+task argon2id_hash needs password, m_cost becomes 19456, t_cost becomes 2, p_cost becomes 1
+    send __crypto_argon2id_hash(password, m_cost, t_cost, p_cost)
+finish
+
+task argon2id_verify needs password, phc_hash
+    send __crypto_argon2id_verify(password, phc_hash)
+finish
+
+task ct_equal needs a, b
+    send __crypto_ct_equal(a, b)
+finish

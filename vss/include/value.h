@@ -18,7 +18,8 @@ typedef enum {
     VSS_VAL_INSTANCE,
     VSS_VAL_ENUM,
     VSS_VAL_ENUM_VAL,
-    VSS_VAL_BUFFER
+    VSS_VAL_BUFFER,
+    VSS_VAL_BOUND_NATIVE
 } VSS_ValueType;
 
 typedef struct VSS_ValString VSS_ValString;
@@ -32,6 +33,7 @@ typedef struct VSS_ObjInstance VSS_ObjInstance;
 typedef struct VSS_ObjEnum VSS_ObjEnum;
 typedef struct VSS_ObjEnumVal VSS_ObjEnumVal;
 typedef struct VSS_ValBuffer VSS_ValBuffer;
+typedef struct VSS_ObjBoundNative VSS_ObjBoundNative;
 struct VSS_Stmt;
 struct VSS_Expr;
 struct VSS_Env;
@@ -55,6 +57,7 @@ typedef struct VSS_Value {
         VSS_ObjEnum *enm;
         VSS_ObjEnumVal *enm_val;
         VSS_ValBuffer *buffer;
+        VSS_ObjBoundNative *bound_native;
     } as;
 } VSS_Value;
 
@@ -134,6 +137,17 @@ struct VSS_ValBuffer {
     uint8_t *data;
     size_t size;
     size_t capacity;
+    bool is_secret;
+};
+
+struct VSS_ObjBoundNative {
+    int ref_count;
+    int gc_refs;
+    uint8_t gc_color;
+    bool gc_buffered;
+    VSS_Value receiver;
+    VSS_NativeFnPtr method;
+    char *name;
 };
 
 // Constructors
@@ -144,6 +158,7 @@ VSS_Value vss_value_new_empty(void);
 VSS_Value vss_value_new_list(void);
 VSS_Value vss_value_new_map(void);
 VSS_Value vss_value_new_buffer(size_t size);
+VSS_Value vss_value_new_secret_buffer(size_t size);
 VSS_Value vss_value_new_buffer_from_data(const uint8_t *data, size_t size);
 VSS_Value vss_value_new_task(char **params, struct VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, struct VSS_Stmt **body, size_t body_count, struct VSS_Env *closure);
 VSS_Value vss_value_new_native(VSS_NativeFnPtr func);
@@ -153,11 +168,13 @@ VSS_Value vss_value_new_class(const char *name, VSS_ObjClass *parent);
 VSS_Value vss_value_new_instance(VSS_ObjClass *klass);
 VSS_Value vss_value_new_enum(const char *name);
 VSS_Value vss_value_new_enum_val(const char *enum_name, const char *member_name, int value);
+VSS_Value vss_value_new_bound_native(VSS_Value receiver, VSS_NativeFnPtr method, const char *name);
 
 // Reference counting & Cycle-Detecting GC
 void vss_value_retain(VSS_Value v);
 void vss_value_release(VSS_Value v);
 size_t vss_gc_collect(void);
+void vss_gc_thread_cleanup(void);
 
 // Utility functions
 void vss_val_list_append(VSS_ValList *list, VSS_Value item);
