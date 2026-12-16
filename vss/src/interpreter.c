@@ -492,9 +492,9 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             VSS_Value col;
             VSS_FlowResult res = eval_expr(expr->as.field_access.map, env, &col);
             if (res.type != VSS_FLOW_NORMAL) return res;
-            if (col.type != VSS_VAL_MAP) {
+            if (col.type != VSS_VAL_MAP && col.type != VSS_VAL_STRING && col.type != VSS_VAL_LIST && col.type != VSS_VAL_BUFFER) {
                 vss_value_release(col);
-                return flow_error(expr->line, expr->column, "Field access expects a map.");
+                return flow_error(expr->line, expr->column, "Field access expects a map, string, list, or buffer.");
             }
             VSS_Value field_val;
             res = eval_expr(expr->as.field_access.field, env, &field_val);
@@ -504,26 +504,47 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             }
             if (field_val.type != VSS_VAL_STRING) {
                 vss_value_release(col); vss_value_release(field_val);
-                return flow_error(expr->line, expr->column, "Map field key must be a string.");
+                return flow_error(expr->line, expr->column, "Field key must be a string.");
             }
             const char *key = field_val.as.string->chars;
 
-            VSS_ValMap *m = col.as.map;
             bool found = false;
-            for (size_t i = 0; i < m->count; i++) {
-                if (strcmp(m->entries[i].key, key) == 0) {
-                    *out_val = m->entries[i].value;
-                    vss_value_retain(*out_val);
-                    found = true;
-                    break;
+            if (col.type == VSS_VAL_MAP) {
+                VSS_ValMap *m = col.as.map;
+                for (size_t i = 0; i < m->count; i++) {
+                    if (strcmp(m->entries[i].key, key) == 0) {
+                        *out_val = m->entries[i].value;
+                        vss_value_retain(*out_val);
+                        found = true;
+                        break;
+                    }
                 }
             }
+            if (!found) {
+                VSS_Value bound;
+                if (vss_lookup_builtin_method(col, key, &bound)) {
+                    *out_val = bound;
+                    found = true;
+                }
+            }
+            VSS_ValueType col_type = col.type;
+            char *key_copy = safe_strdup(key);
             vss_value_release(field_val);
             vss_value_release(col);
 
             if (!found) {
-                return flow_error(expr->line, expr->column, "Map key '%s' not found.", key);
+                VSS_FlowResult ferr;
+                if (col_type == VSS_VAL_MAP) {
+                    ferr = flow_error(expr->line, expr->column, "Map key '%s' not found.", key_copy);
+                } else {
+                    const char *tname = (col_type == VSS_VAL_STRING) ? "string" :
+                                        (col_type == VSS_VAL_LIST) ? "list" : "buffer";
+                    ferr = flow_error(expr->line, expr->column, "Unknown %s method '%s'.", tname, key_copy);
+                }
+                free(key_copy);
+                return ferr;
             }
+            free(key_copy);
             return flow_normal();
         }
         case VSS_EXPR_CALL: {
@@ -531,7 +552,7 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             VSS_FlowResult res = eval_expr(expr->as.call.callee, env, &callee);
             if (res.type != VSS_FLOW_NORMAL) return res;
 
-            if (callee.type != VSS_VAL_TASK && callee.type != VSS_VAL_NATIVE) {
+            if (callee.type != VSS_VAL_TASK && callee.type != VSS_VAL_NATIVE && callee.type != VSS_VAL_BOUND_NATIVE) {
                 vss_value_release(callee);
                 return flow_error(expr->line, expr->column, "VSS_Value is not callable.");
             }
@@ -627,6 +648,29 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                 }
 
                 *out_val = vss_value_new_empty();
+                return flow_normal();
+            } else if (callee.type == VSS_VAL_BOUND_NATIVE) {
+                VSS_ObjBoundNative *bn = callee.as.bound_native;
+                VSS_Value *full_args = malloc(sizeof(VSS_Value) * (expr->as.call.count + 1));
+                full_args[0] = bn->receiver;
+                for (size_t i = 0; i < expr->as.call.count; i++) {
+                    full_args[i + 1] = args[i];
+                }
+                bool err = false;
+                char *err_msg = NULL;
+                VSS_Value ret_val = bn->method(expr->as.call.count + 1, full_args, &err, &err_msg);
+                free(full_args);
+
+                for (size_t i = 0; i < expr->as.call.count; i++) vss_value_release(args[i]);
+                free(args);
+                vss_value_release(callee);
+
+                if (err) {
+                    VSS_FlowResult flow_err = flow_error(expr->line, expr->column, "%s", err_msg ? err_msg : "Runtime error");
+                    free(err_msg);
+                    return flow_err;
+                }
+                *out_val = ret_val;
                 return flow_normal();
             } else {
                 // Native task

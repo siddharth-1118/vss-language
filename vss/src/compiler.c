@@ -97,10 +97,11 @@ static VSS_ObjFunction *compiler_end(void) {
         vss_explorer_record_function(func, current_compiler->owner_ast_id, current_compiler->owner_token_id);
     }
     
-    // Free the local 0 name
-    if (current_compiler->local_count > 0) {
-        free(current_compiler->locals[0].name);
+    // Free all remaining local names in this compiler frame
+    for (int i = 0; i < current_compiler->local_count; i++) {
+        free(current_compiler->locals[i].name);
     }
+    current_compiler->local_count = 0;
     
     current_compiler = current_compiler->enclosing;
     return func;
@@ -127,6 +128,7 @@ static void emit_return(int line) {
 static int make_constant(VSS_Value value, int line) {
     (void)line;
     int constant = vss_chunk_add_constant(current_chunk(), value);
+    vss_value_release(value);
     return constant;
 }
 
@@ -740,7 +742,6 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
         emit_byte(body_compiler.upvalues[i].is_local ? 1 : 0, stmt->line);
         emit_byte((uint8_t)body_compiler.upvalues[i].index, stmt->line);
     }
-    vss_function_release(compiled_body);
     
     // 4. Push arguments
     for (size_t i = 0; i < stmt->as.task.param_count; i++) {
@@ -764,7 +765,6 @@ static void compile_coroutine_task(VSS_Stmt *stmt) {
         emit_byte(outer_compiler.upvalues[i].is_local ? 1 : 0, stmt->line);
         emit_byte((uint8_t)outer_compiler.upvalues[i].index, stmt->line);
     }
-    vss_function_release(compiled_outer);
 }
 
 static void compile_task_closure(VSS_Stmt *stmt) {
@@ -808,7 +808,6 @@ static void compile_task_closure(VSS_Stmt *stmt) {
     VSS_ObjFunction *compiled_func = compiler_end();
     
     int func_const = make_constant(vss_value_new_function(compiled_func), stmt->line);
-    vss_function_release(compiled_func);
     
     emit_closure_op(func_const, stmt->line);
     
@@ -834,7 +833,6 @@ static void compile_closure_expr(VSS_Expr *expr) {
     VSS_ObjFunction *compiled_func = compiler_end();
     
     int func_const = make_constant(vss_value_new_function(compiled_func), expr->line);
-    vss_function_release(compiled_func);
     
     emit_closure_op(func_const, expr->line);
     

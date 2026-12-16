@@ -2282,7 +2282,10 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
             while (match(parser, VSS_TOKEN_NEWLINE));
         }
         consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end object declaration.");
-        return vss_stmt_new_object(name, parent_name, interfaces, interface_count, members, member_count, op.line, op.column);
+        VSS_Stmt *obj_stmt = vss_stmt_new_object(name, parent_name, interfaces, interface_count, members, member_count, op.line, op.column);
+        free(name);
+        free(parent_name);
+        return obj_stmt;
     }
 
     // Assignment or Expression Statement
@@ -2314,7 +2317,9 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
             int line = expr->line;
             int col = expr->column;
             vss_expr_free(expr);
-            return vss_stmt_new_assign(name, val, line, col);
+            VSS_Stmt *assign_stmt = vss_stmt_new_assign(name, val, line, col);
+            free(name);
+            return assign_stmt;
         } else if (expr->kind == VSS_EXPR_FIELD_ACCESS) {
             VSS_Expr *map = expr->as.field_access.map;
             VSS_Expr *field = expr->as.field_access.field;
