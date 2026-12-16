@@ -2262,6 +2262,10 @@ static VSS_Value builtin_buffer_to_string(size_t arg_count, VSS_Value *args, boo
         return vss_value_new_empty();
     }
     char *str = malloc(buf->size + 1);
+    if (!str) {
+        *err = true; *msg = safe_strdup("Out of memory converting buffer to string.");
+        return vss_value_new_empty();
+    }
     if (buf->size > 0 && buf->data) {
         memcpy(str, buf->data, buf->size);
     }
@@ -2269,6 +2273,23 @@ static VSS_Value builtin_buffer_to_string(size_t arg_count, VSS_Value *args, boo
     VSS_Value res = vss_value_new_string(str);
     free(str);
     return res;
+}
+
+static bool parse_buffer_offset(double raw, size_t width, size_t buf_size, size_t *out_offset,
+                                bool *err, char **msg, const char *err_label) {
+    if (!isfinite(raw) || raw < 0.0 || raw > 9007199254740991.0) {
+        *err = true;
+        *msg = safe_strdup(err_label);
+        return false;
+    }
+    long long off_ll = (long long)raw;
+    if (off_ll < 0 || (uint64_t)off_ll > (uint64_t)buf_size || width > buf_size - (size_t)off_ll) {
+        *err = true;
+        *msg = safe_strdup(err_label);
+        return false;
+    }
+    *out_offset = (size_t)off_ll;
+    return true;
 }
 
 static VSS_Value builtin_buffer_size(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
@@ -2289,9 +2310,8 @@ static VSS_Value builtin_buffer_get_u8(size_t arg_count, VSS_Value *args, bool *
         *err = true; *msg = safe_strdup("__buffer_get_u8 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset >= buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, 1, buf->size, &offset, err, msg, "Buffer offset out of bounds.")) {
         return vss_value_new_empty();
     }
     return vss_value_new_number((double)buf->data[offset]);
@@ -2307,9 +2327,8 @@ static VSS_Value builtin_buffer_set_u8(size_t arg_count, VSS_Value *args, bool *
         *err = true; *msg = safe_strdup("__buffer_set_u8 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset >= buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, 1, buf->size, &offset, err, msg, "Buffer offset out of bounds.")) {
         return vss_value_new_empty();
     }
     buf->data[offset] = (uint8_t)((int)args[2].as.number & 0xFF);
@@ -2326,9 +2345,8 @@ static VSS_Value builtin_buffer_get_u32(size_t arg_count, VSS_Value *args, bool 
         *err = true; *msg = safe_strdup("__buffer_get_u32 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset + 4 > buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 read.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, 4, buf->size, &offset, err, msg, "Buffer offset out of bounds for u32 read.")) {
         return vss_value_new_empty();
     }
     uint32_t val = 0;
@@ -2346,9 +2364,8 @@ static VSS_Value builtin_buffer_set_u32(size_t arg_count, VSS_Value *args, bool 
         *err = true; *msg = safe_strdup("__buffer_set_u32 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset + 4 > buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds for u32 write.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, 4, buf->size, &offset, err, msg, "Buffer offset out of bounds for u32 write.")) {
         return vss_value_new_empty();
     }
     uint32_t val = (uint32_t)args[2].as.number;
@@ -2366,9 +2383,8 @@ static VSS_Value builtin_buffer_get_f64(size_t arg_count, VSS_Value *args, bool 
         *err = true; *msg = safe_strdup("__buffer_get_f64 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset + sizeof(double) > buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 read.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, sizeof(double), buf->size, &offset, err, msg, "Buffer offset out of bounds for f64 read.")) {
         return vss_value_new_empty();
     }
     double val = 0.0;
@@ -2386,9 +2402,8 @@ static VSS_Value builtin_buffer_set_f64(size_t arg_count, VSS_Value *args, bool 
         *err = true; *msg = safe_strdup("__buffer_set_f64 is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t offset = (size_t)args[1].as.number;
-    if (offset + sizeof(double) > buf->size) {
-        *err = true; *msg = safe_strdup("Buffer offset out of bounds for f64 write.");
+    size_t offset = 0;
+    if (!parse_buffer_offset(args[1].as.number, sizeof(double), buf->size, &offset, err, msg, "Buffer offset out of bounds for f64 write.")) {
         return vss_value_new_empty();
     }
     double val = args[2].as.number;
@@ -2406,10 +2421,15 @@ static VSS_Value builtin_buffer_slice(size_t arg_count, VSS_Value *args, bool *e
         *err = true; *msg = safe_strdup("__buffer_slice is not permitted on SecretBuffer.");
         return vss_value_new_empty();
     }
-    size_t start = (size_t)args[1].as.number;
-    size_t len = (size_t)args[2].as.number;
+    if (!isfinite(args[1].as.number) || !isfinite(args[2].as.number) ||
+        args[1].as.number > 9007199254740991.0 || args[2].as.number > 9007199254740991.0) {
+        *err = true; *msg = safe_strdup("Buffer slice start and length must be finite numbers.");
+        return vss_value_new_empty();
+    }
+    size_t start = (args[1].as.number <= 0.0) ? 0 : (size_t)args[1].as.number;
+    size_t len = (args[2].as.number <= 0.0) ? 0 : (size_t)args[2].as.number;
     if (start > buf->size) start = buf->size;
-    if (start + len > buf->size) len = buf->size - start;
+    if (len > buf->size - start) len = buf->size - start;
     return vss_value_new_buffer_from_data(buf->data + start, len);
 }
 
@@ -4392,20 +4412,25 @@ static size_t clamp_slice_index(long long idx, size_t len) {
     return (size_t)eff;
 }
 
-static void map_set_entry(VSS_ValMap *m, const char *key, VSS_Value val) {
+static bool map_set_entry(VSS_ValMap *m, const char *key, VSS_Value val) {
     for (size_t i = 0; i < m->count; i++) {
         if (strcmp(m->entries[i].key, key) == 0) {
             vss_value_retain(val);
             vss_value_release(m->entries[i].value);
             m->entries[i].value = val;
-            return;
+            return true;
         }
     }
-    m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
-    m->entries[m->count].key = safe_strdup(key);
+    VSS_ValMapEntry *ne = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
+    if (!ne) return false;
+    m->entries = ne;
+    char *kcopy = safe_strdup(key);
+    if (!kcopy) return false;
+    m->entries[m->count].key = kcopy;
     m->entries[m->count].value = val;
     vss_value_retain(val);
     m->count++;
+    return true;
 }
 
 // --- String Methods ---
@@ -4854,9 +4879,12 @@ static VSS_Value method_list_sort(size_t arg_count, VSS_Value *args, bool *err, 
         if (first_type != VSS_VAL_NUMBER && first_type != VSS_VAL_STRING) {
             *err = true; *msg = safe_strdup("sort() supports lists of numbers or strings"); return vss_value_new_empty();
         }
-        for (size_t i = 1; i < l->count; i++) {
+        for (size_t i = 0; i < l->count; i++) {
             if (l->items[i].type != first_type) {
                 *err = true; *msg = safe_strdup("sort() cannot compare mixed element types"); return vss_value_new_empty();
+            }
+            if (first_type == VSS_VAL_NUMBER && isnan(l->items[i].as.number)) {
+                *err = true; *msg = safe_strdup("sort() cannot compare NaN values"); return vss_value_new_empty();
             }
         }
         qsort(l->items, l->count, sizeof(VSS_Value),
@@ -4919,7 +4947,8 @@ static VSS_Value method_list_map(size_t arg_count, VSS_Value *args, bool *err, c
     VSS_ValList *l = args[0].as.list;
     VSS_Value fn = args[1];
     VSS_Value res = vss_value_new_list();
-    for (size_t i = 0; i < l->count; i++) {
+    size_t limit = l->count;
+    for (size_t i = 0; i < limit && i < l->count; i++) {
         VSS_Value item = l->items[i];
         vss_value_retain(item);
         VSS_Value mapped = vss_vm_invoke_value(fn, 1, &item, err, msg);
@@ -4940,7 +4969,8 @@ static VSS_Value method_list_filter(size_t arg_count, VSS_Value *args, bool *err
     VSS_ValList *l = args[0].as.list;
     VSS_Value fn = args[1];
     VSS_Value res = vss_value_new_list();
-    for (size_t i = 0; i < l->count; i++) {
+    size_t limit = l->count;
+    for (size_t i = 0; i < limit && i < l->count; i++) {
         VSS_Value item = l->items[i];
         vss_value_retain(item);
         VSS_Value pred = vss_vm_invoke_value(fn, 1, &item, err, msg);
@@ -4982,7 +5012,8 @@ static VSS_Value method_list_reduce(size_t arg_count, VSS_Value *args, bool *err
         fn = args[2];
         start_idx = 0;
     }
-    for (size_t i = start_idx; i < l->count; i++) {
+    size_t limit = l->count;
+    for (size_t i = start_idx; i < limit && i < l->count; i++) {
         VSS_Value item = l->items[i];
         vss_value_retain(item);
         VSS_Value pair[2] = { acc, item };
@@ -5001,7 +5032,8 @@ static VSS_Value method_list_quantifier(size_t arg_count, VSS_Value *args, bool 
     }
     VSS_ValList *l = args[0].as.list;
     VSS_Value fn = args[1];
-    for (size_t i = 0; i < l->count; i++) {
+    size_t limit = l->count;
+    for (size_t i = 0; i < limit && i < l->count; i++) {
         VSS_Value item = l->items[i];
         vss_value_retain(item);
         VSS_Value pred = vss_vm_invoke_value(fn, 1, &item, err, msg);
@@ -5029,7 +5061,8 @@ static VSS_Value method_list_each(size_t arg_count, VSS_Value *args, bool *err, 
     }
     VSS_ValList *l = args[0].as.list;
     VSS_Value fn = args[1];
-    for (size_t i = 0; i < l->count; i++) {
+    size_t limit = l->count;
+    for (size_t i = 0; i < limit && i < l->count; i++) {
         VSS_Value item = l->items[i];
         vss_value_retain(item);
         VSS_Value res = vss_vm_invoke_value(fn, 1, &item, err, msg);
@@ -5120,7 +5153,9 @@ static VSS_Value method_map_set(size_t arg_count, VSS_Value *args, bool *err, ch
     if (arg_count != 3 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
         *err = true; *msg = safe_strdup("set expects (key, value)"); return vss_value_new_empty();
     }
-    map_set_entry(args[0].as.map, args[1].as.string->chars, args[2]);
+    if (!map_set_entry(args[0].as.map, args[1].as.string->chars, args[2])) {
+        *err = true; *msg = safe_strdup("Out of memory in map set()"); return vss_value_new_empty();
+    }
     vss_value_retain(args[0]);
     return args[0];
 }
@@ -5153,10 +5188,16 @@ static VSS_Value method_map_merge(size_t arg_count, VSS_Value *args, bool *err, 
     VSS_ValMap *a = args[0].as.map;
     VSS_ValMap *b = args[1].as.map;
     for (size_t i = 0; i < a->count; i++) {
-        map_set_entry(merged.as.map, a->entries[i].key, a->entries[i].value);
+        if (!map_set_entry(merged.as.map, a->entries[i].key, a->entries[i].value)) {
+            vss_value_release(merged);
+            *err = true; *msg = safe_strdup("Out of memory in map merge()"); return vss_value_new_empty();
+        }
     }
     for (size_t i = 0; i < b->count; i++) {
-        map_set_entry(merged.as.map, b->entries[i].key, b->entries[i].value);
+        if (!map_set_entry(merged.as.map, b->entries[i].key, b->entries[i].value)) {
+            vss_value_release(merged);
+            *err = true; *msg = safe_strdup("Out of memory in map merge()"); return vss_value_new_empty();
+        }
     }
     return merged;
 }
@@ -5182,7 +5223,10 @@ static VSS_Value method_map_copy(size_t arg_count, VSS_Value *args, bool *err, c
     VSS_ValMap *m = args[0].as.map;
     VSS_Value cp = vss_value_new_map();
     for (size_t i = 0; i < m->count; i++) {
-        map_set_entry(cp.as.map, m->entries[i].key, m->entries[i].value);
+        if (!map_set_entry(cp.as.map, m->entries[i].key, m->entries[i].value)) {
+            vss_value_release(cp);
+            *err = true; *msg = safe_strdup("Out of memory in map copy()"); return vss_value_new_empty();
+        }
     }
     return cp;
 }
@@ -5229,7 +5273,11 @@ static VSS_Value method_buf_to_hex(size_t arg_count, VSS_Value *args, bool *err,
 static VSS_Value method_buf_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
     if (arg_count == 2 && args[0].type == VSS_VAL_BUFFER && args[1].type == VSS_VAL_NUMBER) {
         VSS_ValBuffer *buf = args[0].as.buffer;
-        size_t start = (args[1].as.number < 0) ? 0 : (size_t)args[1].as.number;
+        if (!isfinite(args[1].as.number) || args[1].as.number > 9007199254740991.0) {
+            *err = true; *msg = safe_strdup("Buffer slice start must be a finite number.");
+            return vss_value_new_empty();
+        }
+        size_t start = (args[1].as.number <= 0.0) ? 0 : (size_t)args[1].as.number;
         size_t len = (start < buf->size) ? (buf->size - start) : 0;
         VSS_Value sargs[3] = { args[0], args[1], vss_value_new_number((double)len) };
         return builtin_buffer_slice(3, sargs, err, msg);
@@ -5327,7 +5375,7 @@ static bool lookup_method_in_table(VSS_Value receiver, const char *name,
     for (size_t i = 0; i < count; i++) {
         if (strcmp(table[i].name, name) == 0) {
             *out_bound = vss_value_new_bound_native(receiver, table[i].fn, name);
-            return true;
+            return out_bound->type == VSS_VAL_BOUND_NATIVE;
         }
     }
     return false;

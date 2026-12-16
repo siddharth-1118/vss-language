@@ -131,11 +131,69 @@ static void test_bound_native_refcount_and_cycle_gc(void) {
     printf("PASS: test_bound_native_refcount_and_cycle_gc (collected=%zu)\n", collected);
 }
 
+static void test_gc_live_receiver_and_mutual_bound_cycles(void) {
+    vss_gc_collect();
+
+    /* 1. White cycle holding bound method on a live (BLACK) receiver B */
+    VSS_Value b = vss_value_new_list();
+    vss_val_list_append(b.as.list, vss_value_new_number(7));
+    VSS_Value a = vss_value_new_list();
+    VSS_Value bn_b = vss_value_new_bound_native(b, dummy_bound_fn, "push");
+    vss_val_list_append(a.as.list, bn_b); /* transfers bn_b */
+    vss_value_retain(a);
+    vss_val_list_append(a.as.list, a);    /* self-cycle on a */
+    assert(b.as.list->ref_count == 2);
+
+    vss_value_release(a);
+    size_t c1 = vss_gc_collect();
+    assert(c1 == 2);
+    assert(b.as.list->ref_count == 1); /* B must NOT be leaked */
+    vss_value_release(b);
+
+    /* 2. Mutually referential bound methods: L1 -> L2.push, L2 -> L1.push */
+    VSS_Value l1 = vss_value_new_list();
+    VSS_Value l2 = vss_value_new_list();
+    vss_val_list_append(l1.as.list, vss_value_new_bound_native(l2, dummy_bound_fn, "push"));
+    vss_val_list_append(l2.as.list, vss_value_new_bound_native(l1, dummy_bound_fn, "push"));
+    vss_value_release(l1);
+    vss_value_release(l2);
+    size_t c2 = vss_gc_collect();
+    assert(c2 == 4);
+
+    /* 3. DAG (repeated shared reference) vs cycle in vss_value_to_string */
+    VSS_Value leaf = vss_value_new_list();
+    vss_val_list_append(leaf.as.list, vss_value_new_number(1));
+    vss_val_list_append(leaf.as.list, vss_value_new_number(2));
+    VSS_Value parent = vss_value_new_list();
+    vss_value_retain(leaf);
+    vss_val_list_append(parent.as.list, leaf);
+    vss_value_retain(leaf);
+    vss_val_list_append(parent.as.list, leaf);
+    char *dag_str = vss_value_to_string(parent);
+    assert(dag_str != NULL && strcmp(dag_str, "[[1, 2], [1, 2]]") == 0);
+    free(dag_str);
+    vss_value_release(leaf);
+    vss_value_release(parent);
+
+    /* 4. Repeated creation/destruction + repeated GC */
+    for (int i = 0; i < 500; i++) {
+        VSS_Value tmp = vss_value_new_list();
+        VSS_Value m = vss_value_new_bound_native(tmp, dummy_bound_fn, "push");
+        vss_value_release(m);
+        vss_value_release(tmp);
+    }
+    assert(vss_gc_collect() == 0);
+    assert(vss_gc_collect() == 0);
+
+    printf("PASS: test_gc_live_receiver_and_mutual_bound_cycles\n");
+}
+
 int main(void) {
     test_closure_receiver_refcount();
     test_cycle_gc_collection();
     test_env_hash_table();
     test_bound_native_refcount_and_cycle_gc();
+    test_gc_live_receiver_and_mutual_bound_cycles();
     printf("ALL C UNIT TESTS PASSED.\n");
     return 0;
 }

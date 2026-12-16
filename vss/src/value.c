@@ -199,6 +199,50 @@ static void gc_clear_root_entry(void *ptr) {
     }
 }
 
+static void gc_release_from_white(VSS_Value v) {
+    uint8_t *color = gc_get_color(v);
+    if ((*color & 0x0F) == VSS_GC_WHITE && !(*color & 0x40)) {
+        *color |= 0x40;
+        gc_for_each_child(v, gc_release_from_white);
+
+        if (v.type == VSS_VAL_LIST && v.as.list) {
+            for (size_t i = 0; i < v.as.list->count; i++) {
+                VSS_Value child = v.as.list->items[i];
+                if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
+                    vss_value_release(child);
+                }
+            }
+        } else if (v.type == VSS_VAL_MAP && v.as.map) {
+            for (size_t i = 0; i < v.as.map->count; i++) {
+                VSS_Value child = v.as.map->entries[i].value;
+                if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
+                    vss_value_release(child);
+                }
+            }
+        } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
+            if (v.as.instance->klass) {
+                VSS_Value kval;
+                kval.type = VSS_VAL_CLASS;
+                kval.as.klass = v.as.instance->klass;
+                vss_value_release(kval);
+            }
+            if (v.as.instance->fields) {
+                VSS_Value fval;
+                fval.type = VSS_VAL_MAP;
+                fval.as.map = v.as.instance->fields;
+                if ((*gc_get_color(fval) & 0x0F) == VSS_GC_BLACK) {
+                    vss_value_release(fval);
+                }
+            }
+        } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
+            VSS_Value recv = v.as.bound_native->receiver;
+            if (!gc_is_container(recv) || (*gc_get_color(recv) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(recv);
+            }
+        }
+    }
+}
+
 static void gc_collect_white(VSS_Value v) {
     uint8_t *color = gc_get_color(v);
     if ((*color & 0x0F) == VSS_GC_WHITE) {
@@ -207,39 +251,21 @@ static void gc_collect_white(VSS_Value v) {
         gc_clear_root_entry(gc_get_ptr(v));
         gc_for_each_child(v, gc_collect_white);
 
-        // Break cycle and free this container safely
         if (v.type == VSS_VAL_LIST && v.as.list) {
-            for (size_t i = 0; i < v.as.list->count; i++) {
-                if (!gc_is_container(v.as.list->items[i])) {
-                    vss_value_release(v.as.list->items[i]);
-                }
-            }
             free(v.as.list->items);
             free(v.as.list);
             gc_collected_count++;
         } else if (v.type == VSS_VAL_MAP && v.as.map) {
             for (size_t i = 0; i < v.as.map->count; i++) {
                 free(v.as.map->entries[i].key);
-                if (!gc_is_container(v.as.map->entries[i].value)) {
-                    vss_value_release(v.as.map->entries[i].value);
-                }
             }
             free(v.as.map->entries);
             free(v.as.map);
             gc_collected_count++;
         } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
-            if (v.as.instance->klass) {
-                VSS_Value kval;
-                kval.type = VSS_VAL_CLASS;
-                kval.as.klass = v.as.instance->klass;
-                vss_value_release(kval);
-            }
             free(v.as.instance);
             gc_collected_count++;
         } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
-            if (!gc_is_container(v.as.bound_native->receiver)) {
-                vss_value_release(v.as.bound_native->receiver);
-            }
             free(v.as.bound_native->name);
             free(v.as.bound_native);
             gc_collected_count++;
@@ -283,7 +309,18 @@ size_t vss_gc_collect(void) {
         gc_scan(v);
     }
 
-    // 4. Collect white cycles
+    // 4. Release non-white references from white nodes before freeing any white node
+    for (size_t i = 0; i < gc_roots_count; i++) {
+        if (!gc_roots[i].ptr) continue;
+        VSS_Value v;
+        v.type = gc_roots[i].type;
+        v.as.list = (VSS_ValList *)gc_roots[i].ptr;
+        if (*gc_get_buffered(v)) {
+            gc_release_from_white(v);
+        }
+    }
+
+    // 5. Collect white cycles
     for (size_t i = 0; i < gc_roots_count; i++) {
         if (!gc_roots[i].ptr) continue;
         VSS_Value v;
@@ -514,6 +551,14 @@ VSS_Value vss_value_new_enum_val(const char *enum_name, const char *member_name,
 
 VSS_Value vss_value_new_bound_native(VSS_Value receiver, VSS_NativeFnPtr method, const char *name) {
     VSS_ObjBoundNative *bn = malloc(sizeof(VSS_ObjBoundNative));
+    if (!bn) {
+        return vss_value_new_empty();
+    }
+    char *name_copy = safe_strdup(name ? name : "native");
+    if (!name_copy) {
+        free(bn);
+        return vss_value_new_empty();
+    }
     bn->ref_count = 1;
     bn->gc_refs = 0;
     bn->gc_color = VSS_GC_BLACK;
@@ -521,7 +566,7 @@ VSS_Value vss_value_new_bound_native(VSS_Value receiver, VSS_NativeFnPtr method,
     bn->receiver = receiver;
     vss_value_retain(receiver);
     bn->method = method;
-    bn->name = safe_strdup(name ? name : "native");
+    bn->name = name_copy;
 
     VSS_Value val;
     val.type = VSS_VAL_BOUND_NATIVE;

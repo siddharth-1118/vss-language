@@ -211,3 +211,94 @@ when collected below 2
 finish
 
 say "ALL_VALUE_METHODS_TESTS_PASSED"
+
+say "=== 6. Adversarial Regression & Edge-Case Suite ==="
+note 6a. Nested higher-order callbacks (map->map, filter->reduce, closure return, recursion)
+make nested_in becomes [[1, 2], [3, 4]]
+make nested_out becomes nested_in.map({ row -> row.map({ n -> n * 10 }).join(":") })
+assert_eq(nested_out.join("|"), "10:20|30:40", "nested map->map")
+
+make filtered_sums becomes nested_in.filter({ row -> row.reduce(0, { a, b -> a + b }) above 4 })
+assert_eq(filtered_sums.length(), 1, "filter calling reduce")
+assert_eq((filtered_sums item 0).join(","), "3,4", "filter->reduce result")
+
+make fn_list becomes [10, 20].map({ base -> { d -> base + d } })
+assert_eq((fn_list item 0)(5), 15, "map returning closures 0")
+assert_eq((fn_list item 1)(5), 25, "map returning closures 1")
+
+task rec_fact needs n
+    when n at_most 1
+        send 1
+    finish
+    send n * rec_fact(n - 1)
+finish
+assert_eq([1, 2, 3, 4].map(rec_fact).join(","), "1,2,6,24", "recursive callback in map")
+
+note 6b. Callback mutation of original collection (must not loop infinitely)
+make mut_list becomes [1, 2, 3]
+mut_list.each({ x -> mut_list.push(x + 10) })
+assert_eq(mut_list.join(","), "1,2,3,11,12,13", "each bounded by initial length on append")
+
+note 6c. Map user-defined key shadowing for all method names
+make shadow becomes map [ "length": 1, "is_empty": 2, "keys": 3, "values": 4, "entries": 5 ]
+set shadow field "get" becomes 6
+set shadow field "set" becomes 7
+set shadow field "remove" becomes 8
+set shadow field "copy" becomes 9
+assert_eq(shadow.length, 1, "shadow length")
+assert_eq(shadow.is_empty, 2, "shadow is_empty")
+assert_eq(shadow.keys, 3, "shadow keys")
+assert_eq(shadow.values, 4, "shadow values")
+assert_eq(shadow.entries, 5, "shadow entries")
+assert_eq(shadow.get, 6, "shadow get")
+assert_eq(shadow.set, 7, "shadow set")
+assert_eq(shadow.remove, 8, "shadow remove")
+assert_eq(shadow.copy, 9, "shadow copy")
+
+note 6d. Buffer negative-offset & integer-overflow guards
+make b4 becomes __buffer_alloc(4)
+b4.set_u32(0, 123456)
+assert_eq(b4.get_u32(0), 123456, "buffer u32 roundtrip")
+
+make neg_u8_err becomes no
+attempt
+    make v becomes b4.get_u8(-1)
+rescue Error as e
+    neg_u8_err becomes yes
+finish
+assert_eq(neg_u8_err, yes, "buffer get_u8(-1) rejected")
+
+make neg_u32_err becomes no
+attempt
+    make v becomes b4.get_u32(-4)
+rescue Error as e
+    neg_u32_err becomes yes
+finish
+assert_eq(neg_u32_err, yes, "buffer get_u32(-4) rejected")
+
+make neg_f64_err becomes no
+attempt
+    b4.set_f64(-8, 1.5)
+rescue Error as e
+    neg_f64_err becomes yes
+finish
+assert_eq(neg_f64_err, yes, "buffer set_f64(-8) rejected")
+
+make neg_slice becomes b4.slice(2, -1)
+assert_eq(neg_slice.length(), 0, "buffer slice negative len clamped to 0")
+
+note 6e. String edge cases (UTF-8 byte length, empty pattern, to_number error)
+assert_eq("é".length(), 2, "UTF-8 byte length documented")
+assert_eq("abc".replace("", "x"), "abc", "replace empty pattern")
+assert_eq("abc".find(""), 0, "find empty pattern")
+assert_eq("   ".split().length(), 0, "whitespace-only split()")
+
+make bad_num_err becomes no
+attempt
+    make x becomes "12abc".to_number()
+rescue Error as e
+    bad_num_err becomes yes
+finish
+assert_eq(bad_num_err, yes, "to_number rejects trailing garbage")
+
+say "ALL_ADVERSARIAL_VALUE_METHODS_TESTS_PASSED"

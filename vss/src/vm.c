@@ -273,7 +273,9 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
     }
 
     if (vss_explorer_is_active()) {
-        vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
+        if (!vm->suppress_error_print) {
+            vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
+        }
     } else if (!vm->suppress_error_print) {
         if (vm->trap_count > 0) {
             fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
