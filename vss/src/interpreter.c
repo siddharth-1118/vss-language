@@ -5,6 +5,8 @@
 
 #include "interpreter.h"
 #include "parser.h"
+#include "lexer.h"
+#include "platform.h"
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -983,17 +985,41 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             VSS_FlowResult res = vss_interpret(stmt->as.attempt.try_body, try_env);
             vss_env_release(try_env);
 
-            if (res.type == VSS_FLOW_ERROR) {
-                VSS_Value err_str = vss_value_new_string(res.error_msg);
-                free(res.error_msg); // Free old error message
+            if (res.type == VSS_FLOW_ERROR && stmt->as.attempt.rescue_count > 0) {
+                for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                    VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
+                    if (rc->error_type != NULL &&
+                        strcmp(rc->error_type, "Error") != 0 &&
+                        strcmp(rc->error_type, "RuntimeError") != 0 &&
+                        strstr(res.error_msg ? res.error_msg : "", rc->error_type) == NULL) {
+                        continue;
+                    }
+                    VSS_Value err_str = vss_value_new_string(res.error_msg ? res.error_msg : "Runtime error");
+                    free(res.error_msg);
+                    res.error_msg = NULL;
 
-                VSS_Env *rescue_env = vss_env_new(env);
-                vss_env_define(rescue_env, stmt->as.attempt.problem_var, err_str);
-                vss_value_release(err_str);
+                    VSS_Env *rescue_env = vss_env_new(env);
+                    vss_env_define(rescue_env, rc->problem_var, err_str);
+                    vss_value_release(err_str);
 
-                VSS_FlowResult rescue_res = vss_interpret(stmt->as.attempt.rescue_body, rescue_env);
-                vss_env_release(rescue_env);
-                return rescue_res;
+                    res = vss_interpret(rc->body, rescue_env);
+                    vss_env_release(rescue_env);
+                    break;
+                }
+            }
+
+            if (stmt->as.attempt.always_body.count > 0) {
+                VSS_Env *always_env = vss_env_new(env);
+                VSS_FlowResult always_res = vss_interpret(stmt->as.attempt.always_body, always_env);
+                vss_env_release(always_env);
+                if (always_res.type != VSS_FLOW_NORMAL) {
+                    if (res.type == VSS_FLOW_SEND) {
+                        vss_value_release(res.value);
+                    } else if (res.type == VSS_FLOW_ERROR) {
+                        free(res.error_msg);
+                    }
+                    return always_res;
+                }
             }
 
             return res;
@@ -1121,34 +1147,24 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             return flow_normal();
         }
         case VSS_STMT_GRAB: {
-            // Module Import
-            char filepath[256];
-            snprintf(filepath, sizeof(filepath), "%s.vss", stmt->as.grab.module_name);
-            FILE *f = fopen(filepath, "rb");
-            if (!f) {
-                snprintf(filepath, sizeof(filepath), "packages/%s.vss", stmt->as.grab.module_name);
-                f = fopen(filepath, "rb");
-            }
-            if (!f) {
-                snprintf(filepath, sizeof(filepath), "browser/%s.vss", stmt->as.grab.module_name);
-                f = fopen(filepath, "rb");
-            }
-            if (!f) {
-                snprintf(filepath, sizeof(filepath), "examples/%s.vss", stmt->as.grab.module_name);
-                f = fopen(filepath, "rb");
-            }
-            if (!f) {
+            char filepath[1024];
+            char canonical_path[1024];
+            if (!vss_resolve_module_path(stmt->as.grab.module_name, NULL,
+                                         filepath, sizeof(filepath),
+                                         canonical_path, sizeof(canonical_path))) {
                 return flow_error(stmt->line, stmt->column, "Grab module '%s' not found.", stmt->as.grab.module_name);
             }
-            fclose(f);
 
             // Read the file content
             FILE *file = fopen(filepath, "rb");
+            if (!file) {
+                return flow_error(stmt->line, stmt->column, "Could not open module '%s'.", filepath);
+            }
             fseek(file, 0, SEEK_END);
             long size = ftell(file);
             rewind(file);
-            char *source = malloc(size + 1);
-            size_t read_bytes = fread(source, 1, size, file);
+            char *source = malloc((size_t)size + 1);
+            size_t read_bytes = fread(source, 1, (size_t)size, file);
             fclose(file);
             source[read_bytes] = '\0';
 
@@ -1175,6 +1191,9 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
                 return mod_res;
             }
 
+            char derived_bind[256];
+            vss_derive_module_binding_name(stmt->as.grab.module_name, derived_bind, sizeof(derived_bind));
+
             // Create the exports map
             VSS_Value exports = vss_value_new_map();
             VSS_ValMap *m = exports.as.map;
@@ -1188,18 +1207,22 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             }
             
             // Unwrap if single exported item has the module's name
-            if (m->count == 1 && strcmp(m->entries[0].key, stmt->as.grab.module_name) == 0) {
+            if (m->count == 1 &&
+                (strcmp(m->entries[0].key, stmt->as.grab.module_name) == 0 ||
+                 strcmp(m->entries[0].key, derived_bind) == 0)) {
                 VSS_Value inner = m->entries[0].value;
                 vss_value_retain(inner);
                 vss_value_release(exports);
                 exports = inner;
             }
             
-            // Define module name namespace
-            vss_env_define(env, stmt->as.grab.module_name, exports);
+            const char *bind_name = (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0')
+                                    ? stmt->as.grab.alias
+                                    : derived_bind;
+            vss_env_define(env, bind_name, exports);
             
-            // Define individual exports in current env if not name-conflicting
-            if (exports.type == VSS_VAL_MAP) {
+            // Define individual exports in current env when unaliased
+            if ((!stmt->as.grab.alias || stmt->as.grab.alias[0] == '\0') && exports.type == VSS_VAL_MAP) {
                 VSS_ValMap *em = exports.as.map;
                 for (size_t i = 0; i < em->count; i++) {
                     vss_env_define(env, em->entries[i].key, em->entries[i].value);
