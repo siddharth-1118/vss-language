@@ -199,77 +199,95 @@ static void gc_clear_root_entry(void *ptr) {
     }
 }
 
-static void gc_release_from_white(VSS_Value v) {
+typedef struct {
+    VSS_ValueType type;
+    void *ptr;
+} VssWhiteNode;
+
+static VSS_THREAD_LOCAL VssWhiteNode *g_white_nodes = NULL;
+static VSS_THREAD_LOCAL size_t g_white_count = 0;
+static VSS_THREAD_LOCAL size_t g_white_cap = 0;
+
+static void gc_gather_white(VSS_Value v) {
     uint8_t *color = gc_get_color(v);
     if ((*color & 0x0F) == VSS_GC_WHITE && !(*color & 0x40)) {
         *color |= 0x40;
-        gc_for_each_child(v, gc_release_from_white);
+        *gc_get_buffered(v) = false;
+        gc_clear_root_entry(gc_get_ptr(v));
+        if (g_white_count >= g_white_cap) {
+            size_t nc = g_white_cap == 0 ? 64 : g_white_cap * 2;
+            VssWhiteNode *na = (VssWhiteNode *)realloc(g_white_nodes, nc * sizeof(VssWhiteNode));
+            if (na) {
+                g_white_nodes = na;
+                g_white_cap = nc;
+            }
+        }
+        if (g_white_count < g_white_cap) {
+            g_white_nodes[g_white_count].type = v.type;
+            g_white_nodes[g_white_count].ptr = gc_get_ptr(v);
+            g_white_count++;
+        }
+        gc_for_each_child(v, gc_gather_white);
+    }
+}
 
-        if (v.type == VSS_VAL_LIST && v.as.list) {
-            for (size_t i = 0; i < v.as.list->count; i++) {
-                VSS_Value child = v.as.list->items[i];
-                if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
-                    vss_value_release(child);
-                }
+static void gc_release_external_from_white_node(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST && v.as.list) {
+        for (size_t i = 0; i < v.as.list->count; i++) {
+            VSS_Value child = v.as.list->items[i];
+            if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(child);
             }
-        } else if (v.type == VSS_VAL_MAP && v.as.map) {
-            for (size_t i = 0; i < v.as.map->count; i++) {
-                VSS_Value child = v.as.map->entries[i].value;
-                if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
-                    vss_value_release(child);
-                }
+        }
+    } else if (v.type == VSS_VAL_MAP && v.as.map) {
+        for (size_t i = 0; i < v.as.map->count; i++) {
+            VSS_Value child = v.as.map->entries[i].value;
+            if (!gc_is_container(child) || (*gc_get_color(child) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(child);
             }
-        } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
-            if (v.as.instance->klass) {
-                VSS_Value kval;
-                kval.type = VSS_VAL_CLASS;
-                kval.as.klass = v.as.instance->klass;
-                vss_value_release(kval);
+        }
+    } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
+        if (v.as.instance->klass) {
+            VSS_Value kval;
+            kval.type = VSS_VAL_CLASS;
+            kval.as.klass = v.as.instance->klass;
+            vss_value_release(kval);
+        }
+        if (v.as.instance->fields) {
+            VSS_Value fval;
+            fval.type = VSS_VAL_MAP;
+            fval.as.map = v.as.instance->fields;
+            if ((*gc_get_color(fval) & 0x0F) == VSS_GC_BLACK) {
+                vss_value_release(fval);
             }
-            if (v.as.instance->fields) {
-                VSS_Value fval;
-                fval.type = VSS_VAL_MAP;
-                fval.as.map = v.as.instance->fields;
-                if ((*gc_get_color(fval) & 0x0F) == VSS_GC_BLACK) {
-                    vss_value_release(fval);
-                }
-            }
-        } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
-            VSS_Value recv = v.as.bound_native->receiver;
-            if (!gc_is_container(recv) || (*gc_get_color(recv) & 0x0F) == VSS_GC_BLACK) {
-                vss_value_release(recv);
-            }
+        }
+    } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
+        VSS_Value recv = v.as.bound_native->receiver;
+        if (!gc_is_container(recv) || (*gc_get_color(recv) & 0x0F) == VSS_GC_BLACK) {
+            vss_value_release(recv);
         }
     }
 }
 
-static void gc_collect_white(VSS_Value v) {
-    uint8_t *color = gc_get_color(v);
-    if ((*color & 0x0F) == VSS_GC_WHITE) {
-        *color = VSS_GC_BLACK;
-        *gc_get_buffered(v) = false;
-        gc_clear_root_entry(gc_get_ptr(v));
-        gc_for_each_child(v, gc_collect_white);
-
-        if (v.type == VSS_VAL_LIST && v.as.list) {
-            free(v.as.list->items);
-            free(v.as.list);
-            gc_collected_count++;
-        } else if (v.type == VSS_VAL_MAP && v.as.map) {
-            for (size_t i = 0; i < v.as.map->count; i++) {
-                free(v.as.map->entries[i].key);
-            }
-            free(v.as.map->entries);
-            free(v.as.map);
-            gc_collected_count++;
-        } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
-            free(v.as.instance);
-            gc_collected_count++;
-        } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
-            free(v.as.bound_native->name);
-            free(v.as.bound_native);
-            gc_collected_count++;
+static void gc_free_white_node(VSS_Value v) {
+    if (v.type == VSS_VAL_LIST && v.as.list) {
+        free(v.as.list->items);
+        free(v.as.list);
+        gc_collected_count++;
+    } else if (v.type == VSS_VAL_MAP && v.as.map) {
+        for (size_t i = 0; i < v.as.map->count; i++) {
+            free(v.as.map->entries[i].key);
         }
+        free(v.as.map->entries);
+        free(v.as.map);
+        gc_collected_count++;
+    } else if (v.type == VSS_VAL_INSTANCE && v.as.instance) {
+        free(v.as.instance);
+        gc_collected_count++;
+    } else if (v.type == VSS_VAL_BOUND_NATIVE && v.as.bound_native) {
+        free(v.as.bound_native->name);
+        free(v.as.bound_native);
+        gc_collected_count++;
     }
 }
 
@@ -309,27 +327,45 @@ size_t vss_gc_collect(void) {
         gc_scan(v);
     }
 
-    // 4. Release non-white references from white nodes before freeing any white node
+    // 4. Gather all white nodes before releasing or freeing anything
+    g_white_count = 0;
     for (size_t i = 0; i < gc_roots_count; i++) {
         if (!gc_roots[i].ptr) continue;
         VSS_Value v;
         v.type = gc_roots[i].type;
         v.as.list = (VSS_ValList *)gc_roots[i].ptr;
         if (*gc_get_buffered(v)) {
-            gc_release_from_white(v);
+            gc_gather_white(v);
         }
     }
 
-    // 5. Collect white cycles
+    // 5. Release non-white references held by white nodes while all white nodes are still alive
+    for (size_t i = 0; i < g_white_count; i++) {
+        VSS_Value v;
+        v.type = g_white_nodes[i].type;
+        v.as.list = (VSS_ValList *)g_white_nodes[i].ptr;
+        gc_release_external_from_white_node(v);
+    }
+
+    // 6. Free every white node in a flat pass without touching sibling pointers
+    for (size_t i = 0; i < g_white_count; i++) {
+        VSS_Value v;
+        v.type = g_white_nodes[i].type;
+        v.as.list = (VSS_ValList *)g_white_nodes[i].ptr;
+        gc_free_white_node(v);
+    }
+    free(g_white_nodes);
+    g_white_nodes = NULL;
+    g_white_count = 0;
+    g_white_cap = 0;
+
+    // Clear buffered flag on any surviving non-white roots before resetting gc_roots_count
     for (size_t i = 0; i < gc_roots_count; i++) {
         if (!gc_roots[i].ptr) continue;
         VSS_Value v;
         v.type = gc_roots[i].type;
         v.as.list = (VSS_ValList *)gc_roots[i].ptr;
-        if (*gc_get_buffered(v)) {
-            *gc_get_buffered(v) = false;
-            gc_collect_white(v);
-        }
+        *gc_get_buffered(v) = false;
     }
 
     gc_roots_count = 0;

@@ -301,4 +301,44 @@ rescue Error as e
 finish
 assert_eq(bad_num_err, yes, "to_number rejects trailing garbage")
 
+note 6f. Buffer portability: empty, boundary-sized, unaligned, large offset
+make empty_b becomes __buffer_alloc(0)
+assert_eq(empty_b.length(), 0, "empty buffer length")
+assert_eq(empty_b.is_empty(), yes, "empty buffer is_empty")
+assert_eq(empty_b.to_string(), "", "empty buffer to_string")
+assert_eq(empty_b.to_hex(), "", "empty buffer to_hex")
+assert_eq(empty_b.slice(0, 0).length(), 0, "empty buffer slice")
+
+make b3 becomes __buffer_alloc(3)
+make u32_b3_err becomes no
+attempt
+    make tmp becomes b3.get_u32(0)
+rescue Error as e
+    u32_b3_err becomes yes
+finish
+assert_eq(u32_b3_err, yes, "3-byte buffer rejects get_u32(0)")
+
+make b8 becomes __buffer_alloc(8)
+b8.set_u32(1, 305419896)
+assert_eq(b8.get_u32(1), 305419896, "unaligned u32 read/write")
+
+make large_off_err becomes no
+attempt
+    make tmp becomes b8.get_u8(1000000000000)
+rescue Error as e
+    large_off_err becomes yes
+finish
+assert_eq(large_off_err, yes, "large offset rejected")
+
+note 6g. Class constructor passed directly as callback to list.map()
+object BoxedVal
+    field val
+    task create needs v
+        mine.val becomes v * 2
+    finish
+finish
+make boxed_list becomes [3, 7].map(BoxedVal)
+assert_eq((boxed_list item 0).val, 6, "class callback map 0")
+assert_eq((boxed_list item 1).val, 14, "class callback map 1")
+
 say "ALL_ADVERSARIAL_VALUE_METHODS_TESTS_PASSED"

@@ -1919,6 +1919,54 @@ VSS_Value vss_vm_invoke_value(VSS_Value callee, size_t arg_count, VSS_Value *arg
         if (full_args != stack_buf) free(full_args);
         return ret;
     }
+    if (callee.type == VSS_VAL_CLASS) {
+        VSS_Value inst = vss_value_new_instance(callee.as.klass);
+        VSS_ObjClass *curr = callee.as.klass;
+        VSS_Value create_val = vss_value_new_empty();
+        bool found = false;
+        while (curr) {
+            for (size_t i = 0; i < curr->methods->count; i++) {
+                if (strcmp(curr->methods->entries[i].key, "create") == 0) {
+                    create_val = curr->methods->entries[i].value;
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+            curr = curr->parent;
+        }
+        if (!found) {
+            if (arg_count != 0) {
+                vss_value_release(inst);
+                char msg_buf[160];
+                snprintf(msg_buf, sizeof(msg_buf), "Constructor 'create' not found on class '%s'.",
+                         callee.as.klass->name ? callee.as.klass->name : "");
+                *out_error = true;
+                *out_error_msg = safe_strdup(msg_buf);
+                return vss_value_new_empty();
+            }
+            return inst;
+        }
+        VSS_ObjClosure *bound = NULL;
+        if (create_val.type == VSS_VAL_CLOSURE) {
+            bound = vss_closure_new(create_val.as.closure->function);
+            for (int i = 0; i < bound->upvalue_count; i++) {
+                bound->upvalues[i] = create_val.as.closure->upvalues[i];
+                if (bound->upvalues[i]) vss_upvalue_retain(bound->upvalues[i]);
+            }
+        } else if (create_val.type == VSS_VAL_FUNCTION) {
+            bound = vss_closure_new(create_val.as.function);
+        } else {
+            return inst;
+        }
+        bound->receiver = inst;
+        vss_value_retain(inst);
+        VSS_Value bound_val = vss_value_new_closure(bound);
+        VSS_Value res = vss_vm_invoke_value(bound_val, arg_count, args, out_error, out_error_msg);
+        vss_value_release(bound_val);
+        vss_value_release(inst);
+        return res;
+    }
     if (callee.type != VSS_VAL_CLOSURE) {
         *out_error = true;
         *out_error_msg = safe_strdup("Callback value is not callable.");
