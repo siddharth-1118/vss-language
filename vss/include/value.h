@@ -174,6 +174,7 @@ VSS_Value vss_value_new_bound_native(VSS_Value receiver, VSS_NativeFnPtr method,
 void vss_value_retain(VSS_Value v);
 void vss_value_release(VSS_Value v);
 size_t vss_gc_collect(void);
+void vss_gc_thread_cleanup(void);
 
 // Utility functions
 void vss_val_list_append(VSS_ValList *list, VSS_Value item);

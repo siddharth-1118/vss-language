@@ -374,8 +374,26 @@ size_t vss_gc_collect(void) {
     }
 
     gc_roots_count = 0;
+    free(gc_roots);
+    gc_roots = NULL;
+    gc_roots_capacity = 0;
     gc_collecting = false;
     return gc_collected_count;
+}
+
+void vss_gc_thread_cleanup(void) {
+    if (gc_collecting) return;
+    vss_gc_collect();
+    if (!gc_collecting) {
+        free(gc_roots);
+        gc_roots = NULL;
+        gc_roots_count = 0;
+        gc_roots_capacity = 0;
+        free(g_white_nodes);
+        g_white_nodes = NULL;
+        g_white_count = 0;
+        g_white_cap = 0;
+    }
 }
 
 VSS_Value vss_value_new_number(double n) {

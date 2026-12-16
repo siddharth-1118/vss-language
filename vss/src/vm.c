@@ -204,6 +204,8 @@ static void close_upvalues(VSS_VM *vm, VSS_Value *last) {
         vss_value_retain(uv->closed_value);
         uv->location = &uv->closed_value;
         vm->open_upvalues = uv->next;
+        uv->next = NULL;
+        vss_upvalue_release(uv);
     }
 }
 
