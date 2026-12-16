@@ -883,7 +883,6 @@ static void compile_pattern_check(int val_slot, const VSS_MatchPattern *pat, int
         case VSS_PAT_TYPE: {
             VSS_Value tval = vss_value_new_string(pat->as.type_pat.type_name);
             int type_const = make_constant(tval, line);
-            vss_value_release(tval);
             emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
             emit_is_type(type_const, line);
             emit_fail_if_false(line, fail_jumps, fail_count, fail_cap);
@@ -997,7 +996,6 @@ static void compile_pattern_check(int val_slot, const VSS_MatchPattern *pat, int
             for (size_t i = 0; i < pat->as.map_pat.count; i++) {
                 VSS_Value k_in = vss_value_new_string(pat->as.map_pat.keys[i]);
                 emit_constant(k_in, line);
-                vss_value_release(k_in);
                 emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
                 emit_byte(VSS_OP_IN, line);
                 emit_fail_if_false(line, &sub_fails, &sub_fail_count, &sub_fail_cap);
@@ -1007,7 +1005,6 @@ static void compile_pattern_check(int val_slot, const VSS_MatchPattern *pat, int
                     emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)val_slot, line);
                     VSS_Value k_get = vss_value_new_string(pat->as.map_pat.keys[i]);
                     emit_constant(k_get, line);
-                    vss_value_release(k_get);
                     emit_byte(VSS_OP_GET_FIELD, line);
                     emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)tmp_slot, line);
                     emit_byte(VSS_OP_POP, line);
