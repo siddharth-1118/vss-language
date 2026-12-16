@@ -102,6 +102,9 @@ struct VSS_ValTask {
 
 struct VSS_ObjClass {
     int ref_count;
+    int gc_refs;
+    uint8_t gc_color;
+    bool gc_buffered;
     char *name;
     struct VSS_ObjClass *parent;
     VSS_ValMap *methods;
@@ -160,6 +163,8 @@ VSS_Value vss_value_new_enum_val(const char *enum_name, const char *member_name,
 void vss_value_retain(VSS_Value v);
 void vss_value_release(VSS_Value v);
 size_t vss_gc_collect(void);
+void vss_gc_possible_root_val(VSS_Value v);
+void vss_gc_unbuffer_ptr(void *ptr);
 
 // Utility functions
 void vss_val_list_append(VSS_ValList *list, VSS_Value item);

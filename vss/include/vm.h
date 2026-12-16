@@ -37,6 +37,7 @@ typedef struct VSS_VM {
     
     VSS_Upvalue *open_upvalues;
     VSS_Env *globals;
+    VSS_Value module_ns;
     jmp_buf jump_buffer;
     bool yielded;
     struct VSS_VM *prev_vm_instance;
@@ -45,6 +46,7 @@ typedef struct VSS_VM {
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env);
 void vss_vm_free(VSS_VM *vm);
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env);
+bool vss_vm_run_module(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Value module_ns);
 void vss_vm_clear_module_cache(void);
 
 extern bool vss_vm_profile_enabled;

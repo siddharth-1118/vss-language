@@ -90,4 +90,7 @@ finish
 - Built-in error categories: `ZeroDivisionError`, `NameError`, `IOError`, `TypeError`, `IndexError`, `Error`, `RuntimeError`, or custom `object` / string via `raise`.
 
 ## 9. Modules (`grab`)
-- `grab json` loads `packages/json.vss`, `.vss_modules/json.vss`, or `./json.vss` and binds its exported symbols under `json.*`.
+- `grab json` loads `packages/json.vss`, `.vss_modules/json.vss`, or `./json.vss` and binds its exported symbols under `json.*` (and top-level convenience aliases).
+- `grab "./sub/helper"` resolves relative to the importing file's directory (and supports directory entrypoints via `<module>/index.vss`).
+- `grab "v1/config" as cfg1` binds the module exclusively under `cfg1.*` without polluting global scope, allowing multiple modules with the same basename or colliding export names to coexist cleanly.
+- Loaded modules are deduplicated by canonical file path in a per-VM cache, with full import-chain circular dependency reporting and failure-safe cleanup when module initialization fails.

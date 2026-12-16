@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "semantic.h"
+#include "platform.h"
 #include "explorer.h"
 
 extern VSS_THREAD_LOCAL const char *vss_current_source;
@@ -608,6 +609,22 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                         sem_error(stmt->line, stmt->column, "Cannot reassign to constant '%s'.", stmt->as.unpack.names[i]);
                         return false;
                     }
+                }
+            }
+            break;
+        }
+        case VSS_STMT_GRAB: {
+            char bind_buf[256];
+            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
+                snprintf(bind_buf, sizeof(bind_buf), "%s", stmt->as.grab.alias);
+            } else {
+                vss_derive_module_binding_name(stmt->as.grab.module_name, bind_buf, sizeof(bind_buf));
+            }
+            if (bind_buf[0] != '\0') {
+                scope_define(scope, bind_buf, "any", false);
+                if (vss_explorer_is_active()) {
+                    vss_explorer_record_symbol("module", bind_buf, stmt->as.grab.module_name,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
                 }
             }
             break;

@@ -1,0 +1,12 @@
+note Shared module fixture for canonical cache verification
+make state becomes map [ "count": 0 ]
+
+task bump
+    make cur becomes state field "count"
+    set state field "count" becomes cur + 1
+    send state field "count"
+finish
+
+task current
+    send state field "count"
+finish

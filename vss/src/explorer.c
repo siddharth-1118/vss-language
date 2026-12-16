@@ -455,6 +455,8 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_END_ATTEMPT:        return "OP_END_ATTEMPT";
         case VSS_OP_GRAB:               return "OP_GRAB";
         case VSS_OP_GRAB_LONG:          return "OP_GRAB_LONG";
+        case VSS_OP_GRAB_AS:            return "OP_GRAB_AS";
+        case VSS_OP_GRAB_AS_LONG:       return "OP_GRAB_AS_LONG";
         case VSS_OP_HI_HTMVSS:          return "OP_HI_HTMVSS";
         case VSS_OP_BYE_HTMVSS:         return "OP_BYE_HTMVSS";
         case VSS_OP_CLASS:              return "OP_CLASS";
@@ -827,6 +829,10 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
         case VSS_STMT_GRAB:
             vss_json_buf_append(b, ",\"module\":");
             vss_json_buf_append_json_str(b, stmt->as.grab.module_name);
+            if (stmt->as.grab.alias) {
+                vss_json_buf_append(b, ",\"alias\":");
+                vss_json_buf_append_json_str(b, stmt->as.grab.alias);
+            }
             break;
         case VSS_STMT_ATTEMPT:
             vss_json_buf_append(b, ",\"try_body\":");
@@ -1011,6 +1017,32 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
                 }
             }
             return offset + 4;
+        }
+        case VSS_OP_GRAB_AS: {
+            uint8_t idx = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;
+            uint8_t alias_idx = (offset + 2 < chunk->count) ? chunk->code[offset + 2] : 0;
+            if (idx < chunk->const_count && alias_idx < chunk->const_count) {
+                char *vs = vss_value_to_string(chunk->constants[idx]);
+                char *as = vss_value_to_string(chunk->constants[alias_idx]);
+                snprintf(operand_buf, operand_cap, "const[%u] (%s) as const[%u] (%s)", idx, vs, alias_idx, as);
+                free(vs);
+                free(as);
+            } else {
+                snprintf(operand_buf, operand_cap, "const[%u] as const[%u]", idx, alias_idx);
+            }
+            return offset + 3;
+        }
+        case VSS_OP_GRAB_AS_LONG: {
+            if (offset + 6 < chunk->count) {
+                uint32_t idx = (uint32_t)chunk->code[offset + 1] |
+                               ((uint32_t)chunk->code[offset + 2] << 8) |
+                               ((uint32_t)chunk->code[offset + 3] << 16);
+                uint32_t alias_idx = (uint32_t)chunk->code[offset + 4] |
+                                     ((uint32_t)chunk->code[offset + 5] << 8) |
+                                     ((uint32_t)chunk->code[offset + 6] << 16);
+                snprintf(operand_buf, operand_cap, "const[%u] as const[%u]", idx, alias_idx);
+            }
+            return offset + 7;
         }
         case VSS_OP_GET_LOCAL:
         case VSS_OP_SET_LOCAL:
