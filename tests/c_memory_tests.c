@@ -340,7 +340,6 @@ static void test_thread_local_gc_cleanup_lifecycle(void) {
     }
     vss_gc_thread_cleanup();
     printf("PASS: test_thread_local_gc_cleanup_lifecycle\n");
->>>>>>> vss/main
 }
 
 int main(void) {
