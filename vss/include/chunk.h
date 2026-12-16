@@ -93,7 +93,11 @@ typedef enum {
 
     // VSS 3.4 Typed Exceptions
     VSS_OP_RAISE,
-    VSS_OP_ATTEMPT_TYPED
+    VSS_OP_ATTEMPT_TYPED,
+
+    // Module Aliasing
+    VSS_OP_GRAB_AS,
+    VSS_OP_GRAB_AS_LONG
 } VSS_OpCode;
 
 typedef struct {

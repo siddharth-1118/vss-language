@@ -1,0 +1,3 @@
+note Circular dependency A -> B
+grab "./cyc_b"
+make val_a becomes 1

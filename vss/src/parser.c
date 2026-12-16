@@ -1246,16 +1246,24 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
     // Import: grab
     if (match(parser, VSS_TOKEN_GRAB)) {
         VSS_Token op = parser->previous;
+        char *name = NULL;
         if (match(parser, VSS_TOKEN_STRING)) {
-            char *name = parse_string_value(parser->previous.start, parser->previous.length);
-            VSS_Stmt *stmt = vss_stmt_new_grab(name, op.line, op.column);
-            free(name);
-            return stmt;
+            name = parse_string_value(parser->previous.start, parser->previous.length);
+        } else {
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected module name or path string after 'grab'.");
+            name = parse_string_value(parser->previous.start, parser->previous.length);
         }
-        consume(parser, VSS_TOKEN_IDENTIFIER, "Expected module name or path string after 'grab'.");
-        char *name = parse_string_value(parser->previous.start, parser->previous.length);
-        VSS_Stmt *stmt = vss_stmt_new_grab(name, op.line, op.column);
+        char *alias = NULL;
+        if (check(parser, VSS_TOKEN_IDENTIFIER) &&
+            parser->current.length == 2 &&
+            strncmp(parser->current.start, "as", 2) == 0) {
+            advance(parser); // consume contextual 'as'
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected alias identifier after 'as' in 'grab' statement.");
+            alias = parse_string_value(parser->previous.start, parser->previous.length);
+        }
+        VSS_Stmt *stmt = vss_stmt_new_grab_aliased(name, alias, op.line, op.column);
         free(name);
+        if (alias) free(alias);
         return stmt;
     }
     

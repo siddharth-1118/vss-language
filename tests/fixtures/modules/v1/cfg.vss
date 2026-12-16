@@ -1,0 +1,6 @@
+note v1 config fixture
+make ver becomes 1
+
+task name
+    send "v1"
+finish

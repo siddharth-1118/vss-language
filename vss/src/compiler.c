@@ -62,10 +62,21 @@ struct LoopCompiler {
 // Global compile state
 static Compiler *current_compiler = NULL;
 static LoopCompiler *current_loop = NULL;
+static const char *current_compile_source_path = NULL;
+
+static char *compiler_strdup(const char *s) {
+    if (!s) return NULL;
+    char *dup = malloc(strlen(s) + 1);
+    if (dup) strcpy(dup, s);
+    return dup;
+}
 
 static void compiler_init(Compiler *compiler, const char *name, FunctionType type) {
     compiler->enclosing = current_compiler;
     compiler->function = vss_function_new(name, 0);
+    if (current_compile_source_path) {
+        compiler->function->source_path = compiler_strdup(current_compile_source_path);
+    }
     compiler->type = type;
     compiler->local_count = 0;
     compiler->scope_depth = 0;
@@ -188,6 +199,22 @@ static void emit_grab(int name_const, int line) {
         emit_byte(name_const & 0xff, line);
         emit_byte((name_const >> 8) & 0xff, line);
         emit_byte((name_const >> 16) & 0xff, line);
+    }
+}
+
+static void emit_grab_as(int name_const, int alias_const, int line) {
+    if (name_const <= 255 && alias_const <= 255) {
+        emit_byte(VSS_OP_GRAB_AS, line);
+        emit_byte((uint8_t)name_const, line);
+        emit_byte((uint8_t)alias_const, line);
+    } else {
+        emit_byte(VSS_OP_GRAB_AS_LONG, line);
+        emit_byte(name_const & 0xff, line);
+        emit_byte((name_const >> 8) & 0xff, line);
+        emit_byte((name_const >> 16) & 0xff, line);
+        emit_byte(alias_const & 0xff, line);
+        emit_byte((alias_const >> 8) & 0xff, line);
+        emit_byte((alias_const >> 16) & 0xff, line);
     }
 }
 
@@ -1416,7 +1443,12 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
         }
         case VSS_STMT_GRAB: {
             int name_const = make_constant(vss_value_new_string(stmt->as.grab.module_name), stmt->line);
-            emit_grab(name_const, stmt->line);
+            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
+                int alias_const = make_constant(vss_value_new_string(stmt->as.grab.alias), stmt->line);
+                emit_grab_as(name_const, alias_const, stmt->line);
+            } else {
+                emit_grab(name_const, stmt->line);
+            }
             break;
         }
         case VSS_STMT_CHOICES: {
@@ -1482,10 +1514,12 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
     }
 }
 
-VSS_ObjFunction *vss_compile_program(VSS_Block program) {
+VSS_ObjFunction *vss_compile_program_with_path(VSS_Block program, const char *source_path) {
     if (vss_explorer_is_active()) {
         vss_explorer_set_current_provenance(-1, -1);
     }
+    const char *prev_source_path = current_compile_source_path;
+    current_compile_source_path = source_path;
     Compiler compiler;
     compiler_init(&compiler, "__main__", TYPE_MAIN);
     
@@ -1493,5 +1527,10 @@ VSS_ObjFunction *vss_compile_program(VSS_Block program) {
     
     emit_return(0);
     VSS_ObjFunction *func = compiler_end();
+    current_compile_source_path = prev_source_path;
     return func;
+}
+
+VSS_ObjFunction *vss_compile_program(VSS_Block program) {
+    return vss_compile_program_with_path(program, NULL);
 }
