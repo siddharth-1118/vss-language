@@ -4,7 +4,10 @@
 **Branch:** `feat/runtime-memory-lifecycle`  
 **Verified Base SHA:** `3bf684f58996fa5a324f9ec26df5c60e99869636`
 
-## Verdict: **PASS** (pending GitHub Actions CI completion after push)
+## Verdict: **PASS**
+
+- **Pull Request:** https://github.com/siddharth-1118/vss-language/pull/22 (OPEN, unmerged)
+- **GitHub Actions CI (Run `49830521570`):** `macos-latest` (40s), `windows-latest` (1m16s), `ubuntu-latest` (1m38s, incl. `detect_leaks=1` & `c_gc_tsan`) — **PASS**.
 
 - Explicit compiler constant, local-name, AST-name, and upvalue ownership contracts established and enforced.
 - Thread-local GC buffers (`gc_roots`, `g_white_nodes`) deterministically reclaimed via `vss_gc_collect()` and `vss_gc_thread_cleanup()`.
