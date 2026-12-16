@@ -341,4 +341,57 @@ make boxed_list becomes [3, 7].map(BoxedVal)
 assert_eq((boxed_list item 0).val, 6, "class callback map 0")
 assert_eq((boxed_list item 1).val, 14, "class callback map 1")
 
+say "=== 7. Runtime API & Callable Parity ==="
+note Native function as callback
+make parsed_nums becomes ["10", "20"].map(__to_number)
+assert_eq(parsed_nums.join(","), "10,20", "native function callback")
+
+note Bound native method as callback
+make repeated_strs becomes [1, 2, 3].map("a".repeat)
+assert_eq(repeated_strs.join(","), "a,aa,aaa", "bound native method callback")
+
+note Class without create() rejected with 1 arg, class with failing create() caught
+object NoCreate
+    field x
+finish
+make no_create_err becomes no
+attempt
+    make bad becomes [1].map(NoCreate)
+rescue Error as e
+    no_create_err becomes yes
+finish
+assert_eq(no_create_err, yes, "class without create() rejects 1 arg in callback")
+
+object FailingClass
+    task create needs v
+        when v same_as 0
+            raise "bad constructor arg"
+        finish
+    finish
+finish
+make ctor_err becomes no
+attempt
+    make bad becomes [1, 0].map(FailingClass)
+rescue Error as e
+    ctor_err becomes yes
+finish
+assert_eq(ctor_err, yes, "constructor error propagates cleanly")
+
+note Invalid callable & wrong arity in callback
+make bad_callee_err becomes no
+attempt
+    make bad becomes [1].map(123)
+rescue Error as e
+    bad_callee_err becomes yes
+finish
+assert_eq(bad_callee_err, yes, "non-callable value rejected in callback")
+
+make bad_arity_err becomes no
+attempt
+    make bad becomes [1].map({ a, b -> a + b })
+rescue Error as e
+    bad_arity_err becomes yes
+finish
+assert_eq(bad_arity_err, yes, "wrong arity rejected in callback")
+
 say "ALL_ADVERSARIAL_VALUE_METHODS_TESTS_PASSED"

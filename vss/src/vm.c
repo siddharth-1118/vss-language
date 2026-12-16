@@ -442,7 +442,6 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     if (!vss_env_get(vm.globals, name, &val)) {
                         raise_runtime_error("Undefined variable '%s'.", name);
                     }
-                    vss_value_retain(val);
                     push(val);
                 }
                 break;
@@ -1601,6 +1600,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         raise_runtime_error("Circular dependency detected grabbing module '%s'.", module_name);
                     }
                     exports = cached->exports;
+                    vss_value_retain(exports);
                 } else {
                     char filepath[512];
                     const char *clean_mod = module_name;

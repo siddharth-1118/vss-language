@@ -103,8 +103,13 @@ static void gc_possible_root(VSS_Value v) {
     }
 }
 
+static void gc_clear_root_entry(void *ptr);
+
 static void gc_unbuffer(void *ptr) {
-    if (gc_collecting) return;
+    if (gc_collecting) {
+        gc_clear_root_entry(ptr);
+        return;
+    }
     for (size_t i = 0; i < gc_roots_count; i++) {
         if (gc_roots[i].ptr == ptr) {
             gc_roots[i] = gc_roots[--gc_roots_count];
@@ -189,7 +194,7 @@ static void gc_scan(VSS_Value v) {
     }
 }
 
-static size_t gc_collected_count = 0;
+static VSS_THREAD_LOCAL size_t gc_collected_count = 0;
 
 static void gc_clear_root_entry(void *ptr) {
     for (size_t i = 0; i < gc_roots_count; i++) {

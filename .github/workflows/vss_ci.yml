@@ -68,10 +68,12 @@ jobs:
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_mem_asan -lm -lpthread
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_asan -lm -lpthread
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude $SRCS -o ../vss_asan -lm -lpthread
+          clang -std=c99 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_tsan -lm -lpthread
           cd ..
           ./vss_clang run tests/value_methods_test.vss
           ASAN_OPTIONS=detect_leaks=0 ./c_mem_asan
           ASAN_OPTIONS=detect_leaks=0 ./c_gc_asan
+          ./c_gc_tsan
           ASAN_OPTIONS=detect_leaks=0 ./vss_asan run tests/value_methods_test.vss
           ASAN_OPTIONS=detect_leaks=0 ./vss_asan run tests/phase1_regression_test.vss
 
