@@ -3138,7 +3138,7 @@ static void vss_worker_thread_fn(void *param) {
         vss_function_release(fn);
     }
     vss_env_release(worker_env);
-    vss_gc_collect();
+    vss_gc_thread_cleanup();
 }
 
 static VSS_Value builtin_thread_spawn(size_t arg_count, VSS_Value *args, bool *err, char **msg) {

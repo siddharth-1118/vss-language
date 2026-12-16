@@ -11,6 +11,12 @@
 #include "lexer.h"
 #include "parser.h"
 #include "vm.h"
+#include "chunk.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 static void test_closure_receiver_refcount(void) {
     VSS_ObjFunction *fn = vss_function_new("method", 0);
@@ -188,12 +194,105 @@ static void test_gc_live_receiver_and_mutual_bound_cycles(void) {
     printf("PASS: test_gc_live_receiver_and_mutual_bound_cycles\n");
 }
 
+static void test_compiler_constant_ownership_and_cleanup(void) {
+    /* 1. Direct chunk constant ownership + deduplication */
+    VSS_Chunk chunk;
+    vss_chunk_init(&chunk);
+    VSS_Value s1 = vss_value_new_string("dup_const_key");
+    VSS_Value s2 = vss_value_new_string("dup_const_key");
+    assert(s1.as.string->ref_count == 1);
+    assert(s2.as.string->ref_count == 1);
+
+    int idx1 = vss_chunk_add_constant(&chunk, s1);
+    assert(idx1 == 0);
+    assert(s1.as.string->ref_count == 2);
+    vss_value_release(s1);
+    assert(s1.as.string->ref_count == 1);
+
+    int idx2 = vss_chunk_add_constant(&chunk, s2);
+    assert(idx2 == 0);
+    /* Deduplication must not retain s2; caller releases s2 to ref_count 0 */
+    assert(s2.as.string->ref_count == 1);
+    vss_value_release(s2);
+    vss_chunk_free(&chunk);
+
+    /* 2. Repeated compilation & destruction (nested tasks, closures, objects, assigns, dup strings) */
+    const char *src =
+        "object Box\n"
+        "    field val\n"
+        "    task create needs v\n"
+        "        mine.val becomes v\n"
+        "    finish\n"
+        "finish\n"
+        "task outer needs a, b\n"
+        "    make s becomes \"shared_literal\"\n"
+        "    make t becomes \"shared_literal\"\n"
+        "    make fn becomes { x -> x + a + b }\n"
+        "    send fn(1)\n"
+        "finish\n"
+        "make r becomes outer(2, 3)\n"
+        "r becomes r + 1\n";
+
+    for (int i = 0; i < 50; i++) {
+        VSS_Lexer lex;
+        vss_lexer_init(&lex, src);
+        VSS_Parser par;
+        vss_parser_init(&par, &lex);
+        VSS_Block ast = vss_parse_program(&par);
+        assert(!par.had_error);
+        VSS_ObjFunction *fn = vss_compile_program(ast);
+        assert(fn != NULL);
+        vss_block_free(ast);
+        vss_function_release(fn);
+    }
+
+    printf("PASS: test_compiler_constant_ownership_and_cleanup\n");
+}
+
+#ifdef _WIN32
+static DWORD WINAPI tls_cleanup_worker(LPVOID arg) {
+#else
+static void *tls_cleanup_worker(void *arg) {
+#endif
+    (void)arg;
+    VSS_Value l = vss_value_new_list();
+    vss_value_retain(l);
+    vss_val_list_append(l.as.list, l);
+    VSS_Value m = vss_value_new_map();
+    VSS_Value bn = vss_value_new_bound_native(m, dummy_bound_fn, "keys");
+    vss_value_release(m);
+    vss_value_release(bn);
+    vss_value_release(l);
+    vss_gc_thread_cleanup();
+    vss_gc_thread_cleanup(); /* idempotent */
+    return 0;
+}
+
+static void test_thread_local_gc_cleanup_lifecycle(void) {
+    for (int i = 0; i < 8; i++) {
+#ifdef _WIN32
+        HANDLE th = CreateThread(NULL, 0, tls_cleanup_worker, NULL, 0, NULL);
+        assert(th != NULL);
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+#else
+        pthread_t th;
+        assert(pthread_create(&th, NULL, tls_cleanup_worker, NULL) == 0);
+        assert(pthread_join(th, NULL) == 0);
+#endif
+    }
+    vss_gc_thread_cleanup();
+    printf("PASS: test_thread_local_gc_cleanup_lifecycle\n");
+}
+
 int main(void) {
     test_closure_receiver_refcount();
     test_cycle_gc_collection();
     test_env_hash_table();
     test_bound_native_refcount_and_cycle_gc();
     test_gc_live_receiver_and_mutual_bound_cycles();
+    test_compiler_constant_ownership_and_cleanup();
+    test_thread_local_gc_cleanup_lifecycle();
     printf("ALL C UNIT TESTS PASSED.\n");
     return 0;
 }
