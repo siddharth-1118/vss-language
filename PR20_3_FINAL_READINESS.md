@@ -23,10 +23,10 @@
 1. **Thread-confinement requirement:** GC-managed objects (`VSS_ObjList`, `VSS_ValMap`, `VSS_ObjInstance`, `VSS_ObjClosure`, `VSS_ObjBoundNative`) use non-atomic reference counts and `VSS_THREAD_LOCAL` GC root buffers; sharing mutable GC objects directly across OS threads without serialization is unsupported.
 2. **CLI `--profile` state:** `vss_vm_profile_enabled`, `g_prof_entries`, and `g_prof_count` (`vss/src/vm.c`) are process-global and intended only for single-threaded CLI `--profile` mode.
 3. **LSan (`detect_leaks=1`) baseline:** Pre-existing compiler/stdlib constant retention and un-freed per-thread `gc_roots` buffers on thread exit are excluded via `ASAN_OPTIONS=detect_leaks=0` in CI.
-4. **Native Linux TSan & macOS CI:** Pending GitHub Actions completion after push.
+4. **Native Linux TSan & macOS CI:** Verified **PASS** on GitHub Actions Run `49710133538` (`ubuntu-latest` 1m28s including `c_gc_tsan`, `macos-latest` 17s, `windows-latest` 1m5s).
 
 ---
 
 ## 3. Readiness Verdict
 
-**CONDITIONAL PASS (Pending CI TSan & macOS Verification)** — All local Windows MSVC and Linux GCC C99 + ASan/UBSan regressions, multi-threaded GC/VM stress tests, and exact GC accounting checks pass with zero defects; ready to commit, push to `feat/builtin-value-methods`, and validate on GitHub Actions CI.
+**PASS** — All supported platforms (Windows MSVC, Windows MinGW, Linux GCC, Linux Clang, macOS Clang), sanitizers (ASan, UBSan, TSan), multi-threaded GC/VM stress tests, exact GC accounting checks, and all 17 VSS test suites pass with zero known critical or high-severity defects; PR #20 is ready for review.

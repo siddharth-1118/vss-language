@@ -29,4 +29,4 @@
 ## 3. ThreadSanitizer (`-fsanitize=thread`) Status
 
 - **WSL2 limitation:** Under WSL2 (`Ubuntu-22.04`), ThreadSanitizer (`-fsanitize=thread`) fails at process startup with `FATAL: ThreadSanitizer: unexpected memory mapping` due to WSL2 kernel ASLR layout. Per audit rules, WSL2 TSan failure is not counted as a race audit.
-- **Native Linux GitHub Actions CI (`ubuntu-latest`):** `.github/workflows/vss_ci.yml` builds and executes `c_gc_tsan` (`clang -std=c99 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_tsan -lm -lpthread && ./c_gc_tsan`). Results from the CI run will be recorded in `PR20_3_CROSS_PLATFORM_REPORT.md` once pushed and completed.
+- **Native Linux GitHub Actions CI (`ubuntu-latest`, Run `49710133538`):** Built and executed `c_gc_tsan` (`clang -std=c99 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_tsan -lm -lpthread && ./c_gc_tsan`). **PASS** — zero data races or ThreadSanitizer warnings across `test_multithreaded_independent_gc` (4 threads x 100 cycles) and `test_multithreaded_independent_vm` (4 threads x 5 VM runs).

@@ -15,14 +15,12 @@
 
 ---
 
-## 2. GitHub Actions CI Matrix (`.github/workflows/vss_ci.yml`)
+## 2. GitHub Actions CI Matrix (`.github/workflows/vss_ci.yml` — Run `49710133538`)
 
-Configured workflows on `push` / `pull_request`:
-- **Ubuntu (`ubuntu-latest`)**: GCC C99 (`-Wall -Wextra -Werror`), Clang C99 (`-Wall -Wextra -Werror`), Clang ASan+UBSan (`c_mem_asan`, `c_gc_asan`, `vss_asan`), Clang ThreadSanitizer (`c_gc_tsan`).
-- **macOS (`macos-latest`)**: Clang C99 (`-Wall -Wextra -Werror`) + C unit/GC/PQC tests + 17 VSS suites.
-- **Windows (`windows-latest`)**: MinGW GCC C99 (`-Wall -Wextra -Werror`) + C unit/GC/PQC tests + 17 VSS suites.
-
-*(CI status will be updated once the PR #20.3 commit is pushed and `gh run watch` completes.)*
+All three CI matrix runners completed and passed on commit `14c9af0169b`:
+- **Ubuntu (`ubuntu-latest`, 1m28s):** GCC C99 (`-Wall -Wextra -Werror`), Clang C99 (`-Wall -Wextra -Werror`), Clang ASan+UBSan (`c_mem_asan`, `c_gc_asan`, `vss_asan`), Clang ThreadSanitizer (`c_gc_tsan`), and 17 VSS suites — **PASS**.
+- **macOS (`macos-latest`, 17s):** Clang C99 (`-Wall -Wextra -Werror`), C unit/GC/PQC tests, and 17 VSS suites — **PASS**.
+- **Windows (`windows-latest`, 1m5s):** MinGW GCC C99 (`-Wall -Wextra -Werror`), C unit/GC/PQC tests, and 17 VSS suites — **PASS**.
 
 ---
 
