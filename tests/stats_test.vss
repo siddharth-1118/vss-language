@@ -1,0 +1,39 @@
+note Test for Stats package
+grab stats
+grab cli
+grab math
+
+make dataset becomes [10, 20, 30, 40, 50]
+
+make m becomes stats.mean(dataset)
+when m not_same_as 30
+    cli.error("Stats mean failed, expected 30, got: " + m)
+    __system_exit(1)
+finish
+
+make med becomes stats.median(dataset)
+when med not_same_as 30
+    cli.error("Stats median failed, expected 30, got: " + med)
+    __system_exit(1)
+finish
+
+make v becomes stats.variance(dataset)
+when v not_same_as 250
+    cli.error("Stats variance failed, expected 250, got: " + v)
+    __system_exit(1)
+finish
+
+make s becomes stats.std_dev(dataset)
+make s_round becomes math.floor(s)
+when s_round not_same_as 15
+    cli.error("Stats std_dev failed, got: " + s)
+    __system_exit(1)
+finish
+
+make pdf_val becomes stats.normal_pdf(30, 30, 10)
+when pdf_val below 0.03 or pdf_val above 0.05
+    cli.error("Stats normal_pdf failed, got: " + pdf_val)
+    __system_exit(1)
+finish
+
+cli.success("Stats package verified successfully!")

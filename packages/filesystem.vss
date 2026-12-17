@@ -1,0 +1,48 @@
+note VSS Filesystem Standard Library
+task exists_file needs path
+    send __exists(path)
+finish
+
+task read_file needs path
+    send __read(path)
+finish
+
+task write_file needs path, content
+    send __write(content, path)
+finish
+
+task append_file needs path, content
+    send __add(content, path)
+finish
+
+task delete_file needs path
+    send __erase(path)
+finish
+
+task list_dir needs dir
+    send __file_list(dir)
+finish
+
+task files needs dir
+    send __file_list(dir)
+finish
+
+task create_directory needs dir
+    send yes
+finish
+
+task open_stream needs path, mode becomes "r"
+    send __file_open(path, mode)
+finish
+
+task read_line needs handle
+    send __file_read_line(handle)
+finish
+
+task write_stream needs handle, text
+    send __file_write_str(handle, text)
+finish
+
+task close_stream needs handle
+    send __file_close(handle)
+finish

@@ -1,0 +1,17 @@
+name: VSS Feature Request
+description: Propose a language, stdlib, or tooling enhancement for VSS
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve and how should it work?
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Backward Compatibility Impact
+      description: Does this preserve existing VSS syntax and APIs?

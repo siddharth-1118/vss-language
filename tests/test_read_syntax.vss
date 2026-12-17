@@ -1,0 +1,3 @@
+note Test read file
+make content becomes read "user_data/pages/system_style.css"
+say "Read style length: " + (size of content)

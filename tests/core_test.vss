@@ -1,0 +1,28 @@
+note Core VSS Language Unit Test
+
+make x becomes 50
+make y becomes 25
+make total becomes x + y
+when total not_same_as 75
+    say "FAIL: Arithmetic total expected 75"
+    __system_exit(1)
+finish
+
+make items becomes ["Alpha", "Beta", "Gamma"]
+make items_count becomes size of items
+when items_count not_same_as 3
+    say "FAIL: Array size expected 3"
+    __system_exit(1)
+finish
+
+task multiply needs a, b
+    send a * b
+finish
+
+make prod becomes multiply(6, 7)
+when prod not_same_as 42
+    say "FAIL: Subroutine multiply expected 42"
+    __system_exit(1)
+finish
+
+say "PASS: Core VSS features verified."

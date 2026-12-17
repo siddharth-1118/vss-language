@@ -1,0 +1,28 @@
+note Test for DataFrame package
+grab dataframe
+grab cli
+
+make sample_csv becomes "name,age,salary\nAlice,30,70000\nBob,25,50000\nCharlie,35,90000"
+make df becomes dataframe.from_csv(sample_csv)
+
+make sp becomes dataframe.get_shape(df)
+when (sp item 0) not_same_as 3 or (sp item 1) not_same_as 3
+    cli.error("DataFrame shape failed")
+    __system_exit(1)
+finish
+
+make names becomes dataframe.column(df, "name")
+when (names item 0) not_same_as "Alice" or (names item 1) not_same_as "Bob"
+    cli.error("DataFrame column failed")
+    __system_exit(1)
+finish
+
+make filtered becomes dataframe.filter_rows(df, { row ->
+    send (row field "name") same_as "Bob"
+})
+when (filtered field "row_count") not_same_as 1
+    cli.error("DataFrame filter failed")
+    __system_exit(1)
+finish
+
+cli.success("DataFrame package verified successfully!")

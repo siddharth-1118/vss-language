@@ -1,0 +1,22 @@
+grab ffi
+grab buffer
+
+say "Loading WebView2Loader.dll..."
+make wv2 becomes ffi.open_lib("WebView2Loader.dll")
+say "WebView2Loader handle: " + wv2
+when wv2 same_as 0
+    say "FAIL: Could not load WebView2Loader.dll"
+finish
+
+make get_version_fn becomes ffi.lookup(wv2, "GetAvailableCoreWebView2BrowserVersionString")
+say "Function ptr: " + get_version_fn
+when get_version_fn same_as 0
+    say "FAIL: Could not find GetAvailableCoreWebView2BrowserVersionString"
+finish
+
+make ptr_buf becomes buffer.allocate(8)
+make hr becomes ffi.invoke(get_version_fn, "int", 0, ptr_buf)
+say "HRESULT: " + hr
+when hr same_as 0
+    say "SUCCESS: Chromium WebView2 Runtime detected successfully!"
+finish

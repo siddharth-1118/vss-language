@@ -1,0 +1,34 @@
+note VSS Go-Style Channel & Queue Package
+
+task create
+    make ch becomes map []
+    set ch field "head" becomes 0
+    set ch field "tail" becomes 0
+    send ch
+finish
+
+task push needs ch, val
+    make tail_idx becomes ch field "tail"
+    make key_name becomes "item_" + tail_idx
+    set ch field key_name becomes val
+    set ch field "tail" becomes tail_idx + 1
+finish
+
+task pop needs ch
+    make head_idx becomes ch field "head"
+    make tail_idx becomes ch field "tail"
+    when head_idx at_least tail_idx
+        send ""
+    finish
+    
+    make key_name becomes "item_" + head_idx
+    make val becomes ch field key_name
+    set ch field "head" becomes head_idx + 1
+    send val
+finish
+
+task count needs ch
+    make head_idx becomes ch field "head"
+    make tail_idx becomes ch field "tail"
+    send tail_idx + -head_idx
+finish

@@ -1,0 +1,81 @@
+note VSS Vault Standard Library - Protected Secret Manager
+note Prevents accidental API key leaks in logs, stdout, and git commits.
+
+grab filesystem
+grab json
+grab string
+grab crypto
+
+make vault_file becomes ".vss_vault"
+
+note Secret masking helper: masks keys e.g. "sk-1234567890abcdef" -> "sk-1...cdef"
+task mask needs secret_val
+    make str_len becomes string.length(secret_val)
+    when str_len below 8
+        send "********"
+    finish
+    
+    make head becomes string.substring(secret_val, 0, 4)
+    make start_idx becomes str_len + -4
+    make tail becomes string.substring(secret_val, start_idx, 4)
+    send head + "..." + tail
+finish
+
+note Store a secret in the vault
+task store needs key, val
+    make secrets becomes map []
+    when filesystem.exists_file(vault_file)
+        make content becomes filesystem.read_file(vault_file)
+        make clen becomes string.length(content)
+        when clen above 0
+            secrets becomes json.parse(content)
+        finish
+    finish
+
+    set secrets field key becomes val
+    filesystem.write_file(vault_file, json.stringify(secrets))
+    
+    make val_len becomes string.length(val)
+    make masked_val becomes "********"
+    when val_len at_least 8
+        make head becomes string.substring(val, 0, 4)
+        make start_idx becomes val_len + -4
+        make tail becomes string.substring(val, start_idx, 4)
+        make masked_val becomes head + "..." + tail
+    finish
+    
+    say "Vault: Secret '" + key + "' stored safely (" + masked_val + ")"
+finish
+
+note Get a secret from vault
+task get needs key
+    when filesystem.exists_file(vault_file)
+        make content becomes filesystem.read_file(vault_file)
+        make clen becomes string.length(content)
+        when clen above 0
+            make secrets becomes json.parse(content)
+            make val becomes secrets field key
+            when val same_as ""
+                say "Vault Warning: Secret key '" + key + "' not found."
+            finish
+            send val
+        finish
+    finish
+    say "Vault Warning: No .vss_vault file found."
+    send ""
+finish
+
+note Audit current workspace for unencrypted .env or hardcoded keys
+task audit
+    say "Vault Audit: Scanning workspace for secret leaks..."
+    make leak_found becomes no
+    
+    when filesystem.exists_file(".env")
+        say "WARNING: Plaintext '.env' file detected! Move secrets to '.vss_vault' using vault.store()."
+        make leak_found becomes yes
+    finish
+    
+    when leak_found same_as no
+        say "Vault Audit Passed: No plaintext secret leaks detected."
+    finish
+finish

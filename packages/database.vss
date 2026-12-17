@@ -1,0 +1,24 @@
+note VSS Database Standard Library
+task open needs filepath
+    send __db_open(filepath)
+finish
+
+task execute needs db, sql
+    send __db_execute(db, sql)
+finish
+
+task query needs db, sql
+    send __db_query(db, sql)
+finish
+
+task execute_params needs db, sql, params
+    send __db_execute_params(db, sql, params)
+finish
+
+task query_params needs db, sql, params
+    send __db_query_params(db, sql, params)
+finish
+
+task close needs db
+    send __db_close(db)
+finish

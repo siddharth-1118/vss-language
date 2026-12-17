@@ -1,0 +1,129 @@
+note ===============================================
+note VSS 3.4 Feature Test: Variadic Gather & Default Parameters
+note ===============================================
+
+note [1/4] Test Default Parameters
+task greet needs name becomes "World", greeting becomes "Hello"
+    send greeting + " " + name
+finish
+
+make g1 becomes greet()
+say "Default (both): " + g1
+when g1 not_same_as "Hello World"
+    say "FAIL: Expected 'Hello World'"
+    __system_exit(1)
+finish
+
+make g2 becomes greet("Alice")
+say "Default (one passed): " + g2
+when g2 not_same_as "Hello Alice"
+    say "FAIL: Expected 'Hello Alice'"
+    __system_exit(1)
+finish
+
+make g3 becomes greet("Bob", "Good morning")
+say "Default (both passed): " + g3
+when g3 not_same_as "Good morning Bob"
+    say "FAIL: Expected 'Good morning Bob'"
+    __system_exit(1)
+finish
+
+note [2/4] Test Variadic Arguments with 'gather'
+task sum_all needs gather nums
+    make total becomes 0
+    repeat each n in nums
+        total becomes total + n
+    finish
+    send total
+finish
+
+make s0 becomes sum_all()
+say "Gather empty: " + s0
+when s0 not_same_as 0
+    say "FAIL: sum_all() expected 0"
+    __system_exit(1)
+finish
+
+make s3 becomes sum_all(10, 20, 30)
+say "Gather 3 args: " + s3
+when s3 not_same_as 60
+    say "FAIL: sum_all(10, 20, 30) expected 60"
+    __system_exit(1)
+finish
+
+make s5 becomes sum_all(1, 2, 3, 4, 5)
+say "Gather 5 args: " + s5
+when s5 not_same_as 15
+    say "FAIL: sum_all(1, 2, 3, 4, 5) expected 15"
+    __system_exit(1)
+finish
+
+note [3/4] Test Mixed Positional, Default, and Gather
+task log_event needs level, prefix becomes "SYS", gather details
+    make header becomes "[" + prefix + "] " + level + ": "
+    make info becomes ""
+    repeat each d in details
+        when info same_as ""
+            info becomes d
+        otherwise
+            info becomes info + "; " + d
+        finish
+    finish
+    send header + info
+finish
+
+make l1 becomes log_event("INFO")
+say "Log 1: " + l1
+when l1 not_same_as "[SYS] INFO: "
+    say "FAIL: Expected '[SYS] INFO: '"
+    __system_exit(1)
+finish
+
+make l2 becomes log_event("WARN", "CUSTOM")
+say "Log 2: " + l2
+when l2 not_same_as "[CUSTOM] WARN: "
+    say "FAIL: Expected '[CUSTOM] WARN: '"
+    __system_exit(1)
+finish
+
+make l3 becomes log_event("ERROR", "NET", "Connection reset", "Host 127.0.0.1", "Port 8080")
+say "Log 3: " + l3
+when l3 not_same_as "[NET] ERROR: Connection reset; Host 127.0.0.1; Port 8080"
+    say "FAIL: Unexpected mixed gather result"
+    __system_exit(1)
+finish
+
+note [4/4] Test Gather & Default in Object Constructor and Methods
+object Accumulator
+    task create needs initial_base becomes 100
+        mine.base becomes initial_base
+    finish
+
+    task add_many needs gather numbers
+        make res becomes mine.base
+        repeat each n in numbers
+            res becomes res + n
+        finish
+        send res
+    finish
+finish
+
+make acc becomes Accumulator()
+make acc_total becomes acc.add_many(5, 10, 15)
+say "Accumulator total (default base 100): " + acc_total
+when acc_total not_same_as 130
+    say "FAIL: Accumulator expected 130"
+    __system_exit(1)
+finish
+
+make acc2 becomes Accumulator(500)
+make acc2_total becomes acc2.add_many(1, 2, 3, 4)
+say "Accumulator total (custom base 500): " + acc2_total
+when acc2_total not_same_as 510
+    say "FAIL: Accumulator expected 510"
+    __system_exit(1)
+finish
+
+say "==============================================="
+say "SUCCESS: All Variadic Gather & Default Tests Passed!"
+say "==============================================="

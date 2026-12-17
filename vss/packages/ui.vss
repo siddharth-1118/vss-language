@@ -1,0 +1,394 @@
+note VSS Native UI & Web Component System
+note Declarative, easy-to-understand UI and Styling Engine for VSS Language
+
+task _brace_open
+    make b becomes __buffer_alloc(1)
+    __buffer_set_u8(b, 0, 123)
+    send __buffer_to_string(b)
+finish
+
+task _brace_close
+    make b becomes __buffer_alloc(1)
+    __buffer_set_u8(b, 0, 125)
+    send __buffer_to_string(b)
+finish
+
+task css_rule needs selector, declarations
+    send selector + " " + _brace_open() + " " + declarations + " " + _brace_close() + " "
+finish
+
+object UIElement
+    field tag
+    field classes
+    field styles
+    field attributes
+    field children
+    field text_content
+
+    task create needs element_tag becomes "div"
+        mine.tag becomes element_tag
+        mine.classes becomes []
+        mine.styles becomes []
+        mine.attributes becomes []
+        mine.children becomes []
+        mine.text_content becomes ""
+    finish
+
+    task add_class needs class_name
+        put class_name into mine.classes
+        send mine
+    finish
+
+    task style needs prop, val
+        put prop + ": " + val + ";" into mine.styles
+        send mine
+    finish
+
+    task set_attr needs key, val
+        put key + "='" + val + "'" into mine.attributes
+        send mine
+    finish
+
+    task text needs content
+        mine.text_content becomes content
+        send mine
+    finish
+
+    task attach needs child
+        put child into mine.children
+        send mine
+    finish
+
+    task render
+        make class_str becomes ""
+        repeat each c in mine.classes
+            when class_str not_same_as ""
+                class_str becomes class_str + " "
+            finish
+            class_str becomes class_str + c
+        finish
+
+        make style_str becomes ""
+        repeat each s in mine.styles
+            style_str becomes style_str + s + " "
+        finish
+
+        make attr_str becomes ""
+        repeat each a in mine.attributes
+            attr_str becomes attr_str + " " + a
+        finish
+
+        when class_str not_same_as ""
+            attr_str becomes attr_str + " class='" + class_str + "'"
+        finish
+
+        when style_str not_same_as ""
+            attr_str becomes attr_str + " style='" + style_str + "'"
+        finish
+
+        when mine.tag same_as "input"
+            send "<input" + attr_str + "/>"
+        finish
+        when mine.tag same_as "img"
+            send "<img" + attr_str + "/>"
+        finish
+
+        make inner_html becomes mine.text_content
+        repeat each ch in mine.children
+            inner_html becomes inner_html + ch.render()
+        finish
+
+        send "<" + mine.tag + attr_str + ">" + inner_html + "</" + mine.tag + ">"
+    finish
+finish
+
+object UINavbar
+    field brand_title
+    field brand_url
+    field links
+
+    task create needs title becomes "VSS App", url becomes "#"
+        mine.brand_title becomes title
+        mine.brand_url becomes url
+        mine.links becomes []
+    finish
+
+    task add_link needs label, url becomes "#"
+        make l becomes UIElement("a")
+        l.add_class("vss-nav-link")
+        l.set_attr("href", url)
+        l.text(label)
+        put l into mine.links
+        send mine
+    finish
+
+    task render
+        make header_el becomes UIElement("header")
+        make box becomes UIElement("div")
+        box.add_class("vss-container")
+        make nav becomes UIElement("nav")
+        nav.add_class("vss-nav")
+
+        make brand becomes UIElement("a")
+        brand.add_class("vss-nav-brand")
+        brand.set_attr("href", mine.brand_url)
+        brand.text("✦ " + mine.brand_title)
+        nav.attach(brand)
+
+        make links_box becomes UIElement("div")
+        links_box.add_class("vss-nav-links")
+        repeat each l in mine.links
+            links_box.attach(l)
+        finish
+        nav.attach(links_box)
+        box.attach(nav)
+        header_el.attach(box)
+        send header_el.render()
+    finish
+finish
+
+object UIPage
+    field title
+    field theme
+    field elements
+    field custom_css
+
+    task create needs page_title becomes "VSS Website", page_theme becomes "dark"
+        mine.title becomes page_title
+        mine.theme becomes page_theme
+        mine.elements becomes []
+        mine.custom_css becomes ""
+    finish
+
+    task attach needs elem
+        put elem into mine.elements
+        send mine
+    finish
+
+    task add_css needs css_code
+        mine.custom_css becomes mine.custom_css + " " + css_code
+        send mine
+    finish
+
+    task render
+        make bg_col becomes "#0b0f19"
+        make text_col becomes "#f8fafc"
+        make card_bg becomes "#0f172a"
+        make border_col becomes "#334155"
+        make primary_col becomes "#38bdf8"
+        make accent_col becomes "#c084fc"
+
+        when mine.theme same_as "light"
+            bg_col becomes "#f8fafc"
+            text_col becomes "#0f172a"
+            card_bg becomes "#ffffff"
+            border_col becomes "#e2e8f0"
+            primary_col becomes "#0284c7"
+            accent_col becomes "#7c3aed"
+        finish
+
+        make base_css becomes ""
+        base_css becomes base_css + css_rule("*", "box-sizing: border-box; margin: 0; padding: 0;")
+        base_css becomes base_css + css_rule("body", "background: " + bg_col + "; color: " + text_col + "; font-family: 'Segoe UI', system-ui, sans-serif; line-height: 1.6;")
+        base_css becomes base_css + css_rule(".vss-container", "max-width: 1200px; margin: 0 auto; padding: 0 24px;")
+        base_css becomes base_css + css_rule(".vss-nav", "display: flex; justify-content: space-between; align-items: center; padding: 18px 0; border-bottom: 1px solid " + border_col + ";")
+        base_css becomes base_css + css_rule(".vss-nav-brand", "font-size: 20px; font-weight: 800; color: " + primary_col + "; text-decoration: none;")
+        base_css becomes base_css + css_rule(".vss-nav-links", "display: flex; gap: 20px; align-items: center;")
+        base_css becomes base_css + css_rule(".vss-nav-link", "color: #94a3b8; text-decoration: none; font-size: 14px; font-weight: 500;")
+        base_css becomes base_css + css_rule(".vss-hero", "padding: 80px 0 60px 0; text-align: center;")
+        base_css becomes base_css + css_rule(".vss-hero-title", "font-size: 46px; font-weight: 900; margin-bottom: 16px; color: " + primary_col + ";")
+        base_css becomes base_css + css_rule(".vss-hero-sub", "font-size: 18px; color: #94a3b8; max-width: 680px; margin: 0 auto 32px auto;")
+        base_css becomes base_css + css_rule(".vss-grid", "display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; margin: 40px 0;")
+        base_css becomes base_css + css_rule(".vss-card", "background: " + card_bg + "; border: 1px solid " + border_col + "; border-radius: 14px; padding: 26px; box-shadow: 0 4px 20px rgba(0,0,0,0.25);")
+        base_css becomes base_css + css_rule(".vss-card-title", "font-size: 20px; font-weight: 700; margin-bottom: 10px; color: " + text_col + ";")
+        base_css becomes base_css + css_rule(".vss-card-desc", "font-size: 14px; color: #94a3b8; line-height: 1.6;")
+        base_css becomes base_css + css_rule(".vss-btn", "display: inline-flex; align-items: center; justify-content: center; padding: 10px 22px; border-radius: 8px; font-weight: 600; font-size: 14px; text-decoration: none; cursor: pointer; border: none;")
+        base_css becomes base_css + css_rule(".vss-btn-primary", "background: " + primary_col + "; color: #0b0f19;")
+        base_css becomes base_css + css_rule(".vss-btn-secondary", "background: #1e293b; color: #f8fafc; border: 1px solid " + border_col + ";")
+        base_css becomes base_css + css_rule(".vss-btn-accent", "background: #1e1b4b; color: " + accent_col + "; border: 1px solid #818cf8;")
+        base_css becomes base_css + css_rule(".vss-badge", "display: inline-block; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; margin-bottom: 12px; background: rgba(56, 189, 248, 0.12); color: " + primary_col + "; border: 1px solid rgba(56, 189, 248, 0.25);")
+        base_css becomes base_css + css_rule(".vss-input", "width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid " + border_col + "; background: " + card_bg + "; color: " + text_col + "; font-size: 14px; outline: none; margin-bottom: 12px;")
+        base_css becomes base_css + css_rule(".vss-alert", "padding: 14px 18px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; font-weight: 500;")
+        base_css becomes base_css + css_rule(".vss-alert-info", "background: rgba(56, 189, 248, 0.15); color: " + primary_col + "; border: 1px solid rgba(56, 189, 248, 0.3);")
+        base_css becomes base_css + css_rule(".vss-alert-success", "background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3);")
+        base_css becomes base_css + css_rule(".vss-alert-warning", "background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3);")
+        base_css becomes base_css + css_rule(".vss-footer", "border-top: 1px solid " + border_col + "; padding: 40px 0; margin-top: 80px; text-align: center; color: #64748b; font-size: 13px;")
+
+        make html becomes "<!DOCTYPE html><html lang='en'><head>"
+        html becomes html + "<meta charset='UTF-8'>"
+        html becomes html + "<meta name='viewport' content='width=device-width, initial-scale=1.0'>"
+        html becomes html + "<title>" + mine.title + "</title>"
+        html becomes html + "<style>" + base_css + mine.custom_css + "</style>"
+        html becomes html + "</head><body>"
+
+        repeat each el in mine.elements
+            html becomes html + el.render()
+        finish
+
+        html becomes html + "</body></html>"
+        send html
+    finish
+
+    task save needs filepath
+        write mine.render() into filepath
+        send yes
+    finish
+finish
+
+task page needs title becomes "VSS Website", theme becomes "dark"
+    send UIPage(title, theme)
+finish
+
+task element needs tag becomes "div"
+    send UIElement(tag)
+finish
+
+task container
+    make el becomes UIElement("div")
+    el.add_class("vss-container")
+    send el
+finish
+
+task navbar needs brand_title becomes "VSS App", brand_url becomes "#"
+    send UINavbar(brand_title, brand_url)
+finish
+
+task hero needs title, subtitle, cta_text becomes "", cta_url becomes "#"
+    make hero_section becomes UIElement("section")
+    hero_section.add_class("vss-hero")
+
+    make box becomes UIElement("div")
+    box.add_class("vss-container")
+
+    make h1 becomes UIElement("h1")
+    h1.add_class("vss-hero-title")
+    h1.text(title)
+    box.attach(h1)
+
+    when subtitle not_same_as ""
+        make p becomes UIElement("p")
+        p.add_class("vss-hero-sub")
+        p.text(subtitle)
+        box.attach(p)
+    finish
+
+    when cta_text not_same_as ""
+        make btn becomes UIElement("a")
+        btn.add_class("vss-btn")
+        btn.add_class("vss-btn-primary")
+        btn.set_attr("href", cta_url)
+        btn.text(cta_text)
+        box.attach(btn)
+    finish
+
+    hero_section.attach(box)
+    send hero_section
+finish
+
+task grid
+    make g becomes UIElement("div")
+    g.add_class("vss-grid")
+    send g
+finish
+
+task card needs title, description, badge becomes ""
+    make c becomes UIElement("div")
+    c.add_class("vss-card")
+
+    when badge not_same_as ""
+        make b becomes UIElement("span")
+        b.add_class("vss-badge")
+        b.text(badge)
+        c.attach(b)
+    finish
+
+    make h3 becomes UIElement("h3")
+    h3.add_class("vss-card-title")
+    h3.text(title)
+    c.attach(h3)
+
+    make p becomes UIElement("p")
+    p.add_class("vss-card-desc")
+    p.text(description)
+    c.attach(p)
+
+    send c
+finish
+
+task button needs label, url becomes "#", variant becomes "primary"
+    make btn becomes UIElement("a")
+    btn.add_class("vss-btn")
+    btn.add_class("vss-btn-" + variant)
+    btn.set_attr("href", url)
+    btn.text(label)
+    send btn
+finish
+
+task heading needs title, level becomes 2
+    make tag becomes "h2"
+    when level same_as 1
+        tag becomes "h1"
+    finish
+    when level same_as 3
+        tag becomes "h3"
+    finish
+    when level same_as 4
+        tag becomes "h4"
+    finish
+    make h becomes UIElement(tag)
+    h.text(title)
+    send h
+finish
+
+task paragraph needs content
+    make p becomes UIElement("p")
+    p.text(content)
+    send p
+finish
+
+task image needs src, alt becomes ""
+    make img becomes UIElement("img")
+    img.set_attr("src", src)
+    img.set_attr("alt", alt)
+    img.style("max-width", "100%")
+    img.style("border-radius", "8px")
+    send img
+finish
+
+task input needs name, placeholder becomes "", input_type becomes "text"
+    make inp becomes UIElement("input")
+    inp.add_class("vss-input")
+    inp.set_attr("type", input_type)
+    inp.set_attr("name", name)
+    when placeholder not_same_as ""
+        inp.set_attr("placeholder", placeholder)
+    finish
+    send inp
+finish
+
+task form needs action becomes "#", method becomes "POST"
+    make f becomes UIElement("form")
+    f.set_attr("action", action)
+    f.set_attr("method", method)
+    send f
+finish
+
+task alert needs message, variant becomes "info"
+    make al becomes UIElement("div")
+    al.add_class("vss-alert")
+    al.add_class("vss-alert-" + variant)
+    al.text(message)
+    send al
+finish
+
+task footer needs copyright_text becomes "Powered by VSS Language"
+    make f becomes UIElement("footer")
+    f.add_class("vss-footer")
+    make box becomes UIElement("div")
+    box.add_class("vss-container")
+    make p becomes UIElement("p")
+    p.text(copyright_text)
+    box.attach(p)
+    f.attach(box)
+    send f
+finish

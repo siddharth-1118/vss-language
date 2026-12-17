@@ -1,0 +1,27 @@
+note VSS CSV Package
+
+task parse needs content
+    grab string
+    send string.split(content, "\n")
+finish
+
+task stringify needs rows
+    grab string
+    send string.join(rows, "\n")
+finish
+
+task read_file needs path
+    grab filesystem
+    make res becomes []
+    when filesystem.exists_file(path)
+        make content becomes filesystem.read_file(path)
+        res becomes csv.parse(content)
+    finish
+    send res
+finish
+
+task write_file needs path, rows
+    grab filesystem
+    make content becomes csv.stringify(rows)
+    filesystem.write_file(path, content)
+finish

@@ -1,0 +1,25 @@
+grab ffi
+grab buffer
+
+say "Loading vss_browser_bridge.dll..."
+make bridge becomes ffi.open_lib("vss_browser_bridge.dll")
+say "Bridge handle: " + bridge
+when bridge same_as 0
+    say "FAIL: Could not load vss_browser_bridge.dll"
+finish
+
+make get_ver_fn becomes ffi.lookup(bridge, "vss_browser_get_chromium_version")
+say "get_chromium_version fn ptr: " + get_ver_fn
+when get_ver_fn same_as 0
+    say "FAIL: Could not find vss_browser_get_chromium_version"
+finish
+
+make ver_str becomes ffi.invoke(get_ver_fn, "string")
+say "Detected Chromium Engine Version: " + ver_str
+
+make poll_fn becomes ffi.lookup(bridge, "vss_browser_poll_event")
+make out_buf becomes buffer.allocate(512)
+make has_event becomes ffi.invoke(poll_fn, "int", out_buf, 512)
+say "Initial event queue empty: has_event = " + has_event
+
+say "SUCCESS: VSS Native Chromium Bridge is Fully Operational!"

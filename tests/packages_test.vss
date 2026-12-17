@@ -1,0 +1,35 @@
+note VSS Packages Unit Test
+
+grab csv
+grab cli
+grab yaml
+grab ui
+
+cli.info("Testing new VSS packages...")
+
+make csv_text becomes "Name,Age\nAlice,30\nBob,25"
+make parsed_rows becomes csv.parse(csv_text)
+make num_lines becomes __size(parsed_rows)
+
+when num_lines not_same_as 3
+    cli.error("CSV parse line count expected 3")
+    __system_exit(1)
+finish
+
+make yaml_text becomes "appName: VSS Engine\nversion: 3.3.3"
+make parsed_yaml becomes yaml.parse(yaml_text)
+make app_name becomes parsed_yaml field "appName"
+
+when app_name not_same_as "VSS Engine"
+    cli.error("YAML parse appName failed")
+    __system_exit(1)
+finish
+
+make test_ui becomes ui.page("Test UI", "dark")
+make rendered_ui becomes test_ui.render()
+when (size of rendered_ui) below 100
+    cli.error("UI package render failed")
+    __system_exit(1)
+finish
+
+cli.success("All new standard library packages verified!")

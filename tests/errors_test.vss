@@ -1,0 +1,33 @@
+note Test for Errors package
+grab errors
+grab cli
+
+make err1 becomes errors.value_error("Invalid parameter: age must be positive")
+when errors.is_error(err1) not_same_as yes
+    cli.error("is_error check failed")
+    __system_exit(1)
+finish
+
+when errors.is_error_type(err1, "ValueError") not_same_as yes
+    cli.error("is_error_type check failed")
+    __system_exit(1)
+finish
+
+when (err1 field "code") not_same_as 400
+    cli.error("Error code check failed")
+    __system_exit(1)
+finish
+
+make formatted becomes errors.to_string(err1)
+when (size of formatted) below 20
+    cli.error("Error to_string failed: " + formatted)
+    __system_exit(1)
+finish
+
+make net_err becomes errors.network_error("Connection refused")
+when errors.is_error_type(net_err, "NetworkError") not_same_as yes
+    cli.error("NetworkError check failed")
+    __system_exit(1)
+finish
+
+cli.success("Errors package verified successfully!")

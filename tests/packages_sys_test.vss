@@ -1,0 +1,61 @@
+note Test Suite for VSS Standard Packages: buffer, ffi, process, ipc
+
+grab buffer
+grab ffi
+grab process
+grab ipc
+
+say "=========================================="
+say "Testing 'buffer' Package Import..."
+say "=========================================="
+make b becomes buffer.from_text("VSS_CHROMIUM_READY")
+make b_len becomes buffer.length(b)
+say "Buffer length via package: " + b_len
+when b_len not_same_as 18
+    say "FAIL: buffer.length"
+finish
+
+make b_slice becomes buffer.slice(b, 4, 8)
+make slice_text becomes buffer.to_text(b_slice)
+say "Sliced buffer text: " + slice_text
+when slice_text not_same_as "CHROMIUM"
+    say "FAIL: buffer.slice"
+finish
+
+say "=========================================="
+say "Testing 'ffi' Package Import..."
+say "=========================================="
+make k32 becomes ffi.open_lib("kernel32.dll")
+make pid_fn becomes ffi.lookup(k32, "GetCurrentProcessId")
+make my_pid becomes ffi.invoke(pid_fn, "int")
+say "Current PID via ffi.invoke: " + my_pid
+when my_pid at_most 0
+    say "FAIL: ffi.invoke"
+finish
+ffi.close_lib(k32)
+
+say "=========================================="
+say "Testing 'ipc' Package Import..."
+say "=========================================="
+make chan becomes ipc.pipe_open()
+ipc.pipe_send(chan, "RENDER_FRAME_ACK")
+make msg_buf becomes ipc.pipe_receive(chan, 64)
+make msg_str becomes buffer.to_text(msg_buf)
+say "IPC roundtrip message: " + msg_str
+when msg_str not_same_as "RENDER_FRAME_ACK"
+    say "FAIL: ipc.pipe_receive"
+finish
+ipc.pipe_close(chan)
+
+say "=========================================="
+say "Testing 'process' Package Import..."
+say "=========================================="
+make exit_code becomes process.execute("cmd.exe /c exit 0")
+say "Process exit code: " + exit_code
+when exit_code not_same_as 0
+    say "FAIL: process.execute"
+finish
+
+say "=========================================="
+say "SUCCESS: All Standard Systems Packages Passed!"
+say "=========================================="

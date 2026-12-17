@@ -1,0 +1,145 @@
+note ===============================================
+note VSS 3.4 Slicing & Sequence Extension Unit Test
+note Testing: portion .. to, portion .. through, portion .. onward, rear, negative item
+note ===============================================
+
+say "[1/6] Testing List Portion Slicing..."
+make numbers becomes [10, 20, 30, 40, 50]
+
+note Portion 'to' (exclusive of upper bound: indices 1 to 3 -> items 20, 30)
+make mid_excl becomes numbers portion 1 to 3
+make sz_excl becomes size of mid_excl
+when sz_excl not_same_as 2
+    say "FAIL: numbers portion 1 to 3 expected size 2, got " + sz_excl
+    __system_exit(1)
+finish
+when (mid_excl item 0) not_same_as 20
+    say "FAIL: mid_excl item 0 expected 20"
+    __system_exit(1)
+finish
+when (mid_excl item 1) not_same_as 30
+    say "FAIL: mid_excl item 1 expected 30"
+    __system_exit(1)
+finish
+say "  portion 'to' (exclusive) verified."
+
+note Portion 'through' (inclusive of upper bound: indices 1 through 3 -> items 20, 30, 40)
+make mid_incl becomes numbers portion 1 through 3
+make sz_incl becomes size of mid_incl
+when sz_incl not_same_as 3
+    say "FAIL: numbers portion 1 through 3 expected size 3, got " + sz_incl
+    __system_exit(1)
+finish
+when (mid_incl item 2) not_same_as 40
+    say "FAIL: mid_incl item 2 expected 40"
+    __system_exit(1)
+finish
+say "  portion 'through' (inclusive) verified."
+
+note Portion 'onward' (from index 2 to end of list -> items 30, 40, 50)
+make tail_list becomes numbers portion 2 onward
+make sz_tail becomes size of tail_list
+when sz_tail not_same_as 3
+    say "FAIL: numbers portion 2 onward expected size 3, got " + sz_tail
+    __system_exit(1)
+finish
+when (tail_list item 0) not_same_as 30
+    say "FAIL: tail_list item 0 expected 30"
+    __system_exit(1)
+finish
+when (tail_list item 2) not_same_as 50
+    say "FAIL: tail_list item 2 expected 50"
+    __system_exit(1)
+finish
+say "  portion 'onward' (to end) verified."
+
+say "\n[2/6] Testing List Rear Access..."
+note 'rear 1' is the last item
+make last_item becomes numbers rear 1
+when last_item not_same_as 50
+    say "FAIL: numbers rear 1 expected 50, got " + last_item
+    __system_exit(1)
+finish
+
+note 'rear 2' is second from last item
+make second_last becomes numbers rear 2
+when second_last not_same_as 40
+    say "FAIL: numbers rear 2 expected 40, got " + second_last
+    __system_exit(1)
+finish
+say "  list 'rear' access verified."
+
+say "\n[3/6] Testing List Negative Item Indexing..."
+make neg_last becomes numbers item -1
+when neg_last not_same_as 50
+    say "FAIL: numbers item -1 expected 50, got " + neg_last
+    __system_exit(1)
+finish
+
+make neg_second becomes numbers item -2
+when neg_second not_same_as 40
+    say "FAIL: numbers item -2 expected 40, got " + neg_second
+    __system_exit(1)
+finish
+say "  list negative index access verified."
+
+say "\n[4/6] Testing String Portion Slicing..."
+make greeting becomes "VSS Language Engine"
+
+note Substring with portion 'to' (indices 0 to 3 -> "VSS")
+make lang_prefix becomes greeting portion 0 to 3
+when lang_prefix not_same_as "VSS"
+    say "FAIL: greeting portion 0 to 3 expected 'VSS', got '" + lang_prefix + "'"
+    __system_exit(1)
+finish
+
+note Substring with portion 'through' (indices 4 through 11 -> "Language")
+make lang_word becomes greeting portion 4 through 11
+when lang_word not_same_as "Language"
+    say "FAIL: greeting portion 4 through 11 expected 'Language', got '" + lang_word + "'"
+    __system_exit(1)
+finish
+
+note Substring with portion 'onward' (indices 13 onward -> "Engine")
+make engine_word becomes greeting portion 13 onward
+when engine_word not_same_as "Engine"
+    say "FAIL: greeting portion 13 onward expected 'Engine', got '" + engine_word + "'"
+    __system_exit(1)
+finish
+say "  string 'portion' slicing verified."
+
+say "\n[5/6] Testing String Rear Access & Negative Indexing..."
+make last_char becomes greeting rear 1
+when last_char not_same_as "e"
+    say "FAIL: greeting rear 1 expected 'e', got '" + last_char + "'"
+    __system_exit(1)
+finish
+
+make neg_char becomes greeting item -1
+when neg_char not_same_as "e"
+    say "FAIL: greeting item -1 expected 'e', got '" + neg_char + "'"
+    __system_exit(1)
+finish
+
+make first_word_last becomes (greeting portion 0 to 3) rear 1
+when first_word_last not_same_as "S"
+    say "FAIL: chained portion rear expected 'S', got '" + first_word_last + "'"
+    __system_exit(1)
+finish
+say "  string rear and negative indexing verified."
+
+say "\n[6/6] Testing Map with Comma Delimiters..."
+make config becomes map [
+    "host": "127.0.0.1",
+    "port": 8080,
+    "active": yes
+]
+when (config field "port") not_same_as 8080
+    say "FAIL: config port expected 8080"
+    __system_exit(1)
+finish
+say "  comma-separated map literal verified."
+
+say "\n==============================================="
+say "SUCCESS: All VSS 3.4 Slicing & Sequence Tests Passed!"
+say "==============================================="

@@ -1,0 +1,95 @@
+note VSS PQC Bridge: Local Post-Quantum Cryptography Microservice (No RSA / No ECC)
+note Any external application (Python, Go, Node.js, Java, Rust) can connect over localhost HTTP/JSON.
+grab net
+grab pqc
+grab json
+grab string
+grab crypto
+
+make port becomes 18443
+make max_requests becomes 10
+make args becomes __system_args()
+when size of args at_least 4
+    max_requests becomes json.parse(args item 3)
+finish
+
+task http_json needs code, text, obj
+    make body becomes json.stringify(obj)
+    make hdr becomes "HTTP/1.1 " + code + " " + text + "\r\nContent-Type: application/json\r\nContent-Length: " + string.length(body) + "\r\nConnection: close\r\n\r\n"
+    send hdr + body
+finish
+
+make srv becomes net.listen(port, 64)
+say "[VSS_PQC_BRIDGE] Listening on http://127.0.0.1:" + port
+
+make handled becomes 0
+during handled below max_requests
+    make cli becomes net.accept(srv)
+    when cli at_least 0
+        attempt
+            make raw becomes net.recv_data(cli, 16384)
+            when string.find(raw, "POST ") same_as 0
+                make parts becomes string.split(raw, "\r\n\r\n")
+                when (size of parts below 2) or (string.length(parts item 1) same_as 0)
+                    raw becomes raw + net.recv_data(cli, 16384)
+                finish
+            finish
+            make lines becomes string.split(raw, "\n")
+            make req_line becomes string.trim(lines item 0)
+            make tok becomes string.split(req_line, " ")
+            make method becomes tok item 0
+            make path becomes tok item 1
+            make body_parts becomes string.split(raw, "\r\n\r\n")
+            make body_str becomes "{}"
+            when size of body_parts at_least 2
+                when string.length(body_parts item 1) above 0
+                    body_str becomes body_parts item 1
+                finish
+            finish
+
+            when method same_as "GET" and path same_as "/health"
+                make h becomes map []
+                set h field "status" becomes "ok"
+                set h field "kem" becomes "ML-KEM-768 (FIPS 203)"
+                set h field "sig" becomes "FORS-WOTS+-SHAKE256"
+                set h field "aead" becomes "SHAKE256-CTR + HMAC-SHA3-256"
+                net.send_data(cli, http_json(200, "OK", h))
+            orwhen method same_as "POST" and path same_as "/kem/keygen"
+                net.send_data(cli, http_json(200, "OK", pqc.kem_keygen()))
+            orwhen method same_as "POST" and path same_as "/kem/encaps"
+                make req becomes json.parse(body_str)
+                net.send_data(cli, http_json(200, "OK", pqc.kem_encaps(req.public_key)))
+            orwhen method same_as "POST" and path same_as "/kem/decaps"
+                make req becomes json.parse(body_str)
+                make res becomes map []
+                set res field "shared_secret" becomes pqc.kem_decaps(req.ciphertext, req.secret_key)
+                net.send_data(cli, http_json(200, "OK", res))
+            orwhen method same_as "POST" and path same_as "/sign/keygen"
+                net.send_data(cli, http_json(200, "OK", pqc.sign_keygen()))
+            orwhen method same_as "POST" and path same_as "/sign"
+                make req becomes json.parse(body_str)
+                make res becomes map []
+                set res field "signature" becomes pqc.sign(req.message, req.secret_key)
+                net.send_data(cli, http_json(200, "OK", res))
+            orwhen method same_as "POST" and path same_as "/verify"
+                make req becomes json.parse(body_str)
+                make res becomes map []
+                set res field "valid" becomes pqc.verify(req.message, req.signature, req.public_key)
+                net.send_data(cli, http_json(200, "OK", res))
+            otherwise
+                make e becomes map []
+                set e field "error" becomes "Unknown endpoint"
+                net.send_data(cli, http_json(404, "Not Found", e))
+            finish
+        rescue err
+            make e becomes map []
+            set e field "error" becomes err
+            net.send_data(cli, http_json(400, "Bad Request", e))
+        finish
+        net.close(cli)
+        handled becomes handled + 1
+    finish
+finish
+
+net.close(srv)
+say "[VSS_PQC_BRIDGE] Stopped cleanly after " + handled + " requests."

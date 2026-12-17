@@ -1,0 +1,108 @@
+note VSS HTML & XML DOM Parser & Web Scraping Package
+note Lightweight DOM tokenization and element query engine
+
+grab string
+
+task create_node needs tag, attrs, text becomes "", children becomes []
+    make node becomes map []
+    set node field "tag" becomes tag
+    set node field "attrs" becomes attrs
+    set node field "text" becomes text
+    set node field "children" becomes children
+    send node
+finish
+
+task strip_tags needs html_content
+    make clean becomes ""
+    make inside_tag becomes no
+    make len becomes size of html_content
+    make i becomes 0
+    during i below len
+        make ch becomes string.substring(html_content, i, i + 1)
+        when ch same_as "<"
+            inside_tag becomes yes
+        orwhen ch same_as ">"
+            inside_tag becomes no
+        otherwise
+            when inside_tag same_as no
+                clean becomes clean + ch
+            finish
+        finish
+        i becomes i + 1
+    finish
+    send string.trim(clean)
+finish
+
+task extract_elements needs html_content, tag_name
+    make results becomes []
+    make open_tag becomes "<" + tag_name
+    make close_tag becomes "</" + tag_name + ">"
+    make content becomes html_content
+    
+    during string.find(content, open_tag) at_least 0
+        make start_idx becomes string.find(content, open_tag)
+        make rest becomes string.substring(content, start_idx, size of content)
+        make tag_close_bracket becomes string.find(rest, ">")
+        
+        when tag_close_bracket below 0
+            leave
+        finish
+        
+        make end_idx becomes string.find(rest, close_tag)
+        when end_idx below 0
+            leave
+        finish
+        
+        make inner_start becomes tag_close_bracket + 1
+        make inner_len becomes end_idx - inner_start
+        make inner becomes ""
+        when inner_len above 0
+            inner becomes string.substring(rest, inner_start, end_idx)
+        finish
+        
+        make tag_head becomes string.substring(rest, 0, tag_close_bracket)
+        make node becomes create_node(tag_name, map [], string.trim(inner), [])
+        
+        note Check for id attribute
+        make id_needle becomes "id=\""
+        make id_pos becomes string.find(tag_head, id_needle)
+        when id_pos at_least 0
+            make id_rest becomes string.substring(tag_head, id_pos + 4, size of tag_head)
+            make id_end becomes string.find(id_rest, "\"")
+            when id_end at_least 0
+                make id_val becomes string.substring(id_rest, 0, id_end)
+                set (node field "attrs") field "id" becomes id_val
+            finish
+        finish
+        
+        note Check for class attribute
+        make class_needle becomes "class=\""
+        make class_pos becomes string.find(tag_head, class_needle)
+        when class_pos at_least 0
+            make class_rest becomes string.substring(tag_head, class_pos + 7, size of tag_head)
+            make class_end becomes string.find(class_rest, "\"")
+            when class_end at_least 0
+                make class_val becomes string.substring(class_rest, 0, class_end)
+                set (node field "attrs") field "class" becomes class_val
+            finish
+        finish
+        
+        put node into results
+        
+        make advance becomes start_idx + end_idx + (size of close_tag)
+        when advance at_least (size of content)
+            leave
+        finish
+        content becomes string.substring(content, advance, size of content)
+    finish
+    
+    send results
+finish
+
+task find_by_tag needs html_content, tag_name
+    send extract_elements(html_content, tag_name)
+finish
+
+task inner_text needs node
+    send node field "text"
+finish

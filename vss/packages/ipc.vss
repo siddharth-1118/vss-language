@@ -1,0 +1,27 @@
+note VSS IPC and Anonymous Pipes Package for Browser Architecture
+
+task pipe_open
+    make handles becomes __pipe_create()
+    make channel becomes map []
+    set channel field "read_handle" becomes handles item 0
+    set channel field "write_handle" becomes handles item 1
+    send channel
+finish
+
+task pipe_send needs channel, payload
+    make wh becomes channel field "write_handle"
+    send __pipe_write(wh, payload)
+finish
+
+task pipe_receive needs channel, max_bytes becomes 4096
+    make rh becomes channel field "read_handle"
+    send __pipe_read(rh, max_bytes)
+finish
+
+task pipe_close needs channel
+    make rh becomes channel field "read_handle"
+    make wh becomes channel field "write_handle"
+    __pipe_close(rh)
+    __pipe_close(wh)
+    send yes
+finish

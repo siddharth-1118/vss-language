@@ -18,7 +18,6 @@ typedef struct {
 
 void vss_parser_init(VSS_Parser *parser, VSS_Lexer *lexer);
 void vss_parser_init_tokens(VSS_Parser *parser, const VSS_Token *tokens, size_t token_count);
-void vss_parser_set_diagnostics(VSS_Parser *parser, VSS_DiagList *diags);
 VSS_Block vss_parse_program(VSS_Parser *parser);
 
 #endif

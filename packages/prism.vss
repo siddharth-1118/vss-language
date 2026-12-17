@@ -2006,7 +2006,7 @@ task encode_avi_muxed needs frames, samples, sample_rate, fps, out_path
     note LIST movi at offset 306? Wait: 212 + 8 + 86 = 306, but 288 + 8 + 18 = 314! Let us place movi at 314
     make movi_off becomes 314
     _write_u32_le(buf, 216, 94)
-    _write_u32_le(buf, 16, hdrl_size + 8)
+    _write_u32_le(buf, 16, hdrl_size)
     _write_fourcc(buf, movi_off, 76, 73, 83, 84)
     _write_u32_le(buf, movi_off + 4, movi_payload)
     _write_fourcc(buf, movi_off + 8, 109, 111, 118, 105)
@@ -2496,7 +2496,23 @@ task decode_wav needs path
         raise "Not a valid WAV file"
     finish
     make sr becomes _read_u32_le(buf, 24)
-    make data_bytes becomes _read_u32_le(buf, 40)
+    make pos becomes 12
+    make data_off becomes -1
+    make data_bytes becomes 0
+    during pos below (sz - 8)
+        when __buffer_get_u8(buf, pos) same_as 100 and __buffer_get_u8(buf, pos + 1) same_as 97 and __buffer_get_u8(buf, pos + 2) same_as 116 and __buffer_get_u8(buf, pos + 3) same_as 97
+            data_bytes becomes _read_u32_le(buf, pos + 4)
+            data_off becomes pos + 8
+            leave
+        finish
+        pos becomes pos + 8 + _read_u32_le(buf, pos + 4)
+    finish
+    when data_off below 0
+        raise "WAV missing data chunk"
+    finish
+    when (data_off + data_bytes) above sz
+        data_bytes becomes sz - data_off
+    finish
     make n becomes __math_floor(data_bytes / 2)
     make samples becomes []
     make i becomes 0
@@ -2504,8 +2520,8 @@ task decode_wav needs path
     make hi_b becomes 0
     make v becomes 0
     during i below n
-        lo_b becomes __buffer_get_u8(buf, 44 + (i * 2))
-        hi_b becomes __buffer_get_u8(buf, 44 + (i * 2) + 1)
+        lo_b becomes __buffer_get_u8(buf, data_off + (i * 2))
+        hi_b becomes __buffer_get_u8(buf, data_off + (i * 2) + 1)
         v becomes lo_b + (hi_b * 256)
         when v above 32767
             v becomes v - 65536

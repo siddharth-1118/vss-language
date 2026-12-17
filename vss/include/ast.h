@@ -32,7 +32,11 @@ typedef enum {
     VSS_EXPR_PORTION,
     VSS_EXPR_REAR_ACCESS,
     VSS_EXPR_LIST_COMP,
-    VSS_EXPR_MAP_COMP
+    VSS_EXPR_MAP_COMP,
+    VSS_EXPR_CAST,
+    VSS_EXPR_TUPLE,
+    VSS_EXPR_BORROW,
+    VSS_EXPR_DEREF
 } VSS_ExprKind;
 
 
@@ -45,6 +49,7 @@ struct VSS_Expr {
     int token_id;
     int token_start_id;
     int token_end_id;
+    bool is_float_literal;
     union {
         double number;
         char *string;
@@ -115,6 +120,21 @@ struct VSS_Expr {
             VSS_Expr *collection;
             VSS_Expr *condition;
         } map_comp;
+        struct {
+            VSS_Expr *expr;
+            char *target_type;
+        } cast;
+        struct {
+            VSS_Expr **elements;
+            size_t count;
+        } tuple;
+        struct {
+            bool is_mut;
+            VSS_Expr *target;
+        } borrow;
+        struct {
+            VSS_Expr *target;
+        } deref;
     } as;
 };
 
@@ -148,8 +168,75 @@ typedef enum {
     VSS_STMT_FIELD,
     VSS_STMT_YIELD,
     VSS_STMT_UNPACK,
-    VSS_STMT_RAISE
+    VSS_STMT_RAISE,
+    VSS_STMT_DEREF_ASSIGN,
+    VSS_STMT_MATCH
 } VSS_StmtKind;
+
+typedef enum {
+    VSS_PAT_WILDCARD,
+    VSS_PAT_EXPR,
+    VSS_PAT_BIND,
+    VSS_PAT_TYPE,
+    VSS_PAT_RANGE,
+    VSS_PAT_LIST,
+    VSS_PAT_MAP,
+    VSS_PAT_OR
+} VSS_MatchPatternKind;
+
+typedef struct VSS_MatchPattern VSS_MatchPattern;
+
+struct VSS_MatchPattern {
+    VSS_MatchPatternKind kind;
+    int line;
+    int column;
+    union {
+        struct {
+            VSS_Expr *expr;
+        } expr_pat;
+        struct {
+            char *name;
+        } bind_pat;
+        struct {
+            char *bind_name;
+            char *type_name;
+        } type_pat;
+        struct {
+            VSS_Expr *start;
+            VSS_Expr *end;
+            bool is_inclusive;
+        } range_pat;
+        struct {
+            VSS_MatchPattern **elements;
+            size_t count;
+            bool has_gather;
+            size_t gather_index;
+            char *gather_name;
+        } list_pat;
+        struct {
+            char **keys;
+            VSS_MatchPattern **values;
+            size_t count;
+        } map_pat;
+        struct {
+            VSS_MatchPattern **alternatives;
+            size_t count;
+        } or_pat;
+    } as;
+};
+
+typedef struct {
+    VSS_MatchPattern *pattern;
+    VSS_Expr *guard;
+    VSS_Block block;
+} VSS_MatchArm;
+
+typedef struct {
+    char **names;
+    char **types;
+    size_t count;
+    size_t capacity;
+} VSS_PatternBindings;
 
 
 
@@ -163,6 +250,12 @@ typedef struct {
     VSS_Block block;
 } VSS_ChooseCase;
 
+typedef struct {
+    char *error_type;
+    char *problem_var;
+    VSS_Block body;
+} VSS_RescueClause;
+
 struct VSS_Stmt {
     VSS_StmtKind kind;
     int line;
@@ -171,6 +264,7 @@ struct VSS_Stmt {
     int token_id;
     int token_start_id;
     int token_end_id;
+    bool is_float_literal;
     union {
         struct {
             char *name;
@@ -216,6 +310,13 @@ struct VSS_Stmt {
         struct {
             char *name;
             char **params;
+            char **param_types;
+            char *return_type;
+            char **lifetime_params;
+            size_t lifetime_param_count;
+            char **where_lhs;
+            char **where_rhs;
+            size_t where_count;
             VSS_Expr **defaults;
             size_t param_count;
             size_t min_param_count;
@@ -229,12 +330,12 @@ struct VSS_Stmt {
         } send;
         struct {
             char *module_name;
+            char *alias;
         } grab;
         struct {
             VSS_Block try_body;
-            char *error_type;
-            char *problem_var;
-            VSS_Block rescue_body;
+            VSS_RescueClause *rescues;
+            size_t rescue_count;
             VSS_Block always_body;
         } attempt;
         struct {
@@ -243,6 +344,12 @@ struct VSS_Stmt {
             size_t case_count;
             VSS_Block otherwise_branch;
         } choose;
+        struct {
+            VSS_Expr *expr;
+            VSS_MatchArm *arms;
+            size_t arm_count;
+            VSS_Block otherwise_branch;
+        } match_stmt;
         struct {
             VSS_Expr *value;
             VSS_Expr *list;
@@ -280,6 +387,8 @@ struct VSS_Stmt {
         } choices_decl;
         struct {
             char *name;
+            char **lifetime_params;
+            size_t lifetime_param_count;
             struct VSS_Stmt **members;
             size_t member_count;
         } shape_decl;
@@ -300,6 +409,10 @@ struct VSS_Stmt {
             VSS_Expr *initializer;
             bool is_declaration;
         } unpack;
+        struct {
+            VSS_Expr *target;
+            VSS_Expr *value;
+        } deref_assign;
     } as;
 };
 
@@ -324,6 +437,10 @@ VSS_Expr *vss_expr_new_struct_literal(const char *name, char **keys, VSS_Expr **
 VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body, int line, int column);
 VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
 VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
+VSS_Expr *vss_expr_new_cast(VSS_Expr *expr, const char *target_type, int line, int column);
+VSS_Expr *vss_expr_new_tuple(VSS_Expr **elements, size_t count, int line, int column);
+VSS_Expr *vss_expr_new_borrow(bool is_mut, VSS_Expr *target, int line, int column);
+VSS_Expr *vss_expr_new_deref(VSS_Expr *target, int line, int column);
 
 void vss_expr_free(VSS_Expr *expr);
 
@@ -342,10 +459,25 @@ VSS_Stmt *vss_stmt_new_skip(int line, int column);
 VSS_Stmt *vss_stmt_new_task(const char *name, char **params, VSS_Expr **defaults, size_t param_count, size_t min_param_count, bool has_gather, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column);
+VSS_Stmt *vss_stmt_new_grab_aliased(const char *module_name, const char *alias, int line, int column);
 VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column);
 VSS_Stmt *vss_stmt_new_attempt_full(VSS_Block try_body, const char *error_type, const char *problem_var, VSS_Block rescue_body, VSS_Block always_body, int line, int column);
+VSS_Stmt *vss_stmt_new_attempt_clauses(VSS_Block try_body, VSS_RescueClause *rescues, size_t rescue_count, VSS_Block always_body, int line, int column);
 VSS_Stmt *vss_stmt_new_raise(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case_count, VSS_Block otherwise_branch, int line, int column);
+VSS_Stmt *vss_stmt_new_match(VSS_Expr *expr, VSS_MatchArm *arms, size_t arm_count, VSS_Block otherwise_branch, int line, int column);
+
+VSS_MatchPattern *vss_match_pattern_new_wildcard(int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_expr(VSS_Expr *expr, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_bind(const char *name, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_type(const char *bind_name, const char *type_name, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_range(VSS_Expr *start, VSS_Expr *end, bool is_inclusive, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_list(VSS_MatchPattern **elements, size_t count, bool has_gather, size_t gather_index, const char *gather_name, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_map(char **keys, VSS_MatchPattern **values, size_t count, int line, int column);
+VSS_MatchPattern *vss_match_pattern_new_or(VSS_MatchPattern **alternatives, size_t count, int line, int column);
+void vss_match_pattern_free(VSS_MatchPattern *pattern);
+void vss_match_pattern_collect_bindings(const VSS_MatchPattern *pattern, VSS_PatternBindings *out);
+void vss_pattern_bindings_free(VSS_PatternBindings *bindings);
 VSS_Stmt *vss_stmt_new_put(VSS_Expr *value, VSS_Expr *list, int line, int column);
 VSS_Stmt *vss_stmt_new_set_field(VSS_Expr *map, VSS_Expr *field, VSS_Expr *value, int line, int column);
 VSS_Stmt *vss_stmt_new_set_item(VSS_Expr *list, VSS_Expr *index, VSS_Expr *value, int line, int column);
@@ -359,6 +491,7 @@ VSS_Stmt *vss_stmt_new_shape(const char *name, VSS_Stmt **members, size_t member
 VSS_Stmt *vss_stmt_new_field(const char *name, const char *type_name, VSS_Expr *default_value, int line, int column);
 VSS_Stmt *vss_stmt_new_yield(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_unpack(char **names, size_t name_count, VSS_Expr *initializer, bool is_declaration, int line, int column);
+VSS_Stmt *vss_stmt_new_deref_assign(VSS_Expr *target, VSS_Expr *value, int line, int column);
 
 void vss_stmt_free(VSS_Stmt *stmt);
 void vss_block_free(VSS_Block block);

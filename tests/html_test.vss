@@ -1,0 +1,32 @@
+note Test for HTML package
+grab html
+grab cli
+
+make html_doc becomes "<div><h1 id=\"title\" class=\"header\">Welcome to VSS</h1><p class=\"desc\">Fast and simple language</p><p>Second paragraph</p></div>"
+
+make clean_text becomes html.strip_tags(html_doc)
+when clean_text not_same_as "Welcome to VSSFast and simple languageSecond paragraph"
+    cli.error("HTML strip_tags failed, got: " + clean_text)
+    __system_exit(1)
+finish
+
+make h1_list becomes html.find_by_tag(html_doc, "h1")
+when (size of h1_list) not_same_as 1
+    cli.error("HTML find_by_tag h1 failed")
+    __system_exit(1)
+finish
+
+make h1_elem becomes h1_list item 0
+make h1_text becomes html.inner_text(h1_elem)
+when h1_text not_same_as "Welcome to VSS"
+    cli.error("HTML inner_text failed, got: " + h1_text)
+    __system_exit(1)
+finish
+
+make p_list becomes html.find_by_tag(html_doc, "p")
+when (size of p_list) not_same_as 2
+    cli.error("HTML find_by_tag p count failed")
+    __system_exit(1)
+finish
+
+cli.success("HTML package verified successfully!")

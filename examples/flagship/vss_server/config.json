@@ -1,0 +1,5 @@
+{
+  "port": 18080,
+  "max_requests": 60,
+  "app_name": "VSS Concurrent HTTP Server"
+}

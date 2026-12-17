@@ -1,0 +1,22 @@
+note ===============================================
+note VSS Vault (Protected Secret Manager) Demo
+note ===============================================
+
+grab vault
+
+say "[1/3] Storing Sensitive API Keys in VSS Vault..."
+vault.store("OPENAI_KEY", "demo_openai_key_placeholder")
+vault.store("STRIPE_SECRET", "demo_stripe_key_placeholder")
+
+say "\n[2/3] Retrieving & Safely Masking Secrets..."
+make key becomes vault.get("OPENAI_KEY")
+make masked_key becomes vault.mask(key)
+say "Raw Secret Key: " + key
+say "Masked Log Display: " + masked_key
+
+say "\n[3/3] Running Workspace Vault Audit..."
+vault.audit()
+
+say "\n==============================================="
+say "SUCCESS: VSS Vault Protection Test Completed!"
+say "==============================================="

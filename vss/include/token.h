@@ -114,7 +114,11 @@ typedef enum {
     // VSS 3.4 Typed Exception & Cleanup Tokens
     VSS_TOKEN_RAISE,
     VSS_TOKEN_ALWAYS,
-    VSS_TOKEN_FINALLY
+    VSS_TOKEN_FINALLY,
+
+    // VSS Systems Type Syntax
+    VSS_TOKEN_SEMICOLON,
+    VSS_TOKEN_LIFETIME
 } VSS_TokenType;
 
 typedef struct {

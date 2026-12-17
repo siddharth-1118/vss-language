@@ -1,0 +1,29 @@
+profile systems
+
+shape Wrapper['a]
+    field r: view 'a i64
+finish
+
+task pick_first['a, 'b](a: view 'a i64, b: view 'b i64) -> view 'a i64
+    send a
+finish
+
+task pick_outlives['a, 'b](a: view 'a i64, b: view 'b i64) -> view 'a i64 where 'b: 'a
+    send b
+finish
+
+make n: i64 = 10
+make r1: view i64 = view n
+make r2: view i64 = view n
+say *r1 + *r2
+make w: edit i64 = edit n
+*w = 25
+
+make other: i64 = 99
+make chosen: view i64 = pick_first(view n, view other)
+other = 100
+say *chosen
+
+make box_ref: Wrapper = Wrapper { r: view n }
+say *box_ref.r
+n = 42

@@ -1,0 +1,120 @@
+note VSS Independent Proprietary Browser Core Architecture Package
+note Multi-process supervisor, tab manager, IPC coordination, and credential vault
+
+grab buffer
+grab ipc
+grab crypto
+
+object BrowserTab
+    field id
+    field url
+    field title
+    field is_loading
+    field channel
+    field history
+    field history_index
+
+    task create needs tab_id, initial_url becomes "about:blank"
+        mine.id becomes tab_id
+        mine.url becomes initial_url
+        mine.title becomes "New Tab"
+        mine.is_loading becomes yes
+        mine.channel becomes ipc.pipe_open()
+        mine.history becomes [initial_url]
+        mine.history_index becomes 0
+    finish
+
+    task navigate needs target_url
+        mine.url becomes target_url
+        mine.is_loading becomes yes
+        put target_url into mine.history
+        mine.history_index becomes (size of mine.history) - 1
+        note Signal renderer process across IPC pipe
+        ipc.pipe_send(mine.channel, "NAVIGATE:" + target_url)
+    finish
+
+    task on_title_received needs new_title
+        mine.title becomes new_title
+        mine.is_loading becomes no
+    finish
+
+    task close
+        ipc.pipe_close(mine.channel)
+        mine.is_loading becomes no
+        send yes
+    finish
+finish
+
+object TabManager
+    field tabs
+    field active_index
+    field next_id
+
+    task create
+        mine.tabs becomes []
+        mine.active_index becomes 0
+        mine.next_id becomes 1
+    finish
+
+    task open_tab needs url becomes "about:blank"
+        make tab becomes BrowserTab(mine.next_id, url)
+        mine.next_id becomes mine.next_id + 1
+        put tab into mine.tabs
+        mine.active_index becomes (size of mine.tabs) - 1
+        send tab
+    finish
+
+    task count
+        send size of mine.tabs
+    finish
+
+    task active_tab
+        when (size of mine.tabs) same_as 0
+            send empty
+        finish
+        send mine.tabs item mine.active_index
+    finish
+
+    task switch_to needs index
+        when index at_least 0 and index below (size of mine.tabs)
+            mine.active_index becomes index
+            send yes
+        finish
+        send no
+    finish
+finish
+
+object BrowserEngine
+    field tab_manager
+    field bookmarks
+    field history
+    field session_token
+
+    task create
+        mine.tab_manager becomes TabManager()
+        mine.bookmarks becomes []
+        mine.history becomes []
+        mine.session_token becomes crypto.sha256("VSS_BROWSER_SESSION_" + __time_now())
+    finish
+
+    task launch
+        make first_tab becomes mine.tab_manager.open_tab("https://vss-lang.org")
+        send first_tab
+    finish
+
+    task add_bookmark needs title, url
+        make bm becomes map []
+        set bm field "title" becomes title
+        set bm field "url" becomes url
+        put bm into mine.bookmarks
+        send yes
+    finish
+
+    task record_history needs url
+        make entry becomes map []
+        set entry field "url" becomes url
+        set entry field "timestamp" becomes __time_now()
+        put entry into mine.history
+        send yes
+    finish
+finish

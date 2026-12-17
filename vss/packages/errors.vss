@@ -1,0 +1,61 @@
+note VSS Typed Exception Hierarchy & Structured Error System
+note Standardized error records, types, and formatted representations
+
+task create_error needs name, message, code becomes 500
+    make err becomes map []
+    set err field "is_vss_error" becomes yes
+    set err field "name" becomes name
+    set err field "message" becomes message
+    set err field "code" becomes code
+    set err field "timestamp" becomes __time_now()
+    send err
+finish
+
+task to_string needs err
+    make n becomes err field "name"
+    make c becomes err field "code"
+    make m becomes err field "message"
+    send "[" + n + " (" + c + ")] " + m
+finish
+
+task is_error needs obj
+    when obj same_as empty
+        send no
+    finish
+    make flag becomes obj field "is_vss_error"
+    when flag same_as yes
+        send yes
+    finish
+    send no
+finish
+
+task is_error_type needs err, expected_name
+    when is_error(err) same_as no
+        send no
+    finish
+    send (err field "name") same_as expected_name
+finish
+
+task value_error needs msg, code becomes 400
+    send create_error("ValueError", msg, code)
+finish
+
+task type_error needs msg, code becomes 400
+    send create_error("TypeError", msg, code)
+finish
+
+task io_error needs msg, code becomes 500
+    send create_error("IOError", msg, code)
+finish
+
+task network_error needs msg, code becomes 502
+    send create_error("NetworkError", msg, code)
+finish
+
+task index_error needs msg, code becomes 404
+    send create_error("IndexError", msg, code)
+finish
+
+task key_error needs msg, code becomes 404
+    send create_error("KeyError", msg, code)
+finish

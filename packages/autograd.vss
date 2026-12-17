@@ -1,0 +1,131 @@
+note VSS Reverse-Mode Automatic Differentiation & Autograd DAG
+note Dynamic computational graph with reverse-mode backpropagation
+
+task create_node needs val, requires_grad, op_name, left_parent, right_parent
+    make node becomes map []
+    set node field "data" becomes val
+    set node field "grad" becomes 0.0
+    set node field "requires_grad" becomes requires_grad
+    set node field "op" becomes op_name
+    set node field "left" becomes left_parent
+    set node field "right" becomes right_parent
+    set node field "visited" becomes no
+    send node
+finish
+
+task variable needs val, requires_grad becomes yes
+    send create_node(val, requires_grad, "leaf", empty, empty)
+finish
+
+task node_add needs a, b
+    make val becomes (a field "data") + (b field "data")
+    make req becomes (a field "requires_grad") or (b field "requires_grad")
+    send create_node(val, req, "add", a, b)
+finish
+
+task node_sub needs a, b
+    make val becomes (a field "data") - (b field "data")
+    make req becomes (a field "requires_grad") or (b field "requires_grad")
+    send create_node(val, req, "sub", a, b)
+finish
+
+task node_mul needs a, b
+    make val becomes (a field "data") * (b field "data")
+    make req becomes (a field "requires_grad") or (b field "requires_grad")
+    send create_node(val, req, "mul", a, b)
+finish
+
+task node_relu needs a
+    make a_val becomes a field "data"
+    make val becomes a_val
+    when a_val below 0
+        val becomes 0
+    finish
+    send create_node(val, a field "requires_grad", "relu", a, empty)
+finish
+
+task build_topo needs node, topo_list
+    when node same_as empty
+        send empty
+    finish
+    when (node field "visited") same_as yes
+        send empty
+    finish
+    set node field "visited" becomes yes
+    
+    make left_node becomes node field "left"
+    when left_node not_same_as empty
+        build_topo(left_node, topo_list)
+    finish
+    make right_node becomes node field "right"
+    when right_node not_same_as empty
+        build_topo(right_node, topo_list)
+    finish
+    
+    put node into topo_list
+    send empty
+finish
+
+task step_backward needs node
+    make op becomes node field "op"
+    make out_grad becomes node field "grad"
+    
+    when op same_as "add"
+        make left becomes node field "left"
+        make right becomes node field "right"
+        when left not_same_as empty
+            set left field "grad" becomes (left field "grad") + out_grad
+        finish
+        when right not_same_as empty
+            set right field "grad" becomes (right field "grad") + out_grad
+        finish
+    finish
+    
+    when op same_as "sub"
+        make left becomes node field "left"
+        make right becomes node field "right"
+        when left not_same_as empty
+            set left field "grad" becomes (left field "grad") + out_grad
+        finish
+        when right not_same_as empty
+            set right field "grad" becomes (right field "grad") - out_grad
+        finish
+    finish
+    
+    when op same_as "mul"
+        make left becomes node field "left"
+        make right becomes node field "right"
+        when left not_same_as empty
+            make r_data becomes right field "data"
+            set left field "grad" becomes (left field "grad") + (out_grad * r_data)
+        finish
+        when right not_same_as empty
+            make l_data becomes left field "data"
+            set right field "grad" becomes (right field "grad") + (out_grad * l_data)
+        finish
+    finish
+    
+    when op same_as "relu"
+        make left becomes node field "left"
+        when left not_same_as empty
+            make l_data becomes left field "data"
+            when l_data above 0
+                set left field "grad" becomes (left field "grad") + out_grad
+            finish
+        finish
+    finish
+finish
+
+task backward needs root
+    set root field "grad" becomes 1.0
+    make topo becomes []
+    build_topo(root, topo)
+    
+    make total becomes size of topo
+    make idx becomes total - 1
+    during idx at_least 0
+        make curr_node becomes topo item idx
+        step_backward(curr_node)
+        idx becomes idx - 1
+    finish
+finish

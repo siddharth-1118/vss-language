@@ -1,0 +1,32 @@
+note VSS Crypto Standard Library (Quantum-Resistant SHA-3 + Legacy Hashes)
+task md5 needs text
+    send __crypto_md5(text)
+finish
+
+task sha256 needs text
+    send __crypto_sha256(text)
+finish
+
+task sha3_256 needs text
+    send __crypto_sha3_256(text)
+finish
+
+task sha3_512 needs text
+    send __crypto_sha3_512(text)
+finish
+
+task random_hex needs byte_count becomes 32
+    send __crypto_random_hex(byte_count)
+finish
+
+task argon2id_hash needs password, m_cost becomes 19456, t_cost becomes 2, p_cost becomes 1
+    send __crypto_argon2id_hash(password, m_cost, t_cost, p_cost)
+finish
+
+task argon2id_verify needs password, phc_hash
+    send __crypto_argon2id_verify(password, phc_hash)
+finish
+
+task ct_equal needs a, b
+    send __crypto_ct_equal(a, b)
+finish

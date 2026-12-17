@@ -1,0 +1,51 @@
+note VSS CLI Utilities Package
+
+task color needs color_name, text
+    make prefix becomes ""
+    when color_name same_as "red"
+        prefix becomes "\033[31m"
+    orwhen color_name same_as "green"
+        prefix becomes "\033[32m"
+    orwhen color_name same_as "yellow"
+        prefix becomes "\033[33m"
+    orwhen color_name same_as "blue"
+        prefix becomes "\033[34m"
+    orwhen color_name same_as "cyan"
+        prefix becomes "\033[36m"
+    otherwise
+        prefix becomes "\033[0m"
+    finish
+    send prefix + text + "\033[0m"
+finish
+
+task info needs msg
+    say cli.color("cyan", "[INFO] ") + msg
+finish
+
+task success needs msg
+    say cli.color("green", "[SUCCESS] ") + msg
+finish
+
+task warning needs msg
+    say cli.color("yellow", "[WARNING] ") + msg
+finish
+
+task error needs msg
+    say cli.color("red", "[ERROR] ") + msg
+finish
+
+task progress needs current, total, width
+    make pct becomes (current * 100) / total
+    make filled becomes (current * width) / total
+    make bar becomes ""
+    make i becomes 0
+    during i below filled
+        bar becomes bar + "="
+        i becomes i + 1
+    finish
+    during i below width
+        bar becomes bar + "-"
+        i becomes i + 1
+    finish
+    say "[" + bar + "] " + pct + "%"
+finish

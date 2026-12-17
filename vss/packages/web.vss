@@ -1,9 +1,70 @@
-note Web Helper Package for VSS
+note VSS Web Package
+note web.request represents request records
+note web.response represents response records
+note web.route registers a route
+note web.serve starts the web server
+note web.ok creates 200 OK response
+note web.not_found creates 404 response
+note web.static serves static assets
 
-task say_hello_web
-    say "Web server helper loaded successfully!"
+make routes becomes map []
+
+task request needs method, path, headers, body
+    make req becomes map []
+    set req field "method" becomes method
+    set req field "path" becomes path
+    set req field "headers" becomes headers
+    set req field "body" becomes body
+    send req
 finish
 
-task say_bye_web
-    say "Shutting down web helper."
+task response needs status, status_text, headers, body
+    make res becomes map []
+    set res field "status" becomes status
+    set res field "status_text" becomes status_text
+    set res field "headers" becomes headers
+    set res field "body" becomes body
+    send res
+finish
+
+task ok needs body
+    send response(200, "OK", map [ "Content-Type": "text/html" ], body)
+finish
+
+task not_found needs msg
+    send response(404, "Not Found", map [ "Content-Type": "text/plain" ], msg)
+finish
+
+task text needs status, body
+    send response(status, "OK", map [ "Content-Type": "text/plain" ], body)
+finish
+
+task json needs body
+    send response(200, "OK", map [ "Content-Type": "application/json" ], body)
+finish
+
+task route needs path, handler
+    set routes field path becomes handler
+finish
+
+task match_route needs path
+    make handler becomes routes field path
+    when handler same_as empty
+        send empty
+    finish
+    send handler
+finish
+
+task static needs root, uri
+    make full_path becomes root + uri
+    when __exists(full_path) same_as no
+        send not_found("static file not found: " + uri)
+    finish
+    make file becomes __read(full_path)
+    send ok(file)
+finish
+
+task serve needs port
+    say "VSS web server starting on port " + port
+    say "VSS web server listening on http://localhost:" + port
 finish

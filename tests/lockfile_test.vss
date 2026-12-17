@@ -1,0 +1,28 @@
+note Test for Lockfile package
+grab lockfile
+grab cli
+
+make lock becomes lockfile.create_lockfile()
+
+make pkg_code becomes "task hello needs\nsend \"hello\"\nfinish"
+lockfile.add_entry(lock, "web", "1.0.0", pkg_code, ["filesystem"])
+
+make entry becomes lockfile.get_entry(lock, "web")
+when (entry field "version") not_same_as "1.0.0"
+    cli.error("Lockfile version check failed")
+    __system_exit(1)
+finish
+
+make ok_hash becomes lockfile.verify_entry(lock, "web", pkg_code)
+when ok_hash not_same_as yes
+    cli.error("Lockfile verify_entry check failed")
+    __system_exit(1)
+finish
+
+make bad_hash becomes lockfile.verify_entry(lock, "web", "tampered content")
+when bad_hash not_same_as no
+    cli.error("Lockfile tampered verification should fail")
+    __system_exit(1)
+finish
+
+cli.success("Lockfile package verified successfully!")

@@ -292,6 +292,15 @@ VSS_Token vss_lexer_next(VSS_Lexer *lexer) {
 
     switch (c) {
         case '"': return string(lexer);
+        case '\'':
+            if (is_name_start(peek_char(lexer))) {
+                advance_char(lexer);
+                while (!is_at_end(lexer) && is_name_part(peek_char(lexer))) {
+                    advance_char(lexer);
+                }
+                return make_token(lexer, VSS_TOKEN_LIFETIME);
+            }
+            return error_token(lexer, "Unexpected character \"'\".");
         case '+': return make_token(lexer, VSS_TOKEN_PLUS);
         case '-':
             if (peek_char(lexer) == '>') {
@@ -308,6 +317,7 @@ VSS_Token vss_lexer_next(VSS_Lexer *lexer) {
         case '}': return make_token(lexer, VSS_TOKEN_RIGHT_BRACE);
         case ',': return make_token(lexer, VSS_TOKEN_COMMA);
         case ':': return make_token(lexer, VSS_TOKEN_COLON);
+        case ';': return make_token(lexer, VSS_TOKEN_SEMICOLON);
         case '.': return make_token(lexer, VSS_TOKEN_DOT);
         case '(': return make_token(lexer, VSS_TOKEN_LEFT_PAREN);
         case ')': return make_token(lexer, VSS_TOKEN_RIGHT_PAREN);

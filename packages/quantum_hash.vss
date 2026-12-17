@@ -1,0 +1,30 @@
+note VSS QuantumShield — Standardized Hash & XOF Primitives (FIPS 180-4 & FIPS 202)
+note Clearly separates C99 hardware-speed primitives from Pure-VSS reference primitives.
+
+task sha256 needs text
+    send __crypto_sha256(text)
+finish
+
+task sha384 needs text
+    send __crypto_sha384(text)
+finish
+
+task sha512 needs text
+    send __crypto_sha512(text)
+finish
+
+task sha3_256 needs text
+    send __crypto_sha3_256(text)
+finish
+
+task sha3_512 needs text
+    send __crypto_sha3_512(text)
+finish
+
+task shake128 needs text, out_bytes becomes 32
+    send __crypto_shake128(text, out_bytes)
+finish
+
+task shake256 needs text, out_bytes becomes 32
+    send __crypto_shake256(text, out_bytes)
+finish

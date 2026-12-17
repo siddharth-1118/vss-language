@@ -1,0 +1,130 @@
+note Test Suite for VSS Contiguous Buffers, Dynamic FFI, and IPC Pipes
+
+say "=========================================="
+say "Testing VSS Contiguous Memory Buffers..."
+say "=========================================="
+
+make buf becomes __buffer_alloc(16)
+make sz becomes size of buf
+say "Buffer allocated size: " + sz
+when sz not_same_as 16
+    say "FAILED: buffer size mismatch"
+finish
+
+note Write and read uint8
+__buffer_set_u8(buf, 0, 65)
+__buffer_set_u8(buf, 1, 66)
+__buffer_set_u8(buf, 2, 67)
+__buffer_set_u8(buf, 3, 0)
+make b0 becomes __buffer_get_u8(buf, 0)
+make b1 becomes __buffer_get_u8(buf, 1)
+make b2 becomes __buffer_get_u8(buf, 2)
+say "Read u8 bytes: " + b0 + ", " + b1 + ", " + b2
+when b0 not_same_as 65 or b1 not_same_as 66 or b2 not_same_as 67
+    say "FAILED: u8 read/write mismatch"
+finish
+
+note Test item indexing and rear indexing on buffer
+make item_first becomes buf item 0
+make item_rear becomes buf rear 15
+say "Buffer item 0: " + item_first + ", rear 15: " + item_rear
+when item_first not_same_as 65
+    say "FAILED: buffer item indexing"
+finish
+
+note Write and read uint32
+__buffer_set_u32(buf, 4, 123456)
+make u32_val becomes __buffer_get_u32(buf, 4)
+say "Read u32 value: " + u32_val
+when u32_val not_same_as 123456
+    say "FAILED: u32 read/write mismatch"
+finish
+
+note Write and read f64
+__buffer_set_f64(buf, 8, 3.14159)
+make f64_val becomes __buffer_get_f64(buf, 8)
+say "Read f64 value: " + f64_val
+when f64_val below 3.14 or f64_val above 3.15
+    say "FAILED: f64 read/write mismatch"
+finish
+
+note Buffer slicing with portion
+make text_buf becomes __buffer_from_string("BrowserEngine")
+make text_slice becomes text_buf portion 0 to 7
+make slice_str becomes __buffer_to_string(text_slice)
+say "Buffer sliced to string: " + slice_str
+when slice_str not_same_as "Browser"
+    say "FAILED: buffer portion slice"
+finish
+
+say "Buffer tests PASSED."
+say ""
+
+say "=========================================="
+say "Testing VSS Dynamic C FFI..."
+say "=========================================="
+
+make kernel32 becomes __ffi_load("kernel32.dll")
+say "Loaded kernel32 handle: " + kernel32
+when kernel32 same_as 0
+    say "FAILED: Could not load kernel32.dll"
+finish
+
+make get_pid_fn becomes __ffi_find(kernel32, "GetCurrentProcessId")
+say "Found GetCurrentProcessId ptr: " + get_pid_fn
+when get_pid_fn same_as 0
+    say "FAILED: Could not find GetCurrentProcessId"
+finish
+
+make pid becomes __ffi_call(get_pid_fn, "int", [])
+say "Invoked GetCurrentProcessId FFI -> PID: " + pid
+when pid at_most 0
+    say "FAILED: Invalid PID from FFI"
+finish
+
+__ffi_close(kernel32)
+say "FFI tests PASSED."
+say ""
+
+say "=========================================="
+say "Testing VSS Anonymous Pipes IPC..."
+say "=========================================="
+
+make pipe_handles becomes __pipe_create()
+make read_h becomes pipe_handles item 0
+make write_h becomes pipe_handles item 1
+
+make msg becomes "IPC_SYNC_OK"
+make written becomes __pipe_write(write_h, msg)
+say "Wrote " + written + " bytes to pipe."
+
+make received_buf becomes __pipe_read(read_h, 32)
+make received_msg becomes __buffer_to_string(received_buf)
+say "Read back from pipe: " + received_msg
+when received_msg not_same_as "IPC_SYNC_OK"
+    say "FAILED: Pipe communication mismatch"
+finish
+
+__pipe_close(read_h)
+__pipe_close(write_h)
+say "IPC tests PASSED."
+say ""
+
+say "=========================================="
+say "Testing VSS Subprocess Spawning..."
+say "=========================================="
+
+make proc becomes __process_spawn("cmd.exe /c exit 42")
+say "Spawned process handle: " + proc
+make code becomes __process_wait(proc)
+say "Process wait exit code: " + code
+when code not_same_as 42
+    say "FAILED: Process exit code mismatch"
+finish
+
+say "Process tests PASSED."
+say ""
+
+say "=========================================="
+say "SUCCESS: All Buffer, FFI, and IPC Tests Passed!"
+say "=========================================="

@@ -1,0 +1,83 @@
+note Comprehensive New Features Verification Suite for VSS
+grab cli
+grab dataframe
+grab stats
+grab autograd
+grab errors
+grab html
+grab embeddings
+grab lockfile
+
+cli.info("Running All New VSS Feature Tests...")
+
+note 1. Test DataFrame
+make sample_csv becomes "name,age,salary\nAlice,30,70000\nBob,25,50000\nCharlie,35,90000"
+make df becomes dataframe.from_csv(sample_csv)
+make sp becomes dataframe.get_shape(df)
+when (sp item 0) not_same_as 3
+    cli.error("FAIL: DataFrame shape")
+    __system_exit(1)
+finish
+cli.success("1/7 DataFrame Package: PASSED")
+
+note 2. Test Stats
+make dataset becomes [10, 20, 30, 40, 50]
+make m becomes stats.mean(dataset)
+when m not_same_as 30
+    cli.error("FAIL: Stats mean")
+    __system_exit(1)
+finish
+cli.success("2/7 Statistics Package: PASSED")
+
+note 3. Test Autograd
+make x becomes autograd.variable(2.0)
+make w becomes autograd.variable(3.0)
+make b becomes autograd.variable(1.0)
+make y becomes autograd.node_add(autograd.node_mul(x, w), b)
+autograd.backward(y)
+when (x field "grad") not_same_as 3.0 or (w field "grad") not_same_as 2.0
+    cli.error("FAIL: Autograd backward")
+    __system_exit(1)
+finish
+cli.success("3/7 Autograd DAG Package: PASSED")
+
+note 4. Test Errors
+make err becomes errors.value_error("Invalid input")
+when errors.is_error_type(err, "ValueError") not_same_as yes
+    cli.error("FAIL: Errors is_error_type")
+    __system_exit(1)
+finish
+cli.success("4/7 Typed Errors Package: PASSED")
+
+note 5. Test HTML
+make doc becomes "<div><h1>Title</h1><p>Body</p></div>"
+make clean_txt becomes html.strip_tags(doc)
+when clean_txt not_same_as "TitleBody"
+    cli.error("FAIL: HTML strip_tags")
+    __system_exit(1)
+finish
+cli.success("5/7 HTML DOM Parser Package: PASSED")
+
+note 6. Test Embeddings
+make store becomes embeddings.create_store()
+embeddings.add_document(store, "docA", "AI in VSS", [1.0, 0.0])
+embeddings.add_document(store, "docB", "Web in VSS", [0.0, 1.0])
+make matches becomes embeddings.search(store, [0.99, 0.01], 1)
+make top becomes matches item 0
+when (top field "id") not_same_as "docA"
+    cli.error("FAIL: Embeddings search")
+    __system_exit(1)
+finish
+cli.success("6/7 Embeddings & RAG Package: PASSED")
+
+note 7. Test Lockfile
+make lock becomes lockfile.create_lockfile()
+lockfile.add_entry(lock, "core", "1.0.0", "task main needs send 1 finish")
+make ok_chk becomes lockfile.verify_entry(lock, "core", "task main needs send 1 finish")
+when ok_chk not_same_as yes
+    cli.error("FAIL: Lockfile verify")
+    __system_exit(1)
+finish
+cli.success("7/7 Lockfile & Security Package: PASSED")
+
+cli.success("ALL 7 NEW VSS CAPABILITIES PASSED 100% CLEANLY!")

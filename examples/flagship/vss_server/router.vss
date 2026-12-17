@@ -1,0 +1,62 @@
+note HTTP Router and Response Builder for VSS Server
+grab string
+grab json
+
+task build_response needs status_code, status_text, content_type, body
+    make blen becomes string.length(body)
+    make hdr becomes "HTTP/1.1 " + status_code + " " + status_text + "\r\n"
+    hdr becomes hdr + "Content-Type: " + content_type + "\r\n"
+    hdr becomes hdr + "Content-Length: " + blen + "\r\n"
+    hdr becomes hdr + "Connection: close\r\n\r\n"
+    send hdr + body
+finish
+
+task handle_http_request needs raw_req, app_name
+    when string.length(raw_req) same_as 0
+        send build_response(400, "Bad Request", "text/plain", "Empty request")
+    finish
+    make lines becomes string.split(raw_req, "\n")
+    when size of lines below 1
+        send build_response(400, "Bad Request", "text/plain", "Malformed request")
+    finish
+    make req_line becomes string.trim(lines item 0)
+    make parts becomes string.split(req_line, " ")
+    when size of parts below 2
+        send build_response(400, "Bad Request", "text/plain", "Invalid request line")
+    finish
+    make method becomes parts item 0
+    make path becomes parts item 1
+
+    when method same_as "GET" and path same_as "/"
+        send build_response(200, "OK", "text/html", "<h1>" + app_name + "</h1><p>Status: Online</p>")
+    finish
+    when method same_as "GET" and path same_as "/health"
+        make res becomes map []
+        set res field "status" becomes "ok"
+        set res field "server" becomes app_name
+        send build_response(200, "OK", "application/json", json.stringify(res))
+    finish
+    when method same_as "GET" and path same_as "/api/info"
+        make info becomes map []
+        set info field "name" becomes app_name
+        set info field "platform" becomes __system_platform()
+        set info field "time_ms" becomes __time_ms()
+        send build_response(200, "OK", "application/json", json.stringify(info))
+    finish
+    when method same_as "POST" and path same_as "/api/echo"
+        make body_parts becomes string.split(raw_req, "\r\n\r\n")
+        make body becomes ""
+        when size of body_parts at_least 2
+            body becomes body_parts item 1
+        finish
+        make echo_res becomes map []
+        set echo_res field "echo" becomes body
+        set echo_res field "length" becomes string.length(body)
+        send build_response(200, "OK", "application/json", json.stringify(echo_res))
+    finish
+
+    make err_map becomes map []
+    set err_map field "error" becomes "Not Found"
+    set err_map field "path" becomes path
+    send build_response(404, "Not Found", "application/json", json.stringify(err_map))
+finish

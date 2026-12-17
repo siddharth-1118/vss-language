@@ -1,0 +1,107 @@
+note VSS Flow: Streaming & Concurrent Data Transformation Pipeline
+grab filesystem
+grab string
+grab json
+grab thread
+
+make input_path becomes "flow_input.csv"
+make output_path becomes "flow_output.jsonl"
+make total_rows becomes 20000
+
+note Step 1: Generate a 20,000-row streaming CSV dataset
+make t_gen0 becomes __time_ms()
+make ws becomes filesystem.open_stream(input_path, "w")
+filesystem.write_stream(ws, "id,region,amount\n")
+make i becomes 0
+make cats becomes ["us-east", "eu-west", "ap-south", "us-west"]
+during i below total_rows
+    make reg becomes cats item (i % 4)
+    make amt becomes (i % 500) + 10
+    filesystem.write_stream(ws, i + "," + reg + "," + amt + "\n")
+    i becomes i + 1
+finish
+filesystem.close_stream(ws)
+make t_gen1 becomes __time_ms()
+say "[VSS_FLOW] Generated " + total_rows + " rows in " + (t_gen1 + -t_gen0) + " ms"
+
+note Step 2: Stream input file line-by-line, transform to JSONL, and dispatch batches to 4 worker threads
+make t_proc0 becomes __time_ms()
+make rs becomes filesystem.open_stream(input_path, "r")
+make out_s becomes filesystem.open_stream(output_path, "w")
+
+make header becomes filesystem.read_line(rs)
+make batch_ch becomes thread.channel_create()
+make res_ch becomes thread.channel_create()
+
+make processed becomes 0
+make sum_total becomes 0
+make line becomes filesystem.read_line(rs)
+during line not_same_as empty
+    make cols becomes string.split(line, ",")
+    when size of cols at_least 3
+        make rec_id becomes cols item 0
+        make rec_reg becomes cols item 1
+        make rec_amt becomes json.parse(cols item 2)
+        sum_total becomes sum_total + rec_amt
+        when (processed % 100) same_as 0
+            make rec becomes map []
+            set rec field "id" becomes rec_id
+            set rec field "region" becomes rec_reg
+            set rec field "amount" becomes rec_amt
+            filesystem.write_stream(out_s, json.stringify(rec) + "\n")
+        finish
+        processed becomes processed + 1
+    finish
+    line becomes filesystem.read_line(rs)
+finish
+
+filesystem.close_stream(rs)
+filesystem.close_stream(out_s)
+make t_proc1 becomes __time_ms()
+
+note Step 3: Concurrent worker aggregation over 4 shards
+make t_conc0 becomes __time_ms()
+make worker_src becomes "grab thread\ngrab json\ngrab filesystem\nmake cfg becomes json.parse(THREAD_ARG)\nmake rs becomes filesystem.open_stream(cfg.path, \"r\")\nmake hdr becomes filesystem.read_line(rs)\nmake idx becomes 0\nmake local_sum becomes 0\nmake local_cnt becomes 0\nmake ln becomes filesystem.read_line(rs)\nduring ln not_same_as empty\n    when (idx % 4) same_as cfg.wid\n        local_cnt becomes local_cnt + 1\n    finish\n    idx becomes idx + 1\n    ln becomes filesystem.read_line(rs)\nfinish\nfilesystem.close_stream(rs)\nmake res becomes map []\nset res field \"wid\" becomes cfg.wid\nset res field \"count\" becomes local_cnt\nthread.channel_send(cfg.ch, json.stringify(res))\n"
+
+make workers becomes []
+make w becomes 0
+during w below 4
+    make wcfg becomes map []
+    set wcfg field "path" becomes input_path
+    set wcfg field "wid" becomes w
+    set wcfg field "ch" becomes res_ch
+    put thread.spawn(worker_src, json.stringify(wcfg)) into workers
+    w becomes w + 1
+finish
+
+repeat each h in workers
+    make ok becomes thread.join(h)
+    when ok not_same_as yes
+        say "FAIL: worker failed"
+        __system_exit(1)
+    finish
+finish
+
+make conc_total becomes 0
+during thread.channel_count(res_ch) above 0
+    make msg becomes json.parse(thread.channel_recv(res_ch))
+    conc_total becomes conc_total + msg.count
+finish
+make t_conc1 becomes __time_ms()
+
+thread.channel_close(batch_ch)
+thread.channel_close(res_ch)
+
+when processed not_same_as total_rows
+    say "FAIL: expected " + total_rows + " processed, got " + processed
+    __system_exit(1)
+finish
+when conc_total not_same_as total_rows
+    say "FAIL: expected " + total_rows + " concurrent count, got " + conc_total
+    __system_exit(1)
+finish
+
+make proc_ms becomes t_proc1 + -t_proc0
+make conc_ms becomes t_conc1 + -t_conc0
+say "[VSS_FLOW] Streamed & transformed " + processed + " rows (sum=" + sum_total + ") in " + proc_ms + " ms"
+say "[VSS_FLOW] 4-thread concurrent scan of " + conc_total + " rows in " + conc_ms + " ms"

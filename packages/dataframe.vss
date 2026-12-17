@@ -1,0 +1,186 @@
+note VSS Tabular DataFrame & Series Engine
+note High-performance tabular data processing for VSS
+
+task create needs columns, rows
+    make df becomes map []
+    set df field "columns" becomes columns
+    set df field "rows" becomes rows
+    make row_count becomes size of rows
+    make col_count becomes size of columns
+    set df field "row_count" becomes row_count
+    set df field "col_count" becomes col_count
+    send df
+finish
+
+task from_csv needs csv_text
+    grab string
+    make clean_text becomes string.trim(csv_text)
+    make lines becomes string.split(clean_text, "\n")
+    make num_lines becomes size of lines
+    when num_lines same_as 0
+        send create([], [])
+    finish
+
+    make header_line becomes string.trim(lines item 0)
+    make raw_cols becomes string.split(header_line, ",")
+    make columns becomes []
+    repeat each c in raw_cols
+        put string.trim(c) into columns
+    finish
+
+    make rows becomes []
+    make idx becomes 1
+    during idx below num_lines
+        make line becomes string.trim(lines item idx)
+        when (size of line) above 0
+            make raw_fields becomes string.split(line, ",")
+            make row_map becomes map []
+            make col_idx becomes 0
+            make col_len becomes size of columns
+            repeat each field_val in raw_fields
+                when col_idx below col_len
+                    make col_name becomes columns item col_idx
+                    set row_map field col_name becomes string.trim(field_val)
+                    col_idx becomes col_idx + 1
+                finish
+            finish
+            put row_map into rows
+        finish
+        idx becomes idx + 1
+    finish
+
+    send create(columns, rows)
+finish
+
+task to_csv needs df
+    grab string
+    make cols becomes df field "columns"
+    make header becomes string.join(cols, ",")
+    make lines becomes [header]
+    make rows becomes df field "rows"
+    repeat each row in rows
+        make row_parts becomes []
+        repeat each c in cols
+            make val becomes row field c
+            when val same_as empty
+                val becomes ""
+            finish
+            put "" + val into row_parts
+        finish
+        put string.join(row_parts, ",") into lines
+    finish
+    send string.join(lines, "\n")
+finish
+
+task get_shape needs df
+    send [df field "row_count", df field "col_count"]
+finish
+
+task column needs df, col_name
+    make res becomes []
+    make rows becomes df field "rows"
+    repeat each row in rows
+        put row field col_name into res
+    finish
+    send res
+finish
+
+task select_cols needs df, col_names
+    make new_rows becomes []
+    make rows becomes df field "rows"
+    repeat each row in rows
+        make new_row becomes map []
+        repeat each c in col_names
+            set new_row field c becomes row field c
+        finish
+        put new_row into new_rows
+    finish
+    send create(col_names, new_rows)
+finish
+
+task filter_rows needs df, predicate
+    make new_rows becomes []
+    make rows becomes df field "rows"
+    repeat each row in rows
+        when predicate(row) same_as yes
+            put row into new_rows
+        finish
+    finish
+    send create(df field "columns", new_rows)
+finish
+
+task head needs df, n
+    make new_rows becomes []
+    make rows becomes df field "rows"
+    make total becomes size of rows
+    make idx becomes 0
+    during idx below n and idx below total
+        put rows item idx into new_rows
+        idx becomes idx + 1
+    finish
+    send create(df field "columns", new_rows)
+finish
+
+task sum_col needs df, col_name
+    make total becomes 0
+    make rows becomes df field "rows"
+    repeat each row in rows
+        make v becomes row field col_name
+        total becomes total + v
+    finish
+    send total
+finish
+
+task mean_col needs df, col_name
+    make rows becomes df field "rows"
+    make cnt becomes size of rows
+    when cnt same_as 0
+        send 0
+    finish
+    make s becomes sum_col(df, col_name)
+    send s / cnt
+finish
+
+task min_col needs df, col_name
+    make rows becomes df field "rows"
+    make cnt becomes size of rows
+    when cnt same_as 0
+        send empty
+    finish
+    make first_row becomes rows item 0
+    make min_val becomes first_row field col_name
+    repeat each row in rows
+        make v becomes row field col_name
+        when v below min_val
+            min_val becomes v
+        finish
+    finish
+    send min_val
+finish
+
+task max_col needs df, col_name
+    make rows becomes df field "rows"
+    make cnt becomes size of rows
+    when cnt same_as 0
+        send empty
+    finish
+    make first_row becomes rows item 0
+    make max_val becomes first_row field col_name
+    repeat each row in rows
+        make v becomes row field col_name
+        when v above max_val
+            max_val becomes v
+        finish
+    finish
+    send max_val
+finish
+
+task describe_col needs df, col_name
+    make res becomes map []
+    set res field "count" becomes df field "row_count"
+    set res field "sum" becomes sum_col(df, col_name)
+    set res field "mean" becomes mean_col(df, col_name)
+    set res field "min" becomes min_col(df, col_name)
+    set res field "max" becomes max_col(df, col_name)
+    send res
+finish

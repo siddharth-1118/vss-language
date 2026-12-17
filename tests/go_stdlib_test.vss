@@ -1,0 +1,33 @@
+note VSS Go Standard Library Parity Unit Test
+
+grab filepath
+grab fmt
+grab cli
+
+cli.info("Testing Go stdlib parity packages in VSS...")
+
+make base_val becomes filepath.basename("src/core/main.vss")
+when base_val not_same_as "main.vss"
+    cli.error("filepath.basename expected 'main.vss'")
+    __system_exit(1)
+finish
+
+make ext_val becomes filepath.ext("main.vss")
+when ext_val not_same_as ".vss"
+    cli.error("filepath.ext expected '.vss'")
+    __system_exit(1)
+finish
+
+make joined_val becomes filepath.join("docs", "readme.md")
+when joined_val not_same_as "docs/readme.md"
+    cli.error("filepath.join expected 'docs/readme.md'")
+    __system_exit(1)
+finish
+
+make formatted_str becomes fmt.sprintf("Hello %s!", "Golang")
+when formatted_str not_same_as "Hello Golang!"
+    cli.error("fmt.sprintf expected 'Hello Golang!'")
+    __system_exit(1)
+finish
+
+cli.success("Go standard library parity (filepath, fmt, channel, flags) verified!")

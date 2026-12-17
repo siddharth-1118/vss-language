@@ -1,0 +1,51 @@
+note VSS Go-Style Path & Filepath Package
+
+task basename needs path
+    grab string
+    make clean_path becomes string.replace(path, "\\", "/")
+    make parts becomes string.split(clean_path, "/")
+    make num_parts becomes __size(parts)
+    when num_parts below 1
+        send clean_path
+    finish
+    send parts item (num_parts + -1)
+finish
+
+task dirname needs path
+    grab string
+    make clean_path becomes string.replace(path, "\\", "/")
+    make parts becomes string.split(clean_path, "/")
+    make num_parts becomes __size(parts)
+    when num_parts below 2
+        send "."
+    finish
+    
+    make last_idx becomes num_parts + -1
+    make base_name becomes parts item last_idx
+    make base_len becomes string.length(base_name)
+    make full_len becomes string.length(clean_path)
+    make dir_len becomes full_len + -base_len + -1
+    when dir_len below 1
+        send "."
+    finish
+    send string.substring(clean_path, 0, dir_len)
+finish
+
+task ext needs path
+    grab string
+    make base becomes filepath.basename(path)
+    make parts becomes string.split(base, ".")
+    make num_parts becomes __size(parts)
+    when num_parts below 2
+        send ""
+    finish
+    make last_idx becomes num_parts + -1
+    send "." + (parts item last_idx)
+finish
+
+task join needs p1, p2
+    grab string
+    make clean1 becomes string.replace(p1, "\\", "/")
+    make clean2 becomes string.replace(p2, "\\", "/")
+    send clean1 + "/" + clean2
+finish

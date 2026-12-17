@@ -1,8 +1,32 @@
-keep sin = __math_sin
-keep cos = __math_cos
-keep tan = __math_tan
-keep sqrt = __math_sqrt
-keep log = __math_log
-keep ceil = __math_ceil
-keep floor = __math_floor
-keep pow = __math_pow
+note VSS Math Standard Library
+task sin needs x
+    send __math_sin(x)
+finish
+
+task cos needs x
+    send __math_cos(x)
+finish
+
+task tan needs x
+    send __math_tan(x)
+finish
+
+task sqrt needs x
+    send __math_sqrt(x)
+finish
+
+task log needs x
+    send __math_log(x)
+finish
+
+task ceil needs x
+    send __math_ceil(x)
+finish
+
+task floor needs x
+    send __math_floor(x)
+finish
+
+task pow needs base, exp
+    send __math_pow(base, exp)
+finish
