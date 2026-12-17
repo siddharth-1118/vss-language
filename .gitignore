@@ -16,8 +16,6 @@ vss/vss.exe
 # Generated HTML outputs
 *.html
 !examples/*.html
-!explorer/*.html
-!browser/*.html
 temp_serve.html
 
 # IDE configuration

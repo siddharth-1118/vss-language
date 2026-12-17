@@ -1,0 +1,64 @@
+grab ffi
+grab buffer
+grab math
+
+make lib becomes ffi.open_lib("scratch/ffi_test_lib.dll")
+make fn_add becomes ffi.lookup(lib, "add_doubles")
+make sum becomes ffi.invoke_typed(fn_add, "double", ["double", "double"], [1.5, 2.25])
+when sum not_same_as 3.75
+    say "FAIL add_doubles: " + sum
+    __system_exit(1)
+finish
+
+make buf becomes buffer.allocate(4)
+make fn_mix becomes ffi.lookup(lib, "mix_call")
+make res becomes ffi.invoke_typed(fn_mix, "double", ["int", "double", "string", "pointer", "double"], [10, 2.5, "hello", buf, 1.25])
+when res not_same_as 18.75
+    say "FAIL mix_call: " + res
+    __system_exit(1)
+finish
+when buffer.read_u8(buf, 0) not_same_as 104
+    say "FAIL buf[0]"
+    __system_exit(1)
+finish
+when buffer.read_u8(buf, 1) not_same_as 10
+    say "FAIL buf[1]"
+    __system_exit(1)
+finish
+
+ffi.close_lib(lib)
+
+note Test ucrtbase/msvcrt pow(2.0, 10.0)
+make crt becomes ffi.open_lib("ucrtbase.dll")
+make fn_pow becomes ffi.lookup(crt, "pow")
+make p becomes ffi.invoke_typed(fn_pow, "double", ["double", "double"], [2.0, 10.0])
+when p not_same_as 1024
+    say "FAIL pow: " + p
+    __system_exit(1)
+finish
+ffi.close_lib(crt)
+
+note Negative tests: null fn ptr, >6 args, null handle
+make caught_null becomes no
+attempt
+    ffi.invoke_typed(0, "int", [], [])
+rescue err
+    caught_null becomes yes
+finish
+when caught_null not_same_as yes
+    say "FAIL null fn ptr not caught"
+    __system_exit(1)
+finish
+
+make caught_arity becomes no
+attempt
+    ffi.invoke_typed(1, "int", [], [1, 2, 3, 4, 5, 6, 7])
+rescue err
+    caught_arity becomes yes
+finish
+when caught_arity not_same_as yes
+    say "FAIL >6 args not caught"
+    __system_exit(1)
+finish
+
+say "PASS: FFI ABI and negative tests verified!"

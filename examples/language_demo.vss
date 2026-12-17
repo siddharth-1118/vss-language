@@ -1,0 +1,70 @@
+note ===============================================
+note VSS (Very Simple Syntax) Comprehensive Test Suite
+note ===============================================
+
+say "[1/6] Testing Variables & Arithmetic..."
+make a becomes 10
+make b becomes 20
+make sum becomes a + b
+say "10 + 20 = " + sum
+
+keep greeting becomes "Hello"
+make full_greeting becomes greeting + ", VSS World!"
+say full_greeting
+
+say "\n[2/6] Testing Control Flow & Conditionals..."
+make score becomes 85
+when score at_least 90
+    say "Grade: A"
+orwhen score at_least 80
+    say "Grade: B"
+otherwise
+    say "Grade: C"
+finish
+
+say "\n[3/6] Testing Loops & Iteration..."
+say "Counting 1 to 3:"
+make count becomes 1
+repeat 3 times
+    say "  Iteration #" + count
+    make count becomes count + 1
+finish
+
+say "\n[4/6] Testing Lists & Maps..."
+make fruits becomes ["Apple", "Banana", "Cherry"]
+say "Fruit list size: " + size of fruits
+repeat each fruit in fruits
+    say "  Fruit: " + fruit
+finish
+
+make user becomes map [ "name": "Siddharth" "role": "Architect" ]
+say "User name: " + user.name
+
+say "\n[5/6] Testing Tasks & Subroutines..."
+task add_numbers needs x, y
+    send x + y
+finish
+
+make result becomes add_numbers(15, 27)
+say "15 + 27 = " + result
+
+say "\n[6/6] Testing Built-in Standard Libraries & Native Functions..."
+make sqrt_res becomes __math_sqrt(144)
+say "sqrt(144) = " + sqrt_res
+
+make upper_str becomes __string_upper("vss programming language")
+say "Upper: " + upper_str
+
+make platform_str becomes __system_platform()
+say "Platform: " + platform_str
+
+make hash_res becomes __crypto_sha256("VSS_3.3.3")
+say "SHA256 of 'VSS_3.3.3': " + hash_res
+
+make config becomes map [ "app": "VSS Engine" "version": "3.3.3" ]
+make json_str becomes __json_stringify(config)
+say "JSON Stringified: " + json_str
+
+say "\n==============================================="
+say "SUCCESS: All VSS Language Tests Completed!"
+say "==============================================="

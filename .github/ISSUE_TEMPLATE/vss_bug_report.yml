@@ -1,0 +1,26 @@
+name: VSS Bug Report
+description: Report a bug in the VSS compiler, VM, standard library, or CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of the bug and expected vs actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction (.vss)
+      render: vss
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VSS Version & Platform (`vss version`)
+      placeholder: "dev / Windows x64 / Linux x64"
+    validations:
+      required: true

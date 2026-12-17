@@ -1,0 +1,284 @@
+note Comprehensive Structural Pattern Matching Test Suite (match)
+
+grab cli
+
+cli.info("Running Structural Pattern Matching tests...")
+
+note 1. Literals, negative numbers, booleans, empty, and wildcard / otherwise
+task classify_lit needs v
+    match v
+        case 0 -> send "zero"
+        case -5 -> send "neg_five"
+        case "hello" -> send "greeting"
+        case yes -> send "bool_yes"
+        case no -> send "bool_no"
+        case empty -> send "is_empty"
+        case _ -> send "other"
+    finish
+finish
+
+when classify_lit(0) not_same_as "zero" or classify_lit(-5) not_same_as "neg_five"
+    cli.error("Literal number match failed")
+    __system_exit(1)
+finish
+when classify_lit("hello") not_same_as "greeting" or classify_lit(yes) not_same_as "bool_yes"
+    cli.error("Literal string/bool match failed")
+    __system_exit(1)
+finish
+when classify_lit(no) not_same_as "bool_no" or classify_lit(empty) not_same_as "is_empty"
+    cli.error("Literal no/empty match failed")
+    __system_exit(1)
+finish
+when classify_lit(999) not_same_as "other"
+    cli.error("Wildcard match failed")
+    __system_exit(1)
+finish
+
+note 2. OR patterns (values and destructuring with shared bindings)
+task http_category needs code
+    match code
+        case 200, 201, 204 -> send "success"
+        case 301, 302 -> send "redirect"
+        case 400, 401, 403, 404 -> send "client_err"
+        otherwise -> send "other"
+    finish
+finish
+
+when http_category(201) not_same_as "success" or http_category(404) not_same_as "client_err"
+    cli.error("OR literal pattern failed")
+    __system_exit(1)
+finish
+when http_category(500) not_same_as "other"
+    cli.error("OR literal otherwise failed")
+    __system_exit(1)
+finish
+
+task extract_msg needs payload
+    match payload
+        case ["ok", m], ["created", m] -> send "OK:" + m
+        case ["err", m] -> send "ERR:" + m
+        otherwise -> send "UNKNOWN"
+    finish
+finish
+
+when extract_msg(["created", "item1"]) not_same_as "OK:item1" or extract_msg(["err", "bad"]) not_same_as "ERR:bad"
+    cli.error("OR destructuring pattern failed")
+    __system_exit(1)
+finish
+
+note 3. Range patterns (through inclusive, to exclusive, negative, string, non-matching types)
+task grade_label needs score
+    match score
+        case -10 through -1 -> send "negative"
+        case 0 to 60 -> send "F"
+        case 60 through 79 -> send "C"
+        case 80 to 90 -> send "B"
+        case 90 through 100 -> send "A"
+        case "a" through "m" -> send "alpha_low"
+        otherwise -> send "out_of_range"
+    finish
+finish
+
+when grade_label(-3) not_same_as "negative" or grade_label(59) not_same_as "F" or grade_label(60) not_same_as "C"
+    cli.error("Range pattern lower/exclusive failed")
+    __system_exit(1)
+finish
+when grade_label(89) not_same_as "B" or grade_label(90) not_same_as "A" or grade_label(100) not_same_as "A"
+    cli.error("Range pattern inclusive upper failed")
+    __system_exit(1)
+finish
+when grade_label("cat") not_same_as "alpha_low" or grade_label(101) not_same_as "out_of_range"
+    cli.error("Range pattern string/fallthrough failed")
+    __system_exit(1)
+finish
+
+note 4. Type patterns (built-ins, objects with inheritance, enums, and anonymous :type)
+choices Color
+    Red
+    Green
+    Blue
+finish
+
+object Animal
+    field name
+    task create needs n
+        mine.name becomes n
+    finish
+finish
+
+object Dog extends Animal
+    field breed
+    task create needs n, b
+        parent.create(n)
+        mine.breed becomes b
+    finish
+finish
+
+task describe_value needs val
+    match val
+        case Color.Red -> send "exact_red"
+        case c: Color -> send "enum_color"
+        case d: Dog -> send "dog:" + d.name + ":" + d.breed
+        case a: Animal -> send "animal:" + a.name
+        case n: number when n above 10 -> send "big_num:" + n
+        case n: number -> send "num:" + n
+        case s: text -> send "text:" + s
+        case :boolean -> send "is_bool"
+        case :empty -> send "is_empty"
+        case xs: list -> send "list_len:" + (size of xs)
+        case mp: map -> send "map_len:" + (size of mp)
+        otherwise -> send "unknown"
+    finish
+finish
+
+make rex becomes Dog("Rex", "Husky")
+make cat becomes Animal("Whiskers")
+
+when describe_value(Color.Red) not_same_as "exact_red" or describe_value(Color.Blue) not_same_as "enum_color"
+    cli.error("Enum/choices pattern failed")
+    __system_exit(1)
+finish
+when describe_value(rex) not_same_as "dog:Rex:Husky" or describe_value(cat) not_same_as "animal:Whiskers"
+    cli.error("Object/class type pattern failed")
+    __system_exit(1)
+finish
+when describe_value(25) not_same_as "big_num:25" or describe_value(5) not_same_as "num:5"
+    cli.error("Number type/guard pattern failed")
+    __system_exit(1)
+finish
+when describe_value("abc") not_same_as "text:abc" or describe_value(yes) not_same_as "is_bool"
+    cli.error("Text/bool type pattern failed")
+    __system_exit(1)
+finish
+when describe_value(empty) not_same_as "is_empty"
+    cli.error("Empty type pattern failed")
+    __system_exit(1)
+finish
+when describe_value([1, 2, 3]) not_same_as "list_len:3" or describe_value(map ["a": 1]) not_same_as "map_len:1"
+    cli.error("List/map type pattern failed")
+    __system_exit(1)
+finish
+
+note 5. List destructuring with gather (prefix, middle, suffix, wildcard gather, nested)
+task analyze_list needs lst
+    match lst
+        case [] -> send "empty"
+        case [only] -> send "one:" + only
+        case [a, b] when a same_as b -> send "pair_equal:" + a
+        case [first, gather mid, last] -> send "ends:" + first + "-" + last + "|mid:" + (size of mid)
+        otherwise -> send "not_list"
+    finish
+finish
+
+when analyze_list([]) not_same_as "empty" or analyze_list([42]) not_same_as "one:42"
+    cli.error("Empty/singleton list pattern failed")
+    __system_exit(1)
+finish
+when analyze_list([7, 7]) not_same_as "pair_equal:7"
+    cli.error("Pair with guard pattern failed")
+    __system_exit(1)
+finish
+when analyze_list([10, 20, 30, 40]) not_same_as "ends:10-40|mid:2"
+    cli.error("Middle gather list pattern failed")
+    __system_exit(1)
+finish
+when analyze_list("not a list") not_same_as "not_list"
+    cli.error("Non-list fallthrough failed")
+    __system_exit(1)
+finish
+
+task head_tail_test needs xs
+    match xs
+        case [head, gather tail] -> send [head, tail]
+        otherwise -> send []
+    finish
+finish
+
+make ht becomes head_tail_test([1, 2, 3])
+when (ht item 0) not_same_as 1 or (size of (ht item 1)) not_same_as 2
+    cli.error("Head/tail gather pattern failed")
+    __system_exit(1)
+finish
+
+note 6. Map destructuring & nested patterns & parenthesized runtime expr
+make expected_role becomes "admin"
+task handle_event needs ev
+    match ev
+        case map ["type": "auth", "user": map ["name": uname, "role": (expected_role)]]
+            send "admin:" + uname
+        case map ["type": "auth", "user": map ["name": uname, "roles": [primary, gather _]]]
+            send "user:" + uname + ":" + primary
+        case map ["type": "batch", "items": [[x1, y1], [x2, y2]]] when (x1 + x2) above 5
+            send "batch:" + (y1 + y2)
+        case map []
+            send "generic_map"
+        otherwise
+            send "ignored"
+    finish
+finish
+
+make ev1 becomes map [
+    "type": "auth",
+    "user": map ["name": "Alice", "role": "admin", "extra": 123]
+]
+make ev2 becomes map [
+    "type": "auth",
+    "user": map ["name": "Bob", "roles": ["editor", "viewer"]]
+]
+make ev3 becomes map [
+    "type": "batch",
+    "items": [[3, 10], [4, 20]]
+]
+
+when handle_event(ev1) not_same_as "admin:Alice"
+    cli.error("Nested map + parenthesized expr pattern failed")
+    __system_exit(1)
+finish
+when handle_event(ev2) not_same_as "user:Bob:editor"
+    cli.error("Nested map + list gather _ pattern failed")
+    __system_exit(1)
+finish
+when handle_event(ev3) not_same_as "batch:30"
+    cli.error("Nested map + nested list + guard pattern failed")
+    __system_exit(1)
+finish
+when handle_event(map ["foo": 1]) not_same_as "generic_map"
+    cli.error("Empty map pattern failed")
+    __system_exit(1)
+finish
+
+note 7. Closure capture of bound pattern variable + multi-line arms + nested match
+task make_adder_from_match needs input
+    match input
+        case map ["base": b]
+            match b
+                case n: number
+                    send { x -> send x + n }
+                otherwise
+                    send { x -> send x }
+            finish
+        otherwise
+            send { x -> send x }
+    finish
+finish
+
+make add10 becomes make_adder_from_match(map ["base": 10])
+when add10(5) not_same_as 15
+    cli.error("Closure capture inside nested match failed")
+    __system_exit(1)
+finish
+
+note 8. Verify legacy choose still works identically
+make chosen becomes ""
+choose 2
+    case 1 -> chosen becomes "one"
+    case 2 -> chosen becomes "two"
+    otherwise
+        chosen becomes "other"
+finish
+when chosen not_same_as "two"
+    cli.error("Legacy choose statement regression")
+    __system_exit(1)
+finish
+
+cli.success("All structural pattern matching tests PASSED!")

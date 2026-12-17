@@ -1,0 +1,72 @@
+note VSS Build: Config-Driven Task Runner & Build Automation Utility
+grab json
+grab process
+
+make cfg_path becomes "tasks.json"
+when not exists cfg_path
+    cfg_path becomes "examples/flagship/vss_build/tasks.json"
+finish
+
+when not exists cfg_path
+    say "[VSS_BUILD] ERROR: tasks.json not found."
+    __system_exit(1)
+finish
+
+make cfg becomes json.parse(read cfg_path)
+make tasks_map becomes cfg.tasks
+make target_task becomes cfg.default
+
+make args becomes __system_args()
+when size of args at_least 4
+    target_task becomes args item 3
+finish
+
+make executed becomes map []
+make visiting becomes map []
+
+task run_task needs tname
+    when (tname in executed) same_as yes
+        send yes
+    finish
+    when (tname in visiting) same_as yes
+        say "[VSS_BUILD] ERROR: Cyclic dependency detected at task '" + tname + "'"
+        send no
+    finish
+    when (tname in tasks_map) not_same_as yes
+        say "[VSS_BUILD] ERROR: Unknown task '" + tname + "'"
+        send no
+    finish
+
+    set visiting field tname becomes yes
+    make tdef becomes tasks_map field tname
+    make deps becomes tdef.depends_on
+    repeat each dep in deps
+        make ok becomes run_task(dep)
+        when ok not_same_as yes
+            send no
+        finish
+    finish
+
+    make t0 becomes __time_ms()
+    say "[VSS_BUILD] Running '" + tname + "': " + tdef.description
+    make pid becomes process.spawn(tdef.cmd)
+    make code becomes process.wait(pid)
+    make dt becomes __time_ms() + -t0
+    when code not_same_as 0
+        say "[VSS_BUILD] FAILED '" + tname + "' (exit=" + code + ", " + dt + " ms)"
+        send no
+    finish
+    say "[VSS_BUILD] OK '" + tname + "' (" + dt + " ms)"
+    set visiting field tname becomes no
+    set executed field tname becomes yes
+    send yes
+finish
+
+make t_all0 becomes __time_ms()
+make ok becomes run_task(target_task)
+make t_all1 becomes __time_ms()
+when ok not_same_as yes
+    say "[VSS_BUILD] Build failed."
+    __system_exit(1)
+finish
+say "[VSS_BUILD] Target '" + target_task + "' succeeded in " + (t_all1 + -t_all0) + " ms"

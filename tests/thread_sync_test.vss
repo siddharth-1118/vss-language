@@ -1,0 +1,51 @@
+grab thread
+grab json
+
+make ch becomes thread.channel_create()
+make workers becomes []
+
+note Spawn 4 OS worker threads, each pushing 25 messages into the synchronized channel
+make worker_code becomes "grab thread\ngrab json\nmake cfg becomes json.parse(THREAD_ARG)\nmake ch_id becomes cfg.ch\nmake wid becomes cfg.id\nmake i becomes 0\nduring i below 25\n    thread.channel_send(ch_id, wid + \":\" + i)\n    i becomes i + 1\nfinish\n"
+
+make w becomes 0
+during w below 4
+    make cfg_map becomes map []
+    set cfg_map field "ch" becomes ch
+    set cfg_map field "id" becomes w
+    make arg becomes json.stringify(cfg_map)
+    make h becomes thread.spawn(worker_code, arg)
+    put h into workers
+    w becomes w + 1
+finish
+
+repeat each h in workers
+    make ok becomes thread.join(h)
+    when ok not_same_as yes
+        say "FAIL: worker thread failed"
+        __system_exit(1)
+    finish
+finish
+
+make total becomes thread.channel_count(ch)
+when total not_same_as 100
+    say "FAIL: expected 100 messages, got " + total
+    __system_exit(1)
+finish
+
+make drained becomes 0
+during thread.channel_count(ch) above 0
+    make msg becomes thread.channel_recv(ch)
+    when msg same_as empty
+        say "FAIL: unexpected empty recv"
+        __system_exit(1)
+    finish
+    drained becomes drained + 1
+finish
+
+when drained not_same_as 100
+    say "FAIL: expected 100 drained, got " + drained
+    __system_exit(1)
+finish
+
+thread.channel_close(ch)
+say "PASS: 4 OS worker threads + 100 synchronized channel messages verified!"

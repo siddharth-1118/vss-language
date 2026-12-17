@@ -1,0 +1,48 @@
+note Pure-VSS Post-Quantum Cryptography Verification & Cross-Interop Test
+grab pqc_pure
+grab pqc
+grab crypto
+
+make t0 becomes __time_ms()
+
+note 1. Pure-VSS FIPS 202 SHA3-256 official NIST vector
+make h0 becomes pqc_pure.sha3_256("")
+when h0 not_same_as "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    say "FAIL pure SHA3-256(''): " + h0
+    __system_exit(1)
+finish
+
+make h_abc_pure becomes pqc_pure.sha3_256("abc")
+make h_abc_c becomes crypto.sha3_256("abc")
+when h_abc_pure not_same_as h_abc_c
+    say "FAIL pure SHA3-256('abc') mismatch: " + h_abc_pure + " vs " + h_abc_c
+    __system_exit(1)
+finish
+say "PASS: Pure-VSS SHA3-256 matches NIST vector and C implementation"
+
+note 2. Pure-VSS FIPS 203 ML-KEM-768 keygen + encaps + decaps
+make kp becomes pqc_pure.kem_keygen()
+make enc becomes pqc_pure.kem_encaps(kp.public_key)
+make ss_pure becomes pqc_pure.kem_decaps(enc.ciphertext, kp.secret_key)
+when enc.shared_secret not_same_as ss_pure
+    say "FAIL pure ML-KEM-768 roundtrip"
+    __system_exit(1)
+finish
+say "PASS: Pure-VSS ML-KEM-768 keygen/encaps/decaps roundtrip"
+
+note 3. Cross-implementation interop: Pure-VSS <-> C99 FIPS 203
+make ss_c_dec becomes pqc.kem_decaps(enc.ciphertext, kp.secret_key)
+when ss_c_dec not_same_as enc.shared_secret
+    say "FAIL C decaps of Pure-VSS ciphertext"
+    __system_exit(1)
+finish
+
+make enc_c becomes pqc.kem_encaps(kp.public_key)
+make ss_pure_dec becomes pqc_pure.kem_decaps(enc_c.ciphertext, kp.secret_key)
+when ss_pure_dec not_same_as enc_c.shared_secret
+    say "FAIL Pure-VSS decaps of C ciphertext"
+    __system_exit(1)
+finish
+
+make dt becomes __time_ms() + -t0
+say "PASS: Pure-VSS <-> C99 ML-KEM-768 byte-for-byte interop verified in " + dt + " ms!"

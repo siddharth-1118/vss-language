@@ -1,0 +1,92 @@
+note VSS Prism Full Suite Verification:
+note   Muxed Audio+Video AVI + decode_avi + Resize/Crop/Flip/Trim/Reverse + PNG + Animated GIF89a + MP4 + Audio DSP
+
+grab "packages/prism"
+
+make w becomes 64
+make h becomes 48
+make num_frames becomes 6
+make frames becomes []
+make torus becomes prism.mesh_torus(1.2, 0.4, 10, 6)
+make light becomes [0.5, 0.9, -1.0]
+make cam_pos becomes [0, 0.4, 0]
+make cam_rot becomes [0.1, 0, 0]
+
+make i becomes 0
+make ren becomes empty
+make ang becomes 0
+during i below num_frames
+    ren becomes prism.Renderer3D(w, h, 55)
+    ren.fb.draw_gradient(10, 12, 36, 26, 14, 58)
+    ren.clear_depth()
+    ang becomes (i / num_frames) * 6.283185
+    ren.render_mesh_lit(torus, 0, 0, 4.4, ang * 0.8, ang, 0.2, cam_pos, cam_rot, light, 20, 0.7)
+    prism.fx_vignette(ren.fb, 0.4)
+    put ren.fb into frames
+    i becomes i + 1
+finish
+
+note 1. Audio synthesis + mixing + echo
+make tone_a becomes prism.synth_tone(440, 0.5, 8000, 0.4)
+make tone_b becomes prism.synth_square(220, 0.5, 8000, 0.25)
+make mixed becomes prism.audio_mix([tone_a, tone_b])
+make echoed becomes prism.audio_echo(mixed, 400, 0.35)
+make faded_audio becomes prism.fx_audio_fade(echoed, 0.05, 0.05, 8000)
+
+note 2. Muxed AVI (Video + Audio)
+make mux_path becomes "tests/_vss_muxed.avi"
+make mux_bytes becomes prism.encode_avi_muxed(frames, faded_audio, 8000, 12, mux_path)
+say "Muxed AVI exported: " + mux_bytes + " bytes"
+
+note 3. Demux/Decode AVI round-trip + Video Editing Filters + Text Overlay
+make decoded becomes prism.decode_avi(mux_path)
+when __size(decoded) not_same_as num_frames
+    raise "decode_avi frame count mismatch"
+finish
+make trimmed becomes prism.trim_frames(decoded, 1, 5)
+make reversed becomes prism.reverse_frames(trimmed)
+make scaled becomes prism.resize_frame(reversed item 0, 96, 72)
+make cropped becomes prism.crop_frame(scaled, 10, 10, 48, 36)
+make flipped becomes prism.flip_h(cropped)
+prism.draw_text(flipped, "VSS 3D", 4, 4, 1, 255, 255, 80)
+when flipped.width not_same_as 48 or flipped.height not_same_as 36
+    raise "Filter pipeline dimension mismatch"
+finish
+
+note 4. PNG Export & Decode Round-Trip
+make png_path becomes "tests/_vss_demo.png"
+make png_bytes becomes prism.encode_png(flipped, png_path)
+make png_dec becomes prism.decode_png(png_path)
+when png_dec.width not_same_as 48 or png_dec.height not_same_as 36
+    raise "decode_png dimension mismatch"
+finish
+say "PNG exported & decoded: " + png_bytes + " bytes"
+
+note 5. BMP & WAV Decode Round-Trip + Sobel Edge Detect + Sepia + Overlay
+make bmp_rt becomes "tests/_vss_rt.bmp"
+prism.encode_bmp(flipped, bmp_rt)
+make bmp_dec becomes prism.decode_bmp(bmp_rt)
+prism.fx_edge_detect(bmp_dec)
+make sepia_fr becomes flipped.clone()
+prism.fx_sepia(sepia_fr)
+prism.fx_overlay(sepia_fr, bmp_dec, 0, 0, 0.5)
+
+make wav_rt becomes "tests/_vss_rt.wav"
+prism.encode_wav(faded_audio, 8000, wav_rt)
+make wav_dec becomes prism.decode_wav(wav_rt)
+when (wav_dec field "sample_rate") not_same_as 8000 or __size(wav_dec field "samples") not_same_as __size(faded_audio)
+    raise "decode_wav mismatch"
+finish
+say "BMP & WAV decode round-trips OK"
+
+note 6. Animated GIF89a Export
+make gif_path becomes "tests/_vss_demo.gif"
+make gif_bytes becomes prism.encode_gif(reversed, 8, gif_path)
+say "Animated GIF89a exported: " + gif_bytes + " bytes"
+
+note 7. ISO BMFF MP4 Container Export
+make mp4_path becomes "tests/_vss_demo.mp4"
+make mp4_bytes becomes prism.encode_mp4(reversed, 12, mp4_path)
+say "MP4 exported: " + mp4_bytes + " bytes"
+
+say "ALL_VSS_FFMPEG_FULL_TESTS_PASSED"

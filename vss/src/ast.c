@@ -113,11 +113,13 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
                 case VSS_TOKEN_MINUS: res = lval - rval; break;
                 case VSS_TOKEN_STAR: res = lval * rval; break;
                 case VSS_TOKEN_SLASH: {
-                    if (rval != 0.0) res = lval / rval;
+                    if (rval == 0.0) goto no_fold;
+                    res = lval / rval;
                     break;
                 }
                 case VSS_TOKEN_PERCENT: {
-                    if (rval != 0.0) res = (double)((long)lval % (long)rval);
+                    if (rval == 0.0) goto no_fold;
+                    res = (double)((long long)lval % (long long)rval);
                     break;
                 }
                 case VSS_TOKEN_ABOVE: comp_res = lval > rval; is_comp = true; break;
@@ -355,7 +357,7 @@ VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body
     return expr;
 }
 
-VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
     VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_LIST_COMP;
@@ -363,14 +365,13 @@ VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, cons
         expr->column = column;
         expr->as.list_comp.expr = expr_node;
         expr->as.list_comp.var_name = safe_strdup(var_name);
-        expr->as.list_comp.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         expr->as.list_comp.collection = collection;
         expr->as.list_comp.condition = condition;
     }
     return expr;
 }
 
-VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
+VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column) {
     VSS_Expr *expr = alloc_expr();
     if (expr) {
         expr->kind = VSS_EXPR_MAP_COMP;
@@ -379,7 +380,6 @@ VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const 
         expr->as.map_comp.key_expr = key_expr;
         expr->as.map_comp.value_expr = value_expr;
         expr->as.map_comp.var_name = safe_strdup(var_name);
-        expr->as.map_comp.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         expr->as.map_comp.collection = collection;
         expr->as.map_comp.condition = condition;
     }
@@ -468,7 +468,6 @@ void vss_expr_free(VSS_Expr *expr) {
         case VSS_EXPR_LIST_COMP:
             vss_expr_free(expr->as.list_comp.expr);
             free(expr->as.list_comp.var_name);
-            if (expr->as.list_comp.val_var_name) free(expr->as.list_comp.val_var_name);
             vss_expr_free(expr->as.list_comp.collection);
             if (expr->as.list_comp.condition) vss_expr_free(expr->as.list_comp.condition);
             break;
@@ -476,12 +475,85 @@ void vss_expr_free(VSS_Expr *expr) {
             vss_expr_free(expr->as.map_comp.key_expr);
             vss_expr_free(expr->as.map_comp.value_expr);
             free(expr->as.map_comp.var_name);
-            if (expr->as.map_comp.val_var_name) free(expr->as.map_comp.val_var_name);
             vss_expr_free(expr->as.map_comp.collection);
             if (expr->as.map_comp.condition) vss_expr_free(expr->as.map_comp.condition);
             break;
+        case VSS_EXPR_CAST:
+            vss_expr_free(expr->as.cast.expr);
+            free(expr->as.cast.target_type);
+            break;
+        case VSS_EXPR_TUPLE:
+            for (size_t i = 0; i < expr->as.tuple.count; i++) {
+                vss_expr_free(expr->as.tuple.elements[i]);
+            }
+            free(expr->as.tuple.elements);
+            break;
+        case VSS_EXPR_BORROW:
+            vss_expr_free(expr->as.borrow.target);
+            break;
+        case VSS_EXPR_DEREF:
+            vss_expr_free(expr->as.deref.target);
+            break;
     }
     free(expr);
+}
+
+VSS_Expr *vss_expr_new_cast(VSS_Expr *expr, const char *target_type, int line, int column) {
+    VSS_Expr *e = alloc_expr();
+    if (e) {
+        e->kind = VSS_EXPR_CAST;
+        e->line = line;
+        e->column = column;
+        e->as.cast.expr = expr;
+        e->as.cast.target_type = safe_strdup(target_type);
+    } else {
+        vss_expr_free(expr);
+    }
+    return e;
+}
+
+VSS_Expr *vss_expr_new_tuple(VSS_Expr **elements, size_t count, int line, int column) {
+    VSS_Expr *e = alloc_expr();
+    if (e) {
+        e->kind = VSS_EXPR_TUPLE;
+        e->line = line;
+        e->column = column;
+        e->as.tuple.elements = elements;
+        e->as.tuple.count = count;
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            vss_expr_free(elements[i]);
+        }
+        free(elements);
+    }
+    return e;
+}
+
+VSS_Expr *vss_expr_new_borrow(bool is_mut, VSS_Expr *target, int line, int column) {
+    VSS_Expr *e = alloc_expr();
+    if (e) {
+        e->kind = VSS_EXPR_BORROW;
+        e->line = line;
+        e->column = column;
+        e->as.borrow.is_mut = is_mut;
+        e->as.borrow.target = target;
+    } else {
+        vss_expr_free(target);
+    }
+    return e;
+}
+
+VSS_Expr *vss_expr_new_deref(VSS_Expr *target, int line, int column) {
+    VSS_Expr *e = alloc_expr();
+    if (e) {
+        e->kind = VSS_EXPR_DEREF;
+        e->line = line;
+        e->column = column;
+        e->as.deref.target = target;
+    } else {
+        vss_expr_free(target);
+    }
+    return e;
 }
 
 VSS_Stmt *vss_stmt_new_make(const char *name, const char *type_name, VSS_Expr *initializer, int line, int column) {
@@ -572,14 +644,13 @@ VSS_Stmt *vss_stmt_new_repeat_range(const char *var_name, VSS_Expr *start, VSS_E
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Block body, int line, int column) {
+VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, VSS_Block body, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_REPEAT_EACH;
         stmt->line = line;
         stmt->column = column;
         stmt->as.repeat_each.var_name = safe_strdup(var_name);
-        stmt->as.repeat_each.val_var_name = val_var_name ? safe_strdup(val_var_name) : NULL;
         stmt->as.repeat_each.collection = collection;
         stmt->as.repeat_each.body = body;
     }
@@ -626,6 +697,13 @@ VSS_Stmt *vss_stmt_new_task(const char *name, char **params, VSS_Expr **defaults
         stmt->column = column;
         stmt->as.task.name = safe_strdup(name);
         stmt->as.task.params = params;
+        stmt->as.task.param_types = NULL;
+        stmt->as.task.return_type = NULL;
+        stmt->as.task.lifetime_params = NULL;
+        stmt->as.task.lifetime_param_count = 0;
+        stmt->as.task.where_lhs = NULL;
+        stmt->as.task.where_rhs = NULL;
+        stmt->as.task.where_count = 0;
         stmt->as.task.defaults = defaults;
         stmt->as.task.param_count = param_count;
         stmt->as.task.min_param_count = min_param_count;
@@ -648,26 +726,63 @@ VSS_Stmt *vss_stmt_new_send(VSS_Expr *expression, int line, int column) {
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
+VSS_Stmt *vss_stmt_new_grab_aliased(const char *module_name, const char *alias, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_GRAB;
         stmt->line = line;
         stmt->column = column;
         stmt->as.grab.module_name = safe_strdup(module_name);
+        stmt->as.grab.alias = (alias && alias[0] != '\0') ? safe_strdup(alias) : NULL;
     }
     return stmt;
 }
 
-VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column) {
+VSS_Stmt *vss_stmt_new_grab(const char *module_name, int line, int column) {
+    return vss_stmt_new_grab_aliased(module_name, NULL, line, column);
+}
+
+VSS_Stmt *vss_stmt_new_attempt_clauses(VSS_Block try_body, VSS_RescueClause *rescues, size_t rescue_count, VSS_Block always_body, int line, int column) {
     VSS_Stmt *stmt = alloc_stmt();
     if (stmt) {
         stmt->kind = VSS_STMT_ATTEMPT;
         stmt->line = line;
         stmt->column = column;
         stmt->as.attempt.try_body = try_body;
-        stmt->as.attempt.problem_var = safe_strdup(problem_var);
-        stmt->as.attempt.rescue_body = rescue_body;
+        stmt->as.attempt.rescues = rescues;
+        stmt->as.attempt.rescue_count = rescue_count;
+        stmt->as.attempt.always_body = always_body;
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_attempt_full(VSS_Block try_body, const char *error_type, const char *problem_var, VSS_Block rescue_body, VSS_Block always_body, int line, int column) {
+    VSS_RescueClause *clauses = NULL;
+    size_t count = 0;
+    if (problem_var != NULL) {
+        clauses = malloc(sizeof(VSS_RescueClause));
+        if (clauses) {
+            clauses[0].error_type = error_type ? safe_strdup(error_type) : NULL;
+            clauses[0].problem_var = safe_strdup(problem_var);
+            clauses[0].body = rescue_body;
+            count = 1;
+        }
+    }
+    return vss_stmt_new_attempt_clauses(try_body, clauses, count, always_body, line, column);
+}
+
+VSS_Stmt *vss_stmt_new_attempt(VSS_Block try_body, const char *problem_var, VSS_Block rescue_body, int line, int column) {
+    VSS_Block empty_always = {NULL, 0};
+    return vss_stmt_new_attempt_full(try_body, NULL, problem_var, rescue_body, empty_always, line, column);
+}
+
+VSS_Stmt *vss_stmt_new_raise(VSS_Expr *expression, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_RAISE;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.raise_stmt.expression = expression;
     }
     return stmt;
 }
@@ -682,6 +797,208 @@ VSS_Stmt *vss_stmt_new_choose(VSS_Expr *expr, VSS_ChooseCase *cases, size_t case
         stmt->as.choose.cases = cases;
         stmt->as.choose.case_count = case_count;
         stmt->as.choose.otherwise_branch = otherwise_branch;
+    }
+    return stmt;
+}
+
+static VSS_MatchPattern *alloc_pattern(VSS_MatchPatternKind kind, int line, int column) {
+    VSS_MatchPattern *p = calloc(1, sizeof(VSS_MatchPattern));
+    if (p) {
+        p->kind = kind;
+        p->line = line;
+        p->column = column;
+    }
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_wildcard(int line, int column) {
+    return alloc_pattern(VSS_PAT_WILDCARD, line, column);
+}
+
+VSS_MatchPattern *vss_match_pattern_new_expr(VSS_Expr *expr, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_EXPR, line, column);
+    if (p) p->as.expr_pat.expr = expr;
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_bind(const char *name, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_BIND, line, column);
+    if (p) p->as.bind_pat.name = safe_strdup(name);
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_type(const char *bind_name, const char *type_name, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_TYPE, line, column);
+    if (p) {
+        p->as.type_pat.bind_name = bind_name ? safe_strdup(bind_name) : NULL;
+        p->as.type_pat.type_name = safe_strdup(type_name);
+    }
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_range(VSS_Expr *start, VSS_Expr *end, bool is_inclusive, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_RANGE, line, column);
+    if (p) {
+        p->as.range_pat.start = start;
+        p->as.range_pat.end = end;
+        p->as.range_pat.is_inclusive = is_inclusive;
+    }
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_list(VSS_MatchPattern **elements, size_t count, bool has_gather, size_t gather_index, const char *gather_name, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_LIST, line, column);
+    if (p) {
+        p->as.list_pat.elements = elements;
+        p->as.list_pat.count = count;
+        p->as.list_pat.has_gather = has_gather;
+        p->as.list_pat.gather_index = gather_index;
+        p->as.list_pat.gather_name = gather_name ? safe_strdup(gather_name) : NULL;
+    }
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_map(char **keys, VSS_MatchPattern **values, size_t count, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_MAP, line, column);
+    if (p) {
+        p->as.map_pat.keys = keys;
+        p->as.map_pat.values = values;
+        p->as.map_pat.count = count;
+    }
+    return p;
+}
+
+VSS_MatchPattern *vss_match_pattern_new_or(VSS_MatchPattern **alternatives, size_t count, int line, int column) {
+    VSS_MatchPattern *p = alloc_pattern(VSS_PAT_OR, line, column);
+    if (p) {
+        p->as.or_pat.alternatives = alternatives;
+        p->as.or_pat.count = count;
+    }
+    return p;
+}
+
+void vss_match_pattern_free(VSS_MatchPattern *pattern) {
+    if (!pattern) return;
+    switch (pattern->kind) {
+        case VSS_PAT_WILDCARD:
+            break;
+        case VSS_PAT_EXPR:
+            vss_expr_free(pattern->as.expr_pat.expr);
+            break;
+        case VSS_PAT_BIND:
+            free(pattern->as.bind_pat.name);
+            break;
+        case VSS_PAT_TYPE:
+            if (pattern->as.type_pat.bind_name) free(pattern->as.type_pat.bind_name);
+            free(pattern->as.type_pat.type_name);
+            break;
+        case VSS_PAT_RANGE:
+            vss_expr_free(pattern->as.range_pat.start);
+            vss_expr_free(pattern->as.range_pat.end);
+            break;
+        case VSS_PAT_LIST:
+            for (size_t i = 0; i < pattern->as.list_pat.count; i++) {
+                vss_match_pattern_free(pattern->as.list_pat.elements[i]);
+            }
+            free(pattern->as.list_pat.elements);
+            if (pattern->as.list_pat.gather_name) free(pattern->as.list_pat.gather_name);
+            break;
+        case VSS_PAT_MAP:
+            for (size_t i = 0; i < pattern->as.map_pat.count; i++) {
+                free(pattern->as.map_pat.keys[i]);
+                vss_match_pattern_free(pattern->as.map_pat.values[i]);
+            }
+            free(pattern->as.map_pat.keys);
+            free(pattern->as.map_pat.values);
+            break;
+        case VSS_PAT_OR:
+            for (size_t i = 0; i < pattern->as.or_pat.count; i++) {
+                vss_match_pattern_free(pattern->as.or_pat.alternatives[i]);
+            }
+            free(pattern->as.or_pat.alternatives);
+            break;
+    }
+    free(pattern);
+}
+
+static void add_pattern_binding(VSS_PatternBindings *out, const char *name, const char *type_name) {
+    if (!out || !name || strcmp(name, "_") == 0) return;
+    for (size_t i = 0; i < out->count; i++) {
+        if (strcmp(out->names[i], name) == 0) {
+            return;
+        }
+    }
+    if (out->count >= out->capacity) {
+        size_t new_cap = out->capacity == 0 ? 8 : out->capacity * 2;
+        out->names = realloc(out->names, sizeof(char *) * new_cap);
+        out->types = realloc(out->types, sizeof(char *) * new_cap);
+        out->capacity = new_cap;
+    }
+    out->names[out->count] = safe_strdup(name);
+    out->types[out->count] = safe_strdup(type_name ? type_name : "any");
+    out->count++;
+}
+
+void vss_match_pattern_collect_bindings(const VSS_MatchPattern *pattern, VSS_PatternBindings *out) {
+    if (!pattern || !out) return;
+    switch (pattern->kind) {
+        case VSS_PAT_WILDCARD:
+        case VSS_PAT_EXPR:
+        case VSS_PAT_RANGE:
+            break;
+        case VSS_PAT_BIND:
+            add_pattern_binding(out, pattern->as.bind_pat.name, "any");
+            break;
+        case VSS_PAT_TYPE:
+            if (pattern->as.type_pat.bind_name) {
+                add_pattern_binding(out, pattern->as.type_pat.bind_name, pattern->as.type_pat.type_name);
+            }
+            break;
+        case VSS_PAT_LIST:
+            for (size_t i = 0; i < pattern->as.list_pat.count; i++) {
+                vss_match_pattern_collect_bindings(pattern->as.list_pat.elements[i], out);
+            }
+            if (pattern->as.list_pat.has_gather && pattern->as.list_pat.gather_name) {
+                add_pattern_binding(out, pattern->as.list_pat.gather_name, "list");
+            }
+            break;
+        case VSS_PAT_MAP:
+            for (size_t i = 0; i < pattern->as.map_pat.count; i++) {
+                vss_match_pattern_collect_bindings(pattern->as.map_pat.values[i], out);
+            }
+            break;
+        case VSS_PAT_OR:
+            for (size_t i = 0; i < pattern->as.or_pat.count; i++) {
+                vss_match_pattern_collect_bindings(pattern->as.or_pat.alternatives[i], out);
+            }
+            break;
+    }
+}
+
+void vss_pattern_bindings_free(VSS_PatternBindings *bindings) {
+    if (!bindings) return;
+    for (size_t i = 0; i < bindings->count; i++) {
+        free(bindings->names[i]);
+        free(bindings->types[i]);
+    }
+    free(bindings->names);
+    free(bindings->types);
+    bindings->names = NULL;
+    bindings->types = NULL;
+    bindings->count = 0;
+    bindings->capacity = 0;
+}
+
+VSS_Stmt *vss_stmt_new_match(VSS_Expr *expr, VSS_MatchArm *arms, size_t arm_count, VSS_Block otherwise_branch, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_MATCH;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.match_stmt.expr = expr;
+        stmt->as.match_stmt.arms = arms;
+        stmt->as.match_stmt.arm_count = arm_count;
+        stmt->as.match_stmt.otherwise_branch = otherwise_branch;
     }
     return stmt;
 }
@@ -804,7 +1121,6 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_REPEAT_EACH:
             free(stmt->as.repeat_each.var_name);
-            if (stmt->as.repeat_each.val_var_name) free(stmt->as.repeat_each.val_var_name);
             vss_expr_free(stmt->as.repeat_each.collection);
             vss_block_free(stmt->as.repeat_each.body);
             break;
@@ -819,11 +1135,34 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             free(stmt->as.task.name);
             for (size_t i = 0; i < stmt->as.task.param_count; i++) {
                 free(stmt->as.task.params[i]);
+                if (stmt->as.task.param_types && stmt->as.task.param_types[i]) {
+                    free(stmt->as.task.param_types[i]);
+                }
                 if (stmt->as.task.defaults && stmt->as.task.defaults[i]) {
                     vss_expr_free(stmt->as.task.defaults[i]);
                 }
             }
             free(stmt->as.task.params);
+            if (stmt->as.task.param_types) free(stmt->as.task.param_types);
+            if (stmt->as.task.return_type) free(stmt->as.task.return_type);
+            if (stmt->as.task.lifetime_params) {
+                for (size_t i = 0; i < stmt->as.task.lifetime_param_count; i++) {
+                    free(stmt->as.task.lifetime_params[i]);
+                }
+                free(stmt->as.task.lifetime_params);
+            }
+            if (stmt->as.task.where_lhs) {
+                for (size_t i = 0; i < stmt->as.task.where_count; i++) {
+                    free(stmt->as.task.where_lhs[i]);
+                }
+                free(stmt->as.task.where_lhs);
+            }
+            if (stmt->as.task.where_rhs) {
+                for (size_t i = 0; i < stmt->as.task.where_count; i++) {
+                    free(stmt->as.task.where_rhs[i]);
+                }
+                free(stmt->as.task.where_rhs);
+            }
             if (stmt->as.task.defaults) free(stmt->as.task.defaults);
             vss_block_free(stmt->as.task.body);
             break;
@@ -832,11 +1171,20 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_GRAB:
             free(stmt->as.grab.module_name);
+            free(stmt->as.grab.alias);
             break;
         case VSS_STMT_ATTEMPT:
             vss_block_free(stmt->as.attempt.try_body);
-            free(stmt->as.attempt.problem_var);
-            vss_block_free(stmt->as.attempt.rescue_body);
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                free(stmt->as.attempt.rescues[i].error_type);
+                free(stmt->as.attempt.rescues[i].problem_var);
+                vss_block_free(stmt->as.attempt.rescues[i].body);
+            }
+            free(stmt->as.attempt.rescues);
+            vss_block_free(stmt->as.attempt.always_body);
+            break;
+        case VSS_STMT_RAISE:
+            vss_expr_free(stmt->as.raise_stmt.expression);
             break;
         case VSS_STMT_CHOOSE:
             vss_expr_free(stmt->as.choose.expr);
@@ -846,6 +1194,18 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             }
             free(stmt->as.choose.cases);
             vss_block_free(stmt->as.choose.otherwise_branch);
+            break;
+        case VSS_STMT_MATCH:
+            vss_expr_free(stmt->as.match_stmt.expr);
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                vss_match_pattern_free(stmt->as.match_stmt.arms[i].pattern);
+                if (stmt->as.match_stmt.arms[i].guard) {
+                    vss_expr_free(stmt->as.match_stmt.arms[i].guard);
+                }
+                vss_block_free(stmt->as.match_stmt.arms[i].block);
+            }
+            free(stmt->as.match_stmt.arms);
+            vss_block_free(stmt->as.match_stmt.otherwise_branch);
             break;
         case VSS_STMT_PUT:
             vss_expr_free(stmt->as.put.value);
@@ -903,6 +1263,12 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             break;
         case VSS_STMT_SHAPE:
             free(stmt->as.shape_decl.name);
+            if (stmt->as.shape_decl.lifetime_params) {
+                for (size_t i = 0; i < stmt->as.shape_decl.lifetime_param_count; i++) {
+                    free(stmt->as.shape_decl.lifetime_params[i]);
+                }
+                free(stmt->as.shape_decl.lifetime_params);
+            }
             if (stmt->as.shape_decl.members) {
                 for (size_t i = 0; i < stmt->as.shape_decl.member_count; i++) {
                     vss_stmt_free(stmt->as.shape_decl.members[i]);
@@ -924,6 +1290,10 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             }
             free(stmt->as.unpack.names);
             vss_expr_free(stmt->as.unpack.initializer);
+            break;
+        case VSS_STMT_DEREF_ASSIGN:
+            vss_expr_free(stmt->as.deref_assign.target);
+            vss_expr_free(stmt->as.deref_assign.value);
             break;
     }
     free(stmt);
@@ -978,6 +1348,8 @@ VSS_Stmt *vss_stmt_new_shape(const char *name, VSS_Stmt **members, size_t member
         stmt->line = line;
         stmt->column = column;
         stmt->as.shape_decl.name = safe_strdup(name);
+        stmt->as.shape_decl.lifetime_params = NULL;
+        stmt->as.shape_decl.lifetime_param_count = 0;
         stmt->as.shape_decl.members = members;
         stmt->as.shape_decl.member_count = member_count;
     }
@@ -1018,6 +1390,21 @@ VSS_Stmt *vss_stmt_new_unpack(char **names, size_t name_count, VSS_Expr *initial
         stmt->as.unpack.name_count = name_count;
         stmt->as.unpack.initializer = initializer;
         stmt->as.unpack.is_declaration = is_declaration;
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_deref_assign(VSS_Expr *target, VSS_Expr *value, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_DEREF_ASSIGN;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.deref_assign.target = target;
+        stmt->as.deref_assign.value = value;
+    } else {
+        vss_expr_free(target);
+        vss_expr_free(value);
     }
     return stmt;
 }

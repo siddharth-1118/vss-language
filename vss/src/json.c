@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
+
+#define VSS_JSON_MAX_DEPTH 256
+static int g_json_parse_depth = 0;
 
 static char *json_strdup(const char *s) {
     if (!s) return NULL;
@@ -196,6 +200,11 @@ static VSS_Value parse_json_array(const char **p, bool *out_error, char **out_er
 }
 
 static VSS_Value parse_json_value(const char **p, bool *out_error, char **out_error_msg) {
+    if (g_json_parse_depth >= VSS_JSON_MAX_DEPTH) {
+        *out_error = true;
+        *out_error_msg = strdup("JSON maximum nesting depth exceeded");
+        return vss_value_new_empty();
+    }
     skip_whitespace(p);
     if (!**p) {
         *out_error = true;
@@ -205,9 +214,15 @@ static VSS_Value parse_json_value(const char **p, bool *out_error, char **out_er
     
     char c = **p;
     if (c == '{') {
-        return parse_json_object(p, out_error, out_error_msg);
+        g_json_parse_depth++;
+        VSS_Value v = parse_json_object(p, out_error, out_error_msg);
+        g_json_parse_depth--;
+        return v;
     } else if (c == '[') {
-        return parse_json_array(p, out_error, out_error_msg);
+        g_json_parse_depth++;
+        VSS_Value v = parse_json_array(p, out_error, out_error_msg);
+        g_json_parse_depth--;
+        return v;
     } else if (c == '"') {
         char *str = parse_json_string_raw(p, out_error, out_error_msg);
         if (*out_error) return vss_value_new_empty();
@@ -274,13 +289,22 @@ static void append_char(char **buf, size_t *len, size_t *cap, char c) {
     append_str(buf, len, cap, s);
 }
 
-static void serialize_value_helper(VSS_Value val, char **buf, size_t *len, size_t *cap) {
+static void serialize_value_helper(VSS_Value val, char **buf, size_t *len, size_t *cap, int depth) {
+    if (depth >= VSS_JSON_MAX_DEPTH) {
+        append_str(buf, len, cap, "null");
+        return;
+    }
     if (val.type == VSS_VAL_NUMBER) {
         char num[64];
-        if (val.as.number == (double)(long long)val.as.number) {
-            sprintf(num, "%lld", (long long)val.as.number);
+        double d = val.as.number;
+        if (!isfinite(d)) {
+            append_str(buf, len, cap, "null");
+            return;
+        }
+        if (d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(long long)d) {
+            sprintf(num, "%lld", (long long)d);
         } else {
-            sprintf(num, "%.17g", val.as.number);
+            sprintf(num, "%.17g", d);
         }
         append_str(buf, len, cap, num);
     } else if (val.type == VSS_VAL_STRING) {
@@ -307,7 +331,7 @@ static void serialize_value_helper(VSS_Value val, char **buf, size_t *len, size_
         VSS_ValList *l = val.as.list;
         for (size_t i = 0; i < l->count; i++) {
             if (i > 0) append_str(buf, len, cap, ", ");
-            serialize_value_helper(l->items[i], buf, len, cap);
+            serialize_value_helper(l->items[i], buf, len, cap, depth + 1);
         }
         append_char(buf, len, cap, ']');
     } else if (val.type == VSS_VAL_MAP) {
@@ -324,7 +348,7 @@ static void serialize_value_helper(VSS_Value val, char **buf, size_t *len, size_
                 p++;
             }
             append_str(buf, len, cap, "\": ");
-            serialize_value_helper(m->entries[i].value, buf, len, cap);
+            serialize_value_helper(m->entries[i].value, buf, len, cap, depth + 1);
         }
         append_char(buf, len, cap, '}');
     } else {
@@ -336,6 +360,6 @@ char *vss_json_serialize(VSS_Value val) {
     char *buf = NULL;
     size_t len = 0;
     size_t cap = 0;
-    serialize_value_helper(val, &buf, &len, &cap);
+    serialize_value_helper(val, &buf, &len, &cap, 0);
     return buf;
 }

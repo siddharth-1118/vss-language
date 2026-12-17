@@ -49,6 +49,7 @@ typedef enum {
     
     VSS_OP_CALL,           // Call a closure or native function (1-byte operand: argument count)
     VSS_OP_CLOSURE,        // Instantiate closure (operand: function index in constants, followed by upvalue layout)
+    VSS_OP_CLOSURE_LONG,   // Instantiate closure (3-byte function index in constants)
     VSS_OP_RETURN,         // Return from current task
     VSS_OP_YIELD,          // Yield from current coroutine/generator task
     
@@ -90,8 +91,30 @@ typedef enum {
     VSS_OP_IN,
     VSS_OP_SET_ITEM,
 
-    // Iteration normalization (single-var elements/keys or two-var pairs)
-    VSS_OP_ITER_ENTRIES
+    // VSS 3.4 Typed Exceptions
+    VSS_OP_RAISE,
+    VSS_OP_ATTEMPT_TYPED,
+
+    // Structural Pattern Matching Opcodes
+    VSS_OP_IS_LIST,
+    VSS_OP_IS_MAP,
+    VSS_OP_IS_TYPE,
+    VSS_OP_IS_TYPE_LONG,
+    VSS_OP_RANGE_CHECK,
+
+    // Lazy Iteration Protocol (lists, strings, buffers, and Generators)
+    VSS_OP_ITER_NEXT,
+
+    // Deterministic Exception Unwinding & Multi-Rescue
+    VSS_OP_FINALLY,
+    VSS_OP_MATCH_ERR,
+    VSS_OP_RETHROW,
+    VSS_OP_RETHROW_AT,
+    VSS_OP_UNWIND,
+
+    // Module Aliasing
+    VSS_OP_GRAB_AS,
+    VSS_OP_GRAB_AS_LONG
 } VSS_OpCode;
 
 typedef struct {

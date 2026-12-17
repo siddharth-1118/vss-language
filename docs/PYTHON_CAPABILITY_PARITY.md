@@ -32,7 +32,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Type Inference** | `MISSING` | Variables dynamically resolve types at runtime via `VSS_ValueType`. No compile-time Hindley-Milner or local flow typing. | VSS 3.4 |
 | **Generics / Parametric Polymorphism** | `MISSING` | Dynamic collections (`VSS_ValList`, `VSS_ValMap`) store homogeneous/heterogeneous `VSS_Value` unions without compile-time parameterization. | VSS 3.4 |
 | **Interfaces & Protocols** | `PARTIALLY IMPLEMENTED` | Keywords `interface` and `implements` exist in lexer and parser, but semantic verification of required method shapes is uncompleted. | VSS 3.4 |
-| **Advanced Iterators & Protocols** | `IMPLEMENTED` | `Generator` class in `builtins.c` (`__generator_create`, `__generator_next`), `repeat each x in list\|map\|string\|buffer`, `repeat each k, v in map\|list\|string\|buffer`, comprehension pair iteration, `during <cond>`, `repeat N times`. | Current |
+| **Advanced Iterators & Protocols** | `IMPLEMENTED` | `Generator` class in `builtins.c` (`__generator_create`, `__generator_next`), `repeat each x in list`, `during <cond>`, `repeat N times`. | Current |
 | **List Comprehensions** | `IMPLEMENTED` | Inline list comprehension syntax `[ expr each x in iterable ]` and filtered `[ expr each x in iterable when cond ]` supporting lists, strings, buffers, and nesting. | Current (VSS 3.4) |
 | **Dictionary / Map Comprehensions** | `IMPLEMENTED` | Inline map comprehension syntax `map [ key : val each x in iterable ]` and filtered `map [ key : val each x in iterable when cond ]`. | Current (VSS 3.4) |
 | **Generator Expressions** | `PARTIALLY IMPLEMENTED` | `Generator` objects exist, but no inline `(x * 2 for x in list)` syntax. | VSS 3.4 |
@@ -41,7 +41,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Tuple Support (Immutable Sequences)**| `PARTIALLY IMPLEMENTED` | Supported via immutable portion slices and multi-value returns. Dedicated immutable struct shapes available. | Current (VSS 3.4) |
 | **Destructuring Assignment** | `IMPLEMENTED` | Declaration unpack `make x, y becomes expr` and reassignment unpack `x, y becomes expr` with unique temp tracking. | Current (VSS 3.4) |
 | **Slicing & Negative Indexing** | `IMPLEMENTED` | Unique VSS keywords: `seq portion start to end` (exclusive), `through` (inclusive), `onward` (to end); `seq rear offset`; negative index `seq item -k`. | Current (VSS 3.4) |
-| **Pattern Matching** | `PARTIALLY IMPLEMENTED` | `match` keyword reserved in lexer; full structural pattern matching is on roadmap. | VSS 3.4 |
+| **Pattern Matching** | `IMPLEMENTED` | Structural `match` statement supporting literals, wildcards (`_`), variable bindings, OR patterns, inclusive/exclusive ranges (`through`/`to`), type patterns (`x: Type`), list destructuring with `gather`, map destructuring, `(expr)` values, and `when` guards. | Current (VSS 3.5) |
 | **Function Overloading** | `MISSING` | Tasks are stored by name in symbol tables; redefining a task overwrites the prior symbol. | VSS 3.4 |
 | **Default & Keyword Arguments** | `IMPLEMENTED` | Default parameter evaluation supported: `task foo needs a, b becomes 10`. Handles standalone tasks, closures, and object constructors. | Current (VSS 3.4) |
 | **Variable-Length Arguments (Varargs)**| `IMPLEMENTED` | Unique VSS keyword `gather`: `task log needs level, gather messages`. Automatically packages remaining arguments into `VSS_ValList`. | Current (VSS 3.4) |
@@ -50,7 +50,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Abstract Classes** | `MISSING` | Classes can be defined with `object`, but abstract method enforcement is missing. | VSS 3.4 |
 | **Operator Overloading** | `MISSING` | Binary operators (+, -, *, /, etc.) only operate on native numbers, strings, and booleans. | VSS 3.4 |
 | **Context Managers (`with` / Resource Safe)** | `MISSING` | Parser uses `with` for space-separated argument calling. RAII or deterministic resource cleanup scopes are missing. | VSS 3.4 |
-| **Reflection & Introspection** | `PARTIALLY IMPLEMENTED` | `size of`, `__size`, `__type_of`, `__system_platform`, map key/value/entry inspection (`__map_keys`, `__map_values`, `__map_entries`), type enum checks. Deep AST/runtime reflection is missing. | VSS 3.4 |
+| **Reflection & Introspection** | `PARTIALLY IMPLEMENTED` | `size of`, `__size`, `__system_platform`, map key inspection, type enum checks. Deep AST/runtime reflection is missing. | VSS 3.4 |
 | **Exception Hierarchies** | `PARTIALLY IMPLEMENTED` | `attempt ... rescue ... finish` catches runtime errors (`VSS_OP_ATTEMPT`), but there is no typed exception class hierarchy. | VSS 3.4 |
 | **Async / Await & Coroutines** | `PARTIALLY IMPLEMENTED` | Opcodes `VSS_OP_YIELD`, parser keywords `async`, `await`, `coroutine`, `yield`. Execution engine needs full event loop. | VSS 3.4 |
 | **Structured Concurrency** | `IMPLEMENTED` | Channel package (`packages/channel.vss`) provides synchronized queue primitives (`create`, `push`, `pop`, `count`). | Current |
@@ -191,13 +191,13 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 
 | Feature | Status | VSS Implementation / Gap Details | Target Phase |
 | :--- | :--- | :--- | :--- |
-| **Command Line Interface (CLI)** | `IMPLEMENTED` | `vss run`, `vss repl`, `vss build`, `vss new`, `vss test`, `vss format`, `vss lint`, `vss docs`, `vss doctor`, `vss clean`. | Current |
+| **Command Line Interface (CLI)** | `IMPLEMENTED` | `vss run`, `vss build`, `vss new`, `vss test`, `vss format`, `vss lint`, `vss docs`, `vss doctor`, `vss clean`. | Current |
 | **Bytecode Compiler & Runner** | `IMPLEMENTED` | Compiles `.vss` into `.vssc` binary chunks and executes via stack VM. | Current |
-| **Automated Test Runner** | `IMPLEMENTED` | Built-in `vss test [file\|dir] [--filter pat]` subprocess runner + regression suite in `tests/`. | Current |
+| **Automated Test Runner** | `IMPLEMENTED` | Comprehensive regression suite in `tests/` (`core_test.vss`, `stdlib_test.vss`, `packages_test.vss`). | Current |
 | **Package Installer & Registry** | `PARTIALLY IMPLEMENTED` | `vss package install <name>` downloads raw `.vss` files from GitHub repository. Needs resolver and lockfile. | VSS 3.5 |
 | **Dependency Resolution & Lockfiles**| `ROADMAP` | PubGrub-based resolver and `vss.lock` specifications designed in `docs/VSS_PACKAGE_ECOSYSTEM_PLAN.md`. | VSS 3.5 |
 | **Language Server Protocol (LSP)** | `ROADMAP` | Implementation of standard LSP for VS Code and VSS Studio. | VSS 3.5 |
-| **Interactive REPL** | `IMPLEMENTED` | `vss repl` interactive Read-Eval-Print Loop with multi-line blocks, expression auto-printing, `.vars`/`.load`/`.clear`, and non-exiting VM recovery. | Current (VSS 3.4) |
+| **Interactive REPL** | `ROADMAP` | Read-Eval-Print Loop for interactive prototyping. | VSS 3.4 |
 
 ---
 
@@ -214,7 +214,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Desktop, Mobile & Media** | 2 | 1 | 6 |
 | **Networking & Database Storage** | 4 | 1 | 3 |
 | **Cybersecurity & Encryption** | 2 | 1 | 2 |
-| **Developer Tooling & Ecosystem** | 5 | 2 | 2 |
-| **TOTALS** | **50** | **13** | **44** |
+| **Developer Tooling & Ecosystem** | 4 | 2 | 3 |
+| **TOTALS** | **49** | **13** | **45** |
 
 **Conclusion:** VSS has achieved major breakthroughs in core language ergonomics (sequence slicing, negative indexing, default arguments, variadic gather, destructuring, multiple returns), systems programming primitives (contiguous memory buffers, dynamic C FFI, process spawning, IPC pipes), and scientific computing foundations (`packages/tensor.vss` matrix math). All implemented features strictly adhere to unique VSS syntax and keywords, with 100% regression and unit test verification.

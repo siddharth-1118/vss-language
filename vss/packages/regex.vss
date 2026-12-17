@@ -1,0 +1,45 @@
+note VSS Regular Expression Standard Library
+
+task is_valid needs pattern, flags becomes ""
+    send __regex_is_valid(pattern, flags)
+finish
+
+task is_match needs pattern, text, flags becomes ""
+    send __regex_is_match(pattern, text, flags)
+finish
+
+task match_start needs pattern, text, flags becomes ""
+    send __regex_match(pattern, text, flags)
+finish
+
+task full_match needs pattern, text, flags becomes ""
+    send __regex_full_match(pattern, text, flags)
+finish
+
+task search needs pattern, text, flags becomes ""
+    send __regex_search(pattern, text, flags)
+finish
+
+task find_all needs pattern, text, flags becomes ""
+    send __regex_find_all(pattern, text, flags)
+finish
+
+task find_all_matches needs pattern, text, flags becomes ""
+    send __regex_find_all_matches(pattern, text, flags)
+finish
+
+task replace needs pattern, text, replacement, flags becomes ""
+    send __regex_replace(pattern, text, replacement, flags)
+finish
+
+task replace_all needs pattern, text, replacement, flags becomes ""
+    send __regex_replace_all(pattern, text, replacement, flags)
+finish
+
+task split needs pattern, text, flags becomes ""
+    send __regex_split(pattern, text, flags)
+finish
+
+task escape needs text
+    send __regex_escape(text)
+finish

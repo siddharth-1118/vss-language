@@ -1,0 +1,4 @@
+no local build attempted in this session
+installed binary used: C:\Program Files (x86)\VSSss.exe
+installed version: 2.2.2
+reason: no cl.exe/nmake on PATH; no local vss.exe produced

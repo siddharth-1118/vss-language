@@ -1,13 +1,70 @@
-note VSS Web Package
-note web.request represents request records
-note web.response represents response records
-note web.route registers a route
-note web.serve starts the web server
-note web.ok creates 200 OK response
-note web.not_found creates 404 response
-note web.static serves static assets
+note VSS Web Package - Self-contained HTTP/1.1 Server, Router, Cookies & Static Assets
+note Built on native VSS sockets (__socket_*) and string/json builtins.
 
 make routes becomes map []
+make static_mounts becomes []
+
+task map_get needs m, key, fallback becomes empty
+    when m same_as empty
+        send fallback
+    finish
+    make ks becomes __map_keys(m)
+    repeat each k in ks
+        when k same_as key
+            send m field key
+        finish
+    finish
+    send fallback
+finish
+
+task cookie needs req, name
+    make cookies becomes map_get(req, "cookies", empty)
+    send map_get(cookies, name, empty)
+finish
+
+task header needs req, name
+    make headers becomes map_get(req, "headers", empty)
+    send map_get(headers, __string_lower(name), empty)
+finish
+
+task _parse_query needs qs
+    make qmap becomes map []
+    when __size(qs) same_as 0
+        send qmap
+    finish
+    make pairs becomes __string_split(qs, "&")
+    repeat each pair in pairs
+        when __size(pair) above 0
+            make eq_pos becomes __string_find(pair, "=")
+            when eq_pos at_least 0
+                make k becomes __string_substring(pair, 0, eq_pos)
+                make v becomes __string_substring(pair, eq_pos + 1, __size(pair))
+                set qmap field k becomes v
+            otherwise
+                set qmap field pair becomes ""
+            finish
+        finish
+    finish
+    send qmap
+finish
+
+task _parse_cookies needs cookie_hdr
+    make cmap becomes map []
+    when __size(cookie_hdr) same_as 0
+        send cmap
+    finish
+    make parts becomes __string_split(cookie_hdr, ";")
+    repeat each part in parts
+        make trimmed becomes __string_trim(part)
+        make eq_pos becomes __string_find(trimmed, "=")
+        when eq_pos above 0
+            make k becomes __string_trim(__string_substring(trimmed, 0, eq_pos))
+            make v becomes __string_trim(__string_substring(trimmed, eq_pos + 1, __size(trimmed)))
+            set cmap field k becomes v
+        finish
+    finish
+    send cmap
+finish
 
 task request needs method, path, headers, body
     make req becomes map []
@@ -15,6 +72,8 @@ task request needs method, path, headers, body
     set req field "path" becomes path
     set req field "headers" becomes headers
     set req field "body" becomes body
+    set req field "query" becomes map []
+    set req field "cookies" becomes map []
     send req
 finish
 
@@ -24,47 +83,467 @@ task response needs status, status_text, headers, body
     set res field "status_text" becomes status_text
     set res field "headers" becomes headers
     set res field "body" becomes body
+    set res field "set_cookies" becomes []
     send res
 finish
 
 task ok needs body
-    send response(200, "OK", map [ "Content-Type": "text/html" ], body)
+    send response(200, "OK", map [ "Content-Type": "text/html; charset=utf-8" ], body)
 finish
 
-task not_found needs msg
-    send response(404, "Not Found", map [ "Content-Type": "text/plain" ], msg)
+task html needs status, body
+    send response(status, "OK", map [ "Content-Type": "text/html; charset=utf-8" ], body)
 finish
 
 task text needs status, body
-    send response(status, "OK", map [ "Content-Type": "text/plain" ], body)
+    send response(status, "OK", map [ "Content-Type": "text/plain; charset=utf-8" ], body)
 finish
 
-task json needs body
-    send response(200, "OK", map [ "Content-Type": "application/json" ], body)
+task parse_json needs s
+    send __json_parse(s)
+finish
+
+task json needs data
+    make payload becomes data
+    when __type(data) not_same_as "string"
+        payload becomes __json_stringify(data)
+    finish
+    send response(200, "OK", map [ "Content-Type": "application/json; charset=utf-8" ], payload)
+finish
+
+task json_status needs status, data
+    make payload becomes data
+    when __type(data) not_same_as "string"
+        payload becomes __json_stringify(data)
+    finish
+    make status_txt becomes "OK"
+    when status same_as 201
+        status_txt becomes "Created"
+    orwhen status same_as 400
+        status_txt becomes "Bad Request"
+    orwhen status same_as 401
+        status_txt becomes "Unauthorized"
+    orwhen status same_as 403
+        status_txt becomes "Forbidden"
+    orwhen status same_as 404
+        status_txt becomes "Not Found"
+    orwhen status same_as 409
+        status_txt becomes "Conflict"
+    orwhen status same_as 500
+        status_txt becomes "Internal Server Error"
+    finish
+    send response(status, status_txt, map [ "Content-Type": "application/json; charset=utf-8" ], payload)
+finish
+
+task redirect needs location, status becomes 302
+    send response(status, "Found", map [ "Location": location, "Content-Type": "text/plain" ], "")
+finish
+
+task not_found needs msg
+    send response(404, "Not Found", map [ "Content-Type": "text/plain; charset=utf-8" ], msg)
+finish
+
+task set_cookie needs res, name, value, opts becomes "HttpOnly; Path=/; SameSite=Lax"
+    when opts same_as empty
+        opts becomes "HttpOnly; Path=/; SameSite=Lax"
+    finish
+    make cookie_str becomes name + "=" + value
+    when __size(opts) above 0
+        cookie_str becomes cookie_str + "; " + opts
+    finish
+    make sc becomes map_get(res, "set_cookies", empty)
+    when sc same_as empty
+        sc becomes []
+        set res field "set_cookies" becomes sc
+    finish
+    put cookie_str into sc
+    send res
 finish
 
 task route needs path, handler
-    set routes field path becomes handler
+    set routes field ("* " + path) becomes handler
 finish
 
-task match_route needs path
-    make handler becomes routes field path
-    when handler same_as empty
-        send empty
+task get needs path, handler
+    set routes field ("GET " + path) becomes handler
+finish
+
+task post needs path, handler
+    set routes field ("POST " + path) becomes handler
+finish
+
+task put_route needs path, handler
+    set routes field ("PUT " + path) becomes handler
+finish
+
+task delete needs path, handler
+    set routes field ("DELETE " + path) becomes handler
+finish
+
+task static_dir needs url_prefix, fs_root
+    make mount becomes map []
+    set mount field "prefix" becomes url_prefix
+    set mount field "root" becomes fs_root
+    put mount into static_mounts
+finish
+
+task match_route needs path, method becomes "*"
+    when (method not_same_as "*") and (method not_same_as empty)
+        make exact_key becomes method + " " + path
+        make exact_handler becomes map_get(routes, exact_key, empty)
+        when exact_handler not_same_as empty
+            send exact_handler
+        finish
     finish
-    send handler
+    make any_key becomes "* " + path
+    make any_handler becomes map_get(routes, any_key, empty)
+    when any_handler not_same_as empty
+        send any_handler
+    finish
+    make legacy_handler becomes map_get(routes, path, empty)
+    when legacy_handler not_same_as empty
+        send legacy_handler
+    finish
+    send empty
+finish
+
+task _mime_type needs path
+    make lower_p becomes __string_lower(path)
+    make n becomes __size(lower_p)
+    when n at_least 5 and __string_substring(lower_p, n - 5, n) same_as ".html"
+        send "text/html; charset=utf-8"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".htm"
+        send "text/html; charset=utf-8"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".css"
+        send "text/css; charset=utf-8"
+    finish
+    when n at_least 3 and __string_substring(lower_p, n - 3, n) same_as ".js"
+        send "application/javascript; charset=utf-8"
+    finish
+    when n at_least 5 and __string_substring(lower_p, n - 5, n) same_as ".json"
+        send "application/json; charset=utf-8"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".svg"
+        send "image/svg+xml"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".png"
+        send "image/png"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".jpg"
+        send "image/jpeg"
+    finish
+    when n at_least 5 and __string_substring(lower_p, n - 5, n) same_as ".jpeg"
+        send "image/jpeg"
+    finish
+    when n at_least 4 and __string_substring(lower_p, n - 4, n) same_as ".ico"
+        send "image/x-icon"
+    finish
+    send "text/plain; charset=utf-8"
 finish
 
 task static needs root, uri
-    make full_path becomes root + uri
+    when __string_find(uri, "..") at_least 0
+        send response(403, "Forbidden", map [ "Content-Type": "text/plain" ], "Forbidden")
+    finish
+    make clean_uri becomes uri
+    when (clean_uri same_as "/") or (__size(clean_uri) same_as 0)
+        clean_uri becomes "/index.html"
+    finish
+    make full_path becomes root + clean_uri
     when __exists(full_path) same_as no
         send not_found("static file not found: " + uri)
     finish
-    make file becomes __read(full_path)
-    send ok(file)
+    make content becomes __read(full_path)
+    make ctype becomes _mime_type(full_path)
+    send response(200, "OK", map [ "Content-Type": ctype ], content)
 finish
 
-task serve needs port
-    say "VSS web server starting on port " + port
+task parse_http needs raw_req
+    make req becomes request("GET", "/", map [], "")
+    when __size(raw_req) same_as 0
+        send req
+    finish
+
+    make body_split becomes __string_split(raw_req, "\r\n\r\n")
+    make head_part becomes raw_req
+    make body_part becomes ""
+    when __size(body_split) at_least 2
+        head_part becomes body_split item 0
+        body_part becomes body_split item 1
+    finish
+    set req field "body" becomes body_part
+
+    make lines becomes __string_split(head_part, "\n")
+    when __size(lines) same_as 0
+        send req
+    finish
+
+    make req_line becomes __string_trim(lines item 0)
+    make parts becomes __string_split(req_line, " ")
+    when __size(parts) at_least 2
+        set req field "method" becomes __string_upper(__string_trim(parts item 0))
+        make full_target becomes __string_trim(parts item 1)
+        make q_pos becomes __string_find(full_target, "?")
+        when q_pos at_least 0
+            set req field "path" becomes __string_substring(full_target, 0, q_pos)
+            make qs becomes __string_substring(full_target, q_pos + 1, __size(full_target))
+            set req field "query" becomes _parse_query(qs)
+        otherwise
+            set req field "path" becomes full_target
+        finish
+    finish
+
+    make headers becomes map []
+    make i becomes 1
+    make line_count becomes __size(lines)
+    during i below line_count
+        make line becomes __string_trim(lines item i)
+        make colon_pos becomes __string_find(line, ":")
+        when colon_pos above 0
+            make hname becomes __string_lower(__string_trim(__string_substring(line, 0, colon_pos)))
+            make hval becomes __string_trim(__string_substring(line, colon_pos + 1, __size(line)))
+            set headers field hname becomes hval
+        finish
+        i becomes i + 1
+    finish
+    set req field "headers" becomes headers
+
+    make cookie_hdr becomes map_get(headers, "cookie", empty)
+    when cookie_hdr not_same_as empty
+        set req field "cookies" becomes _parse_cookies(cookie_hdr)
+    finish
+
+    send req
+finish
+
+task _web_ob
+    make b becomes __buffer_alloc(1)
+    __buffer_set_u8(b, 0, 123)
+    send __buffer_to_string(b)
+finish
+
+task _web_cb
+    make b becomes __buffer_alloc(1)
+    __buffer_set_u8(b, 0, 125)
+    send __buffer_to_string(b)
+finish
+
+task _dev_reload_script needs dev_id
+    make o becomes _web_ob()
+    make c becomes _web_cb()
+    make s becomes "<script>(function()" + o + "var id='" + dev_id + "';setInterval(async function()" + o + "try" + o + "var r=await fetch('/__vss_dev_ping'," + o + "cache:'no-store'" + c + ");if(r.ok)" + o + "var t=await r.text();if(t&&t!==id)location.reload();" + c + c + "catch(e)" + o + c + c + ",500);" + c + ")();</script>"
+    send s
+finish
+
+task format_http needs res_or_str
+    make res becomes res_or_str
+    when __type(res_or_str) same_as "string"
+        res becomes ok(res_or_str)
+    finish
+    when res same_as empty
+        res becomes not_found("Not Found")
+    finish
+
+    make status becomes map_get(res, "status", 200)
+    make status_text becomes map_get(res, "status_text", "OK")
+    make body becomes map_get(res, "body", "")
+    when body same_as empty
+        body becomes ""
+    finish
+    when __type(body) not_same_as "string"
+        body becomes "" + body
+    finish
+
+    make out becomes "HTTP/1.1 " + status + " " + status_text + "\r\n"
+    make has_ct becomes no
+    make is_html becomes no
+    make headers becomes map_get(res, "headers", empty)
+    when headers not_same_as empty
+        make hkeys becomes __map_keys(headers)
+        repeat each hk in hkeys
+            make hv becomes headers field hk
+            when __string_lower(hk) same_as "content-type"
+                has_ct becomes yes
+                when __string_find(__string_lower(hv), "text/html") at_least 0
+                    is_html becomes yes
+                finish
+            finish
+            out becomes out + hk + ": " + hv + "\r\n"
+        finish
+    finish
+    when has_ct same_as no
+        out becomes out + "Content-Type: text/html; charset=utf-8\r\n"
+        is_html becomes yes
+    finish
+
+    when (__system_env("VSS_DEV_MODE") same_as "1")
+        out becomes out + "Cache-Control: no-store, no-cache, must-revalidate\r\n"
+    finish
+    when (__system_env("VSS_DEV_MODE") same_as "1") and (is_html same_as yes)
+        make dev_id becomes __system_env("VSS_DEV_ID")
+        when dev_id same_as empty
+            dev_id becomes "1"
+        finish
+        make tag becomes _dev_reload_script(dev_id)
+        when __string_find(body, "</body>") at_least 0
+            body becomes __string_replace(body, "</body>", tag + "</body>")
+        otherwise
+            body becomes body + tag
+        finish
+    finish
+
+    make sc becomes map_get(res, "set_cookies", empty)
+    when sc not_same_as empty
+        repeat each c in sc
+            out becomes out + "Set-Cookie: " + c + "\r\n"
+        finish
+    finish
+
+    out becomes out + "Content-Length: " + __size(body) + "\r\n"
+    out becomes out + "Connection: close\r\n\r\n"
+    out becomes out + body
+    send out
+finish
+
+task dispatch needs req
+    make method becomes req field "method"
+    make path becomes req field "path"
+    when path same_as "/__vss_dev_ping"
+        make dev_id becomes __system_env("VSS_DEV_ID")
+        when dev_id same_as empty
+            dev_id becomes "0"
+        finish
+        send text(200, dev_id)
+    finish
+    make handler becomes match_route(path, method)
+    when handler not_same_as empty
+        send handler(req)
+    finish
+
+    repeat each mount in static_mounts
+        make prefix becomes mount field "prefix"
+        make root becomes mount field "root"
+        when prefix same_as "/"
+            make sres becomes static(root, path)
+            when (sres field "status") not_same_as 404
+                send sres
+            finish
+        orwhen __size(path) at_least __size(prefix)
+            when __string_substring(path, 0, __size(prefix)) same_as prefix
+                make sub_uri becomes __string_substring(path, __size(prefix), __size(path))
+                make sres becomes static(root, sub_uri)
+                when (sres field "status") not_same_as 404
+                    send sres
+                finish
+            finish
+        finish
+    finish
+
+    send not_found("Route not found: " + method + " " + path)
+finish
+
+task serve needs port, max_requests becomes 0
+    make srv becomes __socket_listen(port, 128)
+    when srv below 0
+        say "ERROR: Could not bind to port " + port
+        send no
+    finish
     say "VSS web server listening on http://localhost:" + port
+
+    make handled becomes 0
+    make infinite becomes (max_requests same_as empty) or (max_requests same_as 0)
+    during infinite or (handled below max_requests)
+        make cli becomes __socket_accept(srv)
+        when cli at_least 0
+            attempt
+                make raw becomes __socket_recv(cli, 65536)
+                when __size(raw) above 0
+                    make req becomes parse_http(raw)
+                    make cl_str becomes header(req, "content-length")
+                    when cl_str not_same_as empty
+                        make cl becomes __to_number(cl_str)
+                        make body_now becomes req field "body"
+                        during __size(body_now) below cl
+                            make more becomes __socket_recv(cli, 65536)
+                            when __size(more) same_as 0
+                                leave
+                            finish
+                            body_now becomes body_now + more
+                        finish
+                        set req field "body" becomes body_now
+                    finish
+                    make res becomes dispatch(req)
+                    make wire becomes format_http(res)
+                    __socket_send(cli, wire)
+                finish
+            rescue err
+                make err_wire becomes format_http(json_status(500, map [ "error": "" + err ]))
+                __socket_send(cli, err_wire)
+            finish
+            __socket_close(cli)
+            handled becomes handled + 1
+        finish
+    finish
+
+    __socket_close(srv)
+    send yes
+finish
+
+
+task mount_auth needs auth_mod
+    get("/api/me", { req ->
+        make tok becomes cookie(req, "vss_session")
+        when tok same_as empty or __size(tok) same_as 0
+            send json_status(401, map [ "error": "Not authenticated" ])
+        finish
+        make user becomes auth_mod.validate_session(tok)
+        when user same_as empty
+            send json_status(401, map [ "error": "Not authenticated" ])
+        finish
+        send json(map [ "username": user ])
+    })
+
+    post("/api/register", { req ->
+        make data becomes parse_json(req field "body")
+        make u becomes map_get(data, "username", empty)
+        make p becomes map_get(data, "password", empty)
+        when u same_as empty or p same_as empty
+            send json_status(400, map [ "error": "Username and password required" ])
+        finish
+        when auth_mod.register(u, p) same_as no
+            send json_status(409, map [ "error": "Username already exists" ])
+        finish
+        make tok becomes auth_mod.login(u, p)
+        make res becomes json_status(201, map [ "username": u ])
+        set_cookie(res, "vss_session", tok)
+        send res
+    })
+
+    post("/api/login", { req ->
+        make data becomes parse_json(req field "body")
+        make u becomes map_get(data, "username", empty)
+        make p becomes map_get(data, "password", empty)
+        when u same_as empty or p same_as empty
+            send json_status(400, map [ "error": "Username and password required" ])
+        finish
+        make tok becomes auth_mod.login(u, p)
+        when tok same_as empty
+            send json_status(401, map [ "error": "Invalid username or password" ])
+        finish
+        make res becomes json(map [ "username": u ])
+        set_cookie(res, "vss_session", tok)
+        send res
+    })
+
+    post("/api/logout", { req ->
+        make tok becomes cookie(req, "vss_session")
+        when tok not_same_as empty
+            auth_mod.logout(tok)
+        finish
+        make res becomes json(map [ "ok": yes ])
+        set_cookie(res, "vss_session", "", "HttpOnly; Path=/; Max-Age=0")
+        send res
+    })
 finish

@@ -1,0 +1,91 @@
+note VSS Prism Advanced 3D Verification Test:
+note   Camera + Specular Blinn-Phong + Torus + Sphere + Wave Terrain + 3D Particles + Z-Fog + Bloom + Glitch + AVI/BMP/WAV
+
+grab "packages/prism"
+
+make w becomes 96
+make h becomes 64
+make num_frames becomes 12
+make frames becomes []
+
+make torus becomes prism.mesh_torus(1.25, 0.42, 12, 8)
+make sphere becomes prism.mesh_sphere(0.6, 6, 10)
+make light becomes [0.5, 0.9, -1.0]
+
+make i becomes 0
+make ren becomes empty
+make terrain becomes empty
+make f becomes empty
+make t becomes 0
+make ang becomes 0
+make cam_pos becomes [0, 0.6, 0]
+make cam_rot becomes [0.15, 0, 0]
+make p_idx becomes 0
+make px becomes 0
+make py becomes 0
+make pz becomes 0
+
+during i below num_frames
+    ren becomes prism.Renderer3D(w, h, 75)
+    ren.fb.draw_gradient(6, 8, 26, 22, 12, 48)
+    ren.clear_depth()
+
+    t becomes i / num_frames
+    ang becomes t * 6.283185
+
+    cam_pos becomes [__math_sin(ang) * 0.6, 0.7, 0]
+    cam_rot becomes [0.14, __math_sin(ang) * 0.12, 0]
+
+    note 1. Procedural animated 3D wave terrain
+    terrain becomes prism.mesh_terrain(6, 0.9, 0.25, ang)
+    ren.render_mesh_lit(terrain, 0, -1.5, 5.5, 0, 0, 0, cam_pos, cam_rot, light, 12, 0.3)
+
+    note 2. Glossy Blinn-Phong 3D Torus
+    ren.render_mesh_lit(torus, 0, 0.15, 4.8, ang * 0.8, ang, 0.3, cam_pos, cam_rot, light, 24, 0.75)
+
+    note 3. Orbiting Specular 3D Sphere
+    ren.render_mesh_lit(sphere, __math_cos(ang) * 2.0, 0.2 + (__math_sin(ang * 2) * 0.4), 4.8 + (__math_sin(ang) * 1.6), 0, ang, 0, cam_pos, cam_rot, light, 32, 0.9)
+
+    note 4. 3D Particle Starfield (depth-tested against meshes)
+    p_idx becomes 0
+    during p_idx below 14
+        px becomes (__math_sin((p_idx * 1.7) + ang) * 3.0)
+        py becomes (__math_cos((p_idx * 2.3) + ang) * 2.0)
+        pz becomes 3.0 + ((p_idx * 0.35) % 4.5)
+        ren.draw_particle_3d(px, py, pz, 0.08, 255, 230, 140, cam_pos, cam_rot)
+        p_idx becomes p_idx + 1
+    finish
+
+    note 5. Atmospheric Z-Depth Fog + Bloom + Chromatic Aberration + Glitch + Vignette
+    ren.apply_depth_fog(18, 12, 44, 4.0, 8.8)
+    f becomes ren.fb
+    prism.fx_bloom(f, 195, 0.28)
+    prism.fx_chromatic_aberration(f, 1)
+    when (i % 6) same_as 4
+        prism.fx_glitch(f, i, 4)
+    finish
+    prism.fx_vignette(f, 0.45)
+
+    put f into frames
+    i becomes i + 1
+finish
+
+make avi_path becomes "tests/_vss_demo_video.avi"
+make bmp_path becomes "tests/_vss_demo_frame.bmp"
+make wav_path becomes "tests/_vss_demo_audio.wav"
+
+make avi_bytes becomes prism.encode_avi(frames, 12, avi_path)
+make bmp_bytes becomes prism.encode_bmp(frames item 3, bmp_path)
+make tone becomes prism.synth_tone(440, 0.5, 8000, 0.6)
+make wav_bytes becomes prism.encode_wav(tone, 8000, wav_path)
+
+make info becomes prism.probe_avi(avi_path)
+say "Advanced 3D AVI: " + (info field "format") + " " + (info field "width") + "x" + (info field "height") + " @ " + (info field "fps") + "fps, " + (info field "frames") + " frames (" + avi_bytes + " bytes)"
+say "Advanced 3D BMP: " + bmp_bytes + " bytes"
+say "WAV Exported: " + wav_bytes + " bytes"
+
+when (info field "width") not_same_as 96 or (info field "height") not_same_as 64 or (info field "frames") not_same_as 12
+    raise "AVI probe metadata mismatch"
+finish
+
+say "ALL_ADVANCED_3D_TESTS_PASSED"

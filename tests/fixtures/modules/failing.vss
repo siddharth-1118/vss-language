@@ -1,0 +1,2 @@
+note Failing module initialization fixture
+raise "boom_init"

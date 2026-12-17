@@ -1,0 +1,29 @@
+note VSS OS Worker Threads & Thread-Safe Synchronized Channels
+
+task spawn needs source_code, arg becomes ""
+    send __thread_spawn(source_code, arg)
+finish
+
+task join needs handle
+    send __thread_join(handle)
+finish
+
+task channel_create
+    send __sync_channel_create()
+finish
+
+task channel_send needs ch_id, msg
+    send __sync_channel_send(ch_id, msg)
+finish
+
+task channel_recv needs ch_id
+    send __sync_channel_recv(ch_id)
+finish
+
+task channel_count needs ch_id
+    send __sync_channel_count(ch_id)
+finish
+
+task channel_close needs ch_id
+    send __sync_channel_close(ch_id)
+finish

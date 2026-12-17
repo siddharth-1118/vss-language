@@ -1,0 +1,107 @@
+note VSS 3.4 Upcoming Features Test Suite
+
+say "=== 1. Number Literals (Hex, Binary, Octal, Scientific, Separators) ==="
+make h becomes 0xFF
+make b becomes 0b1010_0101
+make o becomes 0o755
+make sci becomes 1.5e-2
+when h not_same_as 255 or b not_same_as 165 or o not_same_as 493
+    raise "Number literal mismatch"
+finish
+when sci below 0.014 or sci above 0.016
+    raise "Scientific notation mismatch"
+finish
+say "Numbers OK: " + h + ", " + b + ", " + o + ", " + sci
+
+say "=== 2. String Escapes (\\uXXXX, \\xHH, \\r) ==="
+make uni becomes "\u0041\u0042\x43"
+when uni not_same_as "ABC"
+    raise "Escape sequence mismatch: " + uni
+finish
+say "Escapes OK: " + uni
+
+say "=== 3. Binary File I/O (__write_bytes / __read_bytes) ==="
+make buf becomes __buffer_alloc(4)
+__buffer_set_u8(buf, 0, 72)
+__buffer_set_u8(buf, 1, 0)
+__buffer_set_u8(buf, 2, 105)
+__buffer_set_u8(buf, 3, 255)
+make tmp_path becomes "_vss_bin_test.dat"
+__write_bytes(buf, tmp_path)
+make read_buf becomes __read_bytes(tmp_path)
+__erase(tmp_path)
+when __buffer_size(read_buf) not_same_as 4
+    raise "Binary read size mismatch"
+finish
+when __buffer_get_u8(read_buf, 1) not_same_as 0 or __buffer_get_u8(read_buf, 3) not_same_as 255
+    raise "Binary content mismatch"
+finish
+say "Binary I/O OK (4 bytes with null byte preserved)"
+
+say "=== 4. Typed Exceptions, raise & always/finally ==="
+make always_ran becomes no
+attempt
+    make z becomes 10 / 0
+rescue ZeroDivisionError as err
+    say "Caught ZeroDivisionError: " + err
+always
+    always_ran becomes yes
+finish
+when always_ran not_same_as yes
+    raise "always block did not run"
+finish
+
+object CustomErr
+    field msg
+    task create needs m
+        mine.msg becomes m
+    finish
+finish
+
+make caught_custom becomes no
+attempt
+    raise CustomErr("boom")
+rescue CustomErr as e
+    when e.msg not_same_as "boom"
+        raise "CustomErr field mismatch"
+    finish
+    caught_custom becomes yes
+finish
+when caught_custom not_same_as yes
+    raise "CustomErr not caught"
+finish
+say "Typed exceptions & always OK"
+
+say "=== 5. Cycle-Detecting Garbage Collector ==="
+task make_cycle
+    make a becomes []
+    make b becomes []
+    put b into a
+    put a into b
+finish
+make_cycle()
+make collected becomes __gc_collect()
+say "Cycle GC collected objects: " + collected
+when collected below 2
+    raise "Expected cycle GC to collect at least 2 cyclic lists"
+finish
+
+say "=== 6. Async / Await & Cooperative Event Loop ==="
+async task compute_async needs n
+    yield n
+    send n * 10
+finish
+
+make t1 becomes compute_async(3)
+make t2 becomes compute_async(5)
+make r1 becomes await t1
+when r1 not_same_as 30
+    raise "await result mismatch"
+finish
+make gathered becomes async_gather([compute_async(2), t2])
+when (gathered item 0) not_same_as 20 or (gathered item 1) not_same_as 50
+    raise "async_gather mismatch"
+finish
+say "Async/Await OK: " + r1 + ", gathered=" + (gathered item 0) + "," + (gathered item 1)
+
+say "ALL_VSS34_UPCOMING_TESTS_PASSED"

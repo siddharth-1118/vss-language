@@ -1,0 +1,27 @@
+note VSS 3.5 Features Test: Hierarchical grab + HTML/XML DOM Parser
+
+grab "packages/dom"
+
+make html becomes "<div id=\"app\" class=\"card main\"><h1>Hello VSS</h1><p class=\"lead\">Fast &amp; Simple</p><br/></div>"
+make doc becomes dom.parse_html(html)
+
+make app becomes doc.find_by_id("app")
+when app same_as empty
+    raise "find_by_id failed"
+finish
+
+make headings becomes doc.find_by_tag("h1")
+when __size(headings) not_same_as 1
+    raise "find_by_tag h1 failed"
+finish
+when (headings item 0).inner_text() not_same_as "Hello VSS"
+    raise "inner_text mismatch"
+finish
+
+make cards becomes doc.find_by_class("card")
+when __size(cards) not_same_as 1
+    raise "find_by_class failed"
+finish
+
+say "DOM Parser & Hierarchical Grab OK: " + (headings item 0).inner_text()
+say "ALL_VSS35_TESTS_PASSED"

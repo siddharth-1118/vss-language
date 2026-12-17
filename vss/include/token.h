@@ -109,7 +109,16 @@ typedef enum {
     VSS_TOKEN_REAR,
 
     // VSS 3.4 Variadic & Default Tokens
-    VSS_TOKEN_GATHER
+    VSS_TOKEN_GATHER,
+
+    // VSS 3.4 Typed Exception & Cleanup Tokens
+    VSS_TOKEN_RAISE,
+    VSS_TOKEN_ALWAYS,
+    VSS_TOKEN_FINALLY,
+
+    // VSS Systems Type Syntax
+    VSS_TOKEN_SEMICOLON,
+    VSS_TOKEN_LIFETIME
 } VSS_TokenType;
 
 typedef struct {

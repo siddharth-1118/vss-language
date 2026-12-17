@@ -1,0 +1,91 @@
+note Phase 1 Regression & Negative Tests
+
+note 1. Closures & upvalue mutation
+task make_counter needs start
+    make count becomes start
+    task inc needs step
+        count becomes count + step
+        send count
+    finish
+    send inc
+finish
+
+make c1 becomes make_counter(10)
+make c2 becomes make_counter(100)
+when c1(5) not_same_as 15
+    say "FAIL closure c1"
+    __system_exit(1)
+finish
+when c1(3) not_same_as 18
+    say "FAIL closure c1 second call"
+    __system_exit(1)
+finish
+when c2(1) not_same_as 101
+    say "FAIL closure c2 isolation"
+    __system_exit(1)
+finish
+
+note 2. Nested collections & cycle GC
+task make_cycle
+    make cyc_a becomes []
+    make cyc_b becomes []
+    put cyc_b into cyc_a
+    put cyc_a into cyc_b
+finish
+make_cycle()
+make freed becomes __gc_collect()
+when freed below 2
+    say "FAIL cycle GC expected >= 2, got " + freed
+    __system_exit(1)
+finish
+
+note 3. Cross-frame attempt/rescue unwinding
+task fail_deep needs d
+    when d same_as 0
+        send 10 / d
+    finish
+    send fail_deep(d + -1)
+finish
+
+make caught_cross_frame becomes no
+attempt
+    fail_deep(3)
+rescue err
+    caught_cross_frame becomes yes
+finish
+when caught_cross_frame not_same_as yes
+    say "FAIL cross-frame attempt/rescue"
+    __system_exit(1)
+finish
+
+note 4. Typed exceptions & custom raise
+make caught_zero becomes no
+attempt
+    make x becomes 1 / 0
+rescue ZeroDivisionError as zerr
+    caught_zero becomes yes
+finish
+when caught_zero not_same_as yes
+    say "FAIL ZeroDivisionError"
+    __system_exit(1)
+finish
+
+make caught_custom becomes ""
+attempt
+    raise "CustomBoom"
+rescue err
+    caught_custom becomes err
+finish
+when caught_custom not_same_as "CustomBoom"
+    say "FAIL custom raise: " + caught_custom
+    __system_exit(1)
+finish
+
+note 5. Type conversions & string concatenation
+make s becomes "val=" + 42 + ",flag=" + yes
+when s not_same_as "val=42,flag=yes"
+    say "FAIL string concat: " + s
+    __system_exit(1)
+finish
+
+say "PASS: Phase 1 regression & negative tests verified!"

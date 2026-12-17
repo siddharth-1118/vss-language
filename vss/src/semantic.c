@@ -3,12 +3,22 @@
 #include <string.h>
 #include <stdarg.h>
 #include "semantic.h"
+#include "platform.h"
 #include "explorer.h"
 
-extern const char *vss_current_source;
+extern VSS_THREAD_LOCAL const char *vss_current_source;
 static const char *current_sem_stage = VSS_STAGE_SEM_PASS1;
 
 static void sem_error(int line, int col, const char *format, ...) {
+    vss_diag_last_line = line;
+    vss_diag_last_col = col;
+    {
+        va_list dargs;
+        va_start(dargs, format);
+        vsnprintf(vss_diag_last_msg, sizeof(vss_diag_last_msg), format, dargs);
+        va_end(dargs);
+    }
+
     if (vss_explorer_is_active()) {
         char msg_buf[512];
         va_list args;
@@ -104,50 +114,6 @@ static size_t enum_count = 0;
 static SemClass *classes = NULL;
 static size_t class_count = 0;
 
-static bool sem_persistent = false;
-static SemScope persistent_scope = {NULL, NULL};
-
-static void free_sem_interface(SemInterface *iface) {
-    free(iface->name);
-    for (size_t j = 0; j < iface->task_count; j++) {
-        free(iface->tasks[j].name);
-        for (size_t k = 0; k < iface->tasks[j].param_count; k++) {
-            free(iface->tasks[j].params[k]);
-        }
-        free(iface->tasks[j].params);
-    }
-    free(iface->tasks);
-}
-
-static void free_sem_enum(SemEnum *e) {
-    free(e->name);
-    for (size_t j = 0; j < e->member_count; j++) {
-        free(e->members[j]);
-    }
-    free(e->members);
-}
-
-static void free_sem_class(SemClass *cls) {
-    free(cls->name);
-    if (cls->parent_name) free(cls->parent_name);
-    for (size_t j = 0; j < cls->interface_count; j++) {
-        free(cls->interfaces[j]);
-    }
-    free(cls->interfaces);
-    for (size_t j = 0; j < cls->field_count; j++) {
-        free(cls->fields[j]);
-    }
-    free(cls->fields);
-    for (size_t j = 0; j < cls->method_count; j++) {
-        free(cls->methods[j].name);
-        for (size_t k = 0; k < cls->methods[j].param_count; k++) {
-            free(cls->methods[j].params[k]);
-        }
-        free(cls->methods[j].params);
-    }
-    free(cls->methods);
-}
-
 static SemInterface *find_interface(const char *name) {
     for (size_t i = 0; i < interface_count; i++) {
         if (strcmp(interfaces[i].name, name) == 0) return &interfaces[i];
@@ -194,18 +160,6 @@ static bool has_inheritance_loop(SemClass *cls) {
 }
 
 static void scope_define(SemScope *scope, const char *name, const char *type_name, bool is_const) {
-    if (sem_persistent && scope == &persistent_scope) {
-        SemVar *existing = scope->vars;
-        while (existing) {
-            if (strcmp(existing->name, name) == 0) {
-                if (existing->type_name) free(existing->type_name);
-                existing->type_name = type_name ? safe_strdup(type_name) : NULL;
-                existing->is_const = is_const;
-                return;
-            }
-            existing = existing->next;
-        }
-    }
     SemVar *v = malloc(sizeof(SemVar));
     v->name = safe_strdup(name);
     v->type_name = type_name ? safe_strdup(type_name) : NULL;
@@ -484,9 +438,6 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             sub.vars = NULL;
             sub.parent = scope;
             scope_define(&sub, stmt->as.repeat_each.var_name, "any", false);
-            if (stmt->as.repeat_each.val_var_name) {
-                scope_define(&sub, stmt->as.repeat_each.val_var_name, "any", false);
-            }
             for (size_t j = 0; j < stmt->as.repeat_each.body.count; j++) {
                 if (!check_stmt(stmt->as.repeat_each.body.statements[j], &sub)) {
                     scope_free(&sub);
@@ -562,6 +513,53 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
+        case VSS_STMT_MATCH: {
+            if (vss_explorer_is_active() && stmt->as.match_stmt.expr) {
+                const char *inf = infer_type(stmt->as.match_stmt.expr, scope);
+                vss_explorer_record_type_check("match", "target", "any", inf, true,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+            }
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                SemScope sub;
+                sub.vars = NULL;
+                sub.parent = scope;
+                VSS_PatternBindings bindings = {0};
+                vss_match_pattern_collect_bindings(stmt->as.match_stmt.arms[i].pattern, &bindings);
+                for (size_t b = 0; b < bindings.count; b++) {
+                    scope_define(&sub, bindings.names[b], bindings.types[b], false);
+                }
+                vss_pattern_bindings_free(&bindings);
+                if (vss_explorer_is_active() && stmt->as.match_stmt.arms[i].guard) {
+                    const char *ginf = infer_type(stmt->as.match_stmt.arms[i].guard, &sub);
+                    vss_explorer_record_type_check("match_guard", "guard", "boolean", ginf, true,
+                                                   stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
+                for (size_t j = 0; j < stmt->as.match_stmt.arms[i].block.count; j++) {
+                    if (!check_stmt(stmt->as.match_stmt.arms[i].block.statements[j], &sub)) {
+                        scope_free(&sub);
+                        return false;
+                    }
+                }
+                scope_free(&sub);
+            }
+            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
+                SemScope sub;
+                sub.vars = NULL;
+                sub.parent = scope;
+                for (size_t j = 0; j < stmt->as.match_stmt.otherwise_branch.count; j++) {
+                    if (!check_stmt(stmt->as.match_stmt.otherwise_branch.statements[j], &sub)) {
+                        scope_free(&sub);
+                        return false;
+                    }
+                }
+                scope_free(&sub);
+            }
+            break;
+        }
+        case VSS_STMT_RAISE: {
+            infer_type(stmt->as.raise_stmt.expression, scope);
+            break;
+        }
         case VSS_STMT_ATTEMPT: {
             SemScope sub_try;
             sub_try.vars = NULL;
@@ -573,18 +571,35 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                 }
             }
             scope_free(&sub_try);
-            
-            SemScope sub_rescue;
-            sub_rescue.vars = NULL;
-            sub_rescue.parent = scope;
-            scope_define(&sub_rescue, stmt->as.attempt.problem_var, "text", true);
-            for (size_t j = 0; j < stmt->as.attempt.rescue_body.count; j++) {
-                if (!check_stmt(stmt->as.attempt.rescue_body.statements[j], &sub_rescue)) {
-                    scope_free(&sub_rescue);
-                    return false;
+
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
+                SemScope sub_rescue;
+                sub_rescue.vars = NULL;
+                sub_rescue.parent = scope;
+                scope_define(&sub_rescue, rc->problem_var,
+                             rc->error_type ? rc->error_type : "text", true);
+                for (size_t j = 0; j < rc->body.count; j++) {
+                    if (!check_stmt(rc->body.statements[j], &sub_rescue)) {
+                        scope_free(&sub_rescue);
+                        return false;
+                    }
                 }
+                scope_free(&sub_rescue);
             }
-            scope_free(&sub_rescue);
+
+            if (stmt->as.attempt.always_body.count > 0) {
+                SemScope sub_always;
+                sub_always.vars = NULL;
+                sub_always.parent = scope;
+                for (size_t j = 0; j < stmt->as.attempt.always_body.count; j++) {
+                    if (!check_stmt(stmt->as.attempt.always_body.statements[j], &sub_always)) {
+                        scope_free(&sub_always);
+                        return false;
+                    }
+                }
+                scope_free(&sub_always);
+            }
             break;
         }
         case VSS_STMT_SHAPE: {
@@ -644,6 +659,22 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
+        case VSS_STMT_GRAB: {
+            char bind_buf[256];
+            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
+                snprintf(bind_buf, sizeof(bind_buf), "%s", stmt->as.grab.alias);
+            } else {
+                vss_derive_module_binding_name(stmt->as.grab.module_name, bind_buf, sizeof(bind_buf));
+            }
+            if (bind_buf[0] != '\0') {
+                scope_define(scope, bind_buf, "any", false);
+                if (vss_explorer_is_active()) {
+                    vss_explorer_record_symbol("module", bind_buf, stmt->as.grab.module_name,
+                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -663,40 +694,57 @@ static VSS_Stmt *find_stmt_for_class(VSS_Block program, const char *name) {
     return NULL;
 }
 
-void vss_semantic_set_persistent(bool persistent) {
-    sem_persistent = persistent;
-}
-
-void vss_semantic_reset(void) {
+bool vss_semantic_analyze(VSS_Block program) {
+    // 1. Clean up any state from previous analyzer runs
     for (size_t i = 0; i < interface_count; i++) {
-        free_sem_interface(&interfaces[i]);
+        free(interfaces[i].name);
+        for (size_t j = 0; j < interfaces[i].task_count; j++) {
+            free(interfaces[i].tasks[j].name);
+            for (size_t k = 0; k < interfaces[i].tasks[j].param_count; k++) {
+                free(interfaces[i].tasks[j].params[k]);
+            }
+            free(interfaces[i].tasks[j].params);
+        }
+        free(interfaces[i].tasks);
     }
     free(interfaces);
     interfaces = NULL;
     interface_count = 0;
-
+    
     for (size_t i = 0; i < enum_count; i++) {
-        free_sem_enum(&enums[i]);
+        free(enums[i].name);
+        for (size_t j = 0; j < enums[i].member_count; j++) {
+            free(enums[i].members[j]);
+        }
+        free(enums[i].members);
     }
     free(enums);
     enums = NULL;
     enum_count = 0;
-
+    
     for (size_t i = 0; i < class_count; i++) {
-        free_sem_class(&classes[i]);
+        free(classes[i].name);
+        if (classes[i].parent_name) free(classes[i].parent_name);
+        for (size_t j = 0; j < classes[i].interface_count; j++) {
+            free(classes[i].interfaces[j]);
+        }
+        free(classes[i].interfaces);
+        for (size_t j = 0; j < classes[i].field_count; j++) {
+            free(classes[i].fields[j]);
+        }
+        free(classes[i].fields);
+        for (size_t j = 0; j < classes[i].method_count; j++) {
+            free(classes[i].methods[j].name);
+            for (size_t k = 0; k < classes[i].methods[j].param_count; k++) {
+                free(classes[i].methods[j].params[k]);
+            }
+            free(classes[i].methods[j].params);
+        }
+        free(classes[i].methods);
     }
     free(classes);
     classes = NULL;
     class_count = 0;
-
-    scope_free(&persistent_scope);
-}
-
-bool vss_semantic_analyze(VSS_Block program) {
-    // 1. Clean up any state from previous analyzer runs unless persistent REPL mode is active
-    if (!sem_persistent) {
-        vss_semantic_reset();
-    }
 
     // 2. Scan and register enums, interfaces, and classes (Pass 1)
     current_sem_stage = VSS_STAGE_SEM_PASS1;
@@ -704,18 +752,12 @@ bool vss_semantic_analyze(VSS_Block program) {
         VSS_Stmt *stmt = program.statements[i];
         if (stmt->kind == VSS_STMT_CHOICES) {
             SemEnum *e = find_enum(stmt->as.choices_decl.name);
-            SemEnum *curr = NULL;
             if (e) {
-                if (!sem_persistent) {
-                    sem_error(stmt->line, stmt->column, "Duplicate enum declaration '%s'.", stmt->as.choices_decl.name);
-                    return false;
-                }
-                free_sem_enum(e);
-                curr = e;
-            } else {
-                enums = realloc(enums, sizeof(SemEnum) * (enum_count + 1));
-                curr = &enums[enum_count++];
+                sem_error(stmt->line, stmt->column, "Duplicate enum declaration '%s'.", stmt->as.choices_decl.name);
+                return false;
             }
+            enums = realloc(enums, sizeof(SemEnum) * (enum_count + 1));
+            SemEnum *curr = &enums[enum_count++];
             curr->name = safe_strdup(stmt->as.choices_decl.name);
             curr->members = malloc(sizeof(char*) * stmt->as.choices_decl.member_count);
             curr->member_count = stmt->as.choices_decl.member_count;
@@ -730,18 +772,12 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_INTERFACE) {
             SemInterface *iface = find_interface(stmt->as.interface_decl.name);
-            SemInterface *curr = NULL;
             if (iface) {
-                if (!sem_persistent) {
-                    sem_error(stmt->line, stmt->column, "Duplicate interface declaration '%s'.", stmt->as.interface_decl.name);
-                    return false;
-                }
-                free_sem_interface(iface);
-                curr = iface;
-            } else {
-                interfaces = realloc(interfaces, sizeof(SemInterface) * (interface_count + 1));
-                curr = &interfaces[interface_count++];
+                sem_error(stmt->line, stmt->column, "Duplicate interface declaration '%s'.", stmt->as.interface_decl.name);
+                return false;
             }
+            interfaces = realloc(interfaces, sizeof(SemInterface) * (interface_count + 1));
+            SemInterface *curr = &interfaces[interface_count++];
             curr->name = safe_strdup(stmt->as.interface_decl.name);
             curr->tasks = malloc(sizeof(SemTaskSig) * stmt->as.interface_decl.task_count);
             curr->task_count = stmt->as.interface_decl.task_count;
@@ -762,18 +798,12 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_OBJECT) {
             SemClass *cls = find_class(stmt->as.object_decl.name);
-            SemClass *curr = NULL;
             if (cls) {
-                if (!sem_persistent) {
-                    sem_error(stmt->line, stmt->column, "Duplicate class declaration '%s'.", stmt->as.object_decl.name);
-                    return false;
-                }
-                free_sem_class(cls);
-                curr = cls;
-            } else {
-                classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
-                curr = &classes[class_count++];
+                sem_error(stmt->line, stmt->column, "Duplicate class declaration '%s'.", stmt->as.object_decl.name);
+                return false;
             }
+            classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
+            SemClass *curr = &classes[class_count++];
             curr->name = safe_strdup(stmt->as.object_decl.name);
             curr->parent_name = stmt->as.object_decl.parent_name ? safe_strdup(stmt->as.object_decl.parent_name) : NULL;
             curr->interfaces = malloc(sizeof(char*) * stmt->as.object_decl.interface_count);
@@ -815,18 +845,12 @@ bool vss_semantic_analyze(VSS_Block program) {
             }
         } else if (stmt->kind == VSS_STMT_SHAPE) {
             SemClass *cls = find_class(stmt->as.shape_decl.name);
-            SemClass *curr = NULL;
             if (cls) {
-                if (!sem_persistent) {
-                    sem_error(stmt->line, stmt->column, "Duplicate shape/class declaration '%s'.", stmt->as.shape_decl.name);
-                    return false;
-                }
-                free_sem_class(cls);
-                curr = cls;
-            } else {
-                classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
-                curr = &classes[class_count++];
+                sem_error(stmt->line, stmt->column, "Duplicate shape/class declaration '%s'.", stmt->as.shape_decl.name);
+                return false;
             }
+            classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
+            SemClass *curr = &classes[class_count++];
             curr->name = safe_strdup(stmt->as.shape_decl.name);
             curr->parent_name = NULL;
             curr->interfaces = NULL;
@@ -908,20 +932,15 @@ bool vss_semantic_analyze(VSS_Block program) {
     
     // 4. Type check statements (Pass 3)
     current_sem_stage = VSS_STAGE_SEM_PASS3;
-    SemScope local_scope;
-    local_scope.vars = NULL;
-    local_scope.parent = NULL;
-    SemScope *active_scope = sem_persistent ? &persistent_scope : &local_scope;
+    SemScope global_scope;
+    global_scope.vars = NULL;
+    global_scope.parent = NULL;
     for (size_t i = 0; i < program.count; i++) {
-        if (!check_stmt(program.statements[i], active_scope)) {
-            if (!sem_persistent) {
-                scope_free(&local_scope);
-            }
+        if (!check_stmt(program.statements[i], &global_scope)) {
+            scope_free(&global_scope);
             return false;
         }
     }
-    if (!sem_persistent) {
-        scope_free(&local_scope);
-    }
+    scope_free(&global_scope);
     return true;
 }

@@ -1,0 +1,10 @@
+note Nested submodule inside pkg/
+grab "../shared" as shared_from_inner
+
+task inner_tag
+    send "inner-ok"
+finish
+
+task bump_from_inner
+    send shared_from_inner.bump()
+finish

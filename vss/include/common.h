@@ -5,7 +5,22 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-extern const char *vss_current_source;
+#if defined(__EMSCRIPTEN__) || defined(VSS_EXPLORER_WASM)
+  #define VSS_THREAD_LOCAL
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+  #define VSS_THREAD_LOCAL _Thread_local
+#elif defined(_MSC_VER)
+  #define VSS_THREAD_LOCAL __declspec(thread)
+#elif defined(__GNUC__) || defined(__clang__)
+  #define VSS_THREAD_LOCAL __thread
+#else
+  #define VSS_THREAD_LOCAL
+#endif
+
+extern VSS_THREAD_LOCAL const char *vss_current_source;
+extern VSS_THREAD_LOCAL int vss_diag_last_line;
+extern VSS_THREAD_LOCAL int vss_diag_last_col;
+extern VSS_THREAD_LOCAL char vss_diag_last_msg[256];
 
 #endif
 

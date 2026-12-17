@@ -145,7 +145,10 @@ static VSS_TokenType keyword_type(const char *start, size_t length) {
         {"portion", VSS_TOKEN_PORTION},
         {"onward", VSS_TOKEN_ONWARD},
         {"rear", VSS_TOKEN_REAR},
-        {"gather", VSS_TOKEN_GATHER}
+        {"gather", VSS_TOKEN_GATHER},
+        {"raise", VSS_TOKEN_RAISE},
+        {"always", VSS_TOKEN_ALWAYS},
+        {"finally", VSS_TOKEN_FINALLY}
     };
 
     size_t count = sizeof(keywords) / sizeof(keywords[0]);
@@ -166,15 +169,59 @@ static VSS_Token identifier(VSS_Lexer *lexer) {
     return make_token(lexer, type);
 }
 
+static bool is_hex_digit(char c) {
+    return isdigit((unsigned char)c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 static VSS_Token number(VSS_Lexer *lexer) {
-    while (isdigit((unsigned char)peek_char(lexer))) {
+    // Check for 0x (hex), 0b (binary), 0o (octal)
+    if (lexer->start[0] == '0') {
+        char prefix = peek_char(lexer);
+        if (prefix == 'x' || prefix == 'X') {
+            advance_char(lexer);
+            while (is_hex_digit(peek_char(lexer)) || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+        if (prefix == 'b' || prefix == 'B') {
+            advance_char(lexer);
+            while (peek_char(lexer) == '0' || peek_char(lexer) == '1' || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+        if (prefix == 'o' || prefix == 'O') {
+            advance_char(lexer);
+            while ((peek_char(lexer) >= '0' && peek_char(lexer) <= '7') || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
+            return make_token(lexer, VSS_TOKEN_NUMBER);
+        }
+    }
+
+    while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
         advance_char(lexer);
     }
 
     if (peek_char(lexer) == '.' && isdigit((unsigned char)peek_next_char(lexer))) {
         advance_char(lexer);
-        while (isdigit((unsigned char)peek_char(lexer))) {
+        while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
             advance_char(lexer);
+        }
+    }
+
+    // Scientific notation: e.g. 1e-5, 2.5E+3, 1e10
+    if (peek_char(lexer) == 'e' || peek_char(lexer) == 'E') {
+        char next = peek_next_char(lexer);
+        if (isdigit((unsigned char)next) || next == '+' || next == '-') {
+            advance_char(lexer); // consume 'e'/'E'
+            if (peek_char(lexer) == '+' || peek_char(lexer) == '-') {
+                advance_char(lexer);
+            }
+            while (isdigit((unsigned char)peek_char(lexer)) || peek_char(lexer) == '_') {
+                advance_char(lexer);
+            }
         }
     }
 
@@ -245,6 +292,15 @@ VSS_Token vss_lexer_next(VSS_Lexer *lexer) {
 
     switch (c) {
         case '"': return string(lexer);
+        case '\'':
+            if (is_name_start(peek_char(lexer))) {
+                advance_char(lexer);
+                while (!is_at_end(lexer) && is_name_part(peek_char(lexer))) {
+                    advance_char(lexer);
+                }
+                return make_token(lexer, VSS_TOKEN_LIFETIME);
+            }
+            return error_token(lexer, "Unexpected character \"'\".");
         case '+': return make_token(lexer, VSS_TOKEN_PLUS);
         case '-':
             if (peek_char(lexer) == '>') {
@@ -261,6 +317,7 @@ VSS_Token vss_lexer_next(VSS_Lexer *lexer) {
         case '}': return make_token(lexer, VSS_TOKEN_RIGHT_BRACE);
         case ',': return make_token(lexer, VSS_TOKEN_COMMA);
         case ':': return make_token(lexer, VSS_TOKEN_COLON);
+        case ';': return make_token(lexer, VSS_TOKEN_SEMICOLON);
         case '.': return make_token(lexer, VSS_TOKEN_DOT);
         case '(': return make_token(lexer, VSS_TOKEN_LEFT_PAREN);
         case ')': return make_token(lexer, VSS_TOKEN_RIGHT_PAREN);
