@@ -41,7 +41,7 @@ The core mission of VSS is to become an independent, expressive, high-performanc
 | **Tuple Support (Immutable Sequences)**| `PARTIALLY IMPLEMENTED` | Supported via immutable portion slices and multi-value returns. Dedicated immutable struct shapes available. | Current (VSS 3.4) |
 | **Destructuring Assignment** | `IMPLEMENTED` | Declaration unpack `make x, y becomes expr` and reassignment unpack `x, y becomes expr` with unique temp tracking. | Current (VSS 3.4) |
 | **Slicing & Negative Indexing** | `IMPLEMENTED` | Unique VSS keywords: `seq portion start to end` (exclusive), `through` (inclusive), `onward` (to end); `seq rear offset`; negative index `seq item -k`. | Current (VSS 3.4) |
-| **Pattern Matching** | `PARTIALLY IMPLEMENTED` | `match` keyword reserved in lexer; full structural pattern matching is on roadmap. | VSS 3.4 |
+| **Pattern Matching** | `IMPLEMENTED` | Structural `match` statement supporting literals, wildcards (`_`), variable bindings, OR patterns, inclusive/exclusive ranges (`through`/`to`), type patterns (`x: Type`), list destructuring with `gather`, map destructuring, `(expr)` values, and `when` guards. | Current (VSS 3.5) |
 | **Function Overloading** | `MISSING` | Tasks are stored by name in symbol tables; redefining a task overwrites the prior symbol. | VSS 3.4 |
 | **Default & Keyword Arguments** | `IMPLEMENTED` | Default parameter evaluation supported: `task foo needs a, b becomes 10`. Handles standalone tasks, closures, and object constructors. | Current (VSS 3.4) |
 | **Variable-Length Arguments (Varargs)**| `IMPLEMENTED` | Unique VSS keyword `gather`: `task log needs level, gather messages`. Automatically packages remaining arguments into `VSS_ValList`. | Current (VSS 3.4) |
