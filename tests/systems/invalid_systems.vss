@@ -1,0 +1,5 @@
+profile systems
+
+task add_nums(a: i64, b: i64) -> i64
+    send yes
+finish

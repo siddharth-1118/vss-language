@@ -100,6 +100,8 @@ const char *vss_token_type_name(VSS_TokenType type) {
         case VSS_TOKEN_RAISE: return "VSS_TOKEN_RAISE";
         case VSS_TOKEN_ALWAYS: return "VSS_TOKEN_ALWAYS";
         case VSS_TOKEN_FINALLY: return "VSS_TOKEN_FINALLY";
+        case VSS_TOKEN_SEMICOLON: return "VSS_TOKEN_SEMICOLON";
+        case VSS_TOKEN_LIFETIME: return "VSS_TOKEN_LIFETIME";
         default: return "VSS_TOKEN_UNKNOWN";
     }
 }

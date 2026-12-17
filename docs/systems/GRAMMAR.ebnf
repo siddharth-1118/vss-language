@@ -1,0 +1,223 @@
+(* ============================================================================
+ * VSS Systems Formal Grammar (EBNF) — Milestone M2
+ * Compatible with hand-written LL(2) recursive-descent parser (vss/src/parser.c)
+ * ============================================================================ *)
+
+(* --- 1. Lexical Elements --------------------------------------------------- *)
+
+Program         = [ ProfileHeader ] , { Newline } , { TopLevelItem , { Newline } } , EOF ;
+ProfileHeader   = "profile" , ( "systems" | "standard" ) , Newline+ ;
+
+Identifier      = ( Letter | "_" ) , { Letter | Digit | "_" } ;
+Lifetime        = "'" , Identifier ;
+NumberLit       = HexLit | BinLit | OctLit | FloatLit | IntLit ;
+StringLit       = '"' , { StringChar | EscapeSeq } , '"' ;
+CharLit         = "'" , ( Char | EscapeSeq ) , "'" ;
+
+(* Profile-Gated / Contextual Keywords in VSS Systems:
+ *   profile, systems, standard, view, edit, unsafe, extern, as, try,
+ *   public, static, impl, where, dyn
+ * In VSS Standard mode, these remain valid Identifiers. *)
+
+(* --- 2. Top-Level & Module Items ------------------------------------------- *)
+
+TopLevelItem    = GrabStmt
+                | TaskDecl
+                | ExternDecl
+                | ShapeDecl
+                | ChoicesDecl
+                | InterfaceDecl
+                | ImplBlock
+                | StaticDecl
+                | Statement ;
+
+GrabStmt        = "grab" , ModulePath , [ "as" , Identifier ] , Newline+ ;
+ModulePath      = Identifier , { "." , Identifier } ;
+
+Visibility      = [ "public" ] ;
+
+(* --- 3. Declarations ------------------------------------------------------- *)
+
+TaskDecl        = Visibility , [ "unsafe" ] , "task" , Identifier ,
+                  [ GenericParams ] ,
+                  [ "needs" , ParamList ] ,
+                  [ "sends" , Type ] ,
+                  [ WhereClause ] ,
+                  Newline+ , Block , "finish" ;
+
+ExternDecl      = "extern" , StringLit , "task" , Identifier ,
+                  [ "needs" , ParamList ] ,
+                  [ "sends" , Type ] , Newline+ ;
+
+ParamList       = Param , { "," , Param } ;
+Param           = [ "make" ] , ( "mine" , [ ":" , BorrowKind , "Self" ]
+                               | Identifier , ":" , Type ) ;
+
+ShapeDecl       = Visibility , [ RepAttr ] , "shape" , Identifier ,
+                  [ GenericParams ] , [ WhereClause ] , Newline+ ,
+                  { FieldDecl | TaskDecl } ,
+                  "finish" ;
+
+RepAttr         = "repr" , "(" , ( "C" | "packed" ) , ")" ;
+FieldDecl       = Visibility , Identifier , ":" , Type , Newline+ ;
+
+ChoicesDecl     = Visibility , "choices" , Identifier ,
+                  [ GenericParams ] , [ WhereClause ] , Newline+ ,
+                  { VariantDecl } ,
+                  "finish" ;
+
+VariantDecl     = Identifier ,
+                  [ "(" , TypeList , ")"
+                  | "{" , StructFieldList , "}" ] ,
+                  Newline+ ;
+StructFieldList = FieldInline , { "," , FieldInline } , [ "," ] ;
+FieldInline     = Identifier , ":" , Type ;
+
+InterfaceDecl   = Visibility , [ "unsafe" ] , "interface" , Identifier ,
+                  [ GenericParams ] , [ ":" , TraitBounds ] , Newline+ ,
+                  { TaskSig } ,
+                  "finish" ;
+
+TaskSig         = [ "unsafe" ] , "task" , Identifier ,
+                  [ GenericParams ] ,
+                  [ "needs" , ParamList ] ,
+                  [ "sends" , Type ] , Newline+ ;
+
+ImplBlock       = [ "unsafe" ] , "implement" , [ GenericParams ] ,
+                  [ Type , "for" ] , Type , [ WhereClause ] , Newline+ ,
+                  { TaskDecl } ,
+                  "finish" ;
+
+StaticDecl      = Visibility , "static" , ( "keep" | "make" ) ,
+                  Identifier , ":" , Type , "becomes" , Expr , Newline+ ;
+
+(* --- 4. Generics & Types --------------------------------------------------- *)
+
+GenericParams   = "[" , GenericParam , { "," , GenericParam } , "]" ;
+GenericParam    = Lifetime
+                | Identifier , [ ":" , TraitBounds ] ;
+
+TraitBounds     = TraitBound , { "+" , TraitBound } ;
+TraitBound      = PathType ;
+
+WhereClause     = "where" , WherePred , { "," , WherePred } ;
+WherePred       = ( Lifetime | Identifier ) , ":" , TraitBounds ;
+
+Type            = BorrowKind , [ Lifetime ] , Type
+                | "dyn" , PathType
+                | "[" , Type , ";" , IntLit , "]"
+                | "(" , [ Type , "," , TypeList ] , ")"
+                | PathType ;
+
+BorrowKind      = "view" | "edit" ;
+PathType        = Identifier , { "." , Identifier } , [ "[" , TypeArgList , "]" ] ;
+TypeArgList     = ( Lifetime | Type ) , { "," , ( Lifetime | Type ) } ;
+TypeList        = Type , { "," , Type } ;
+
+(* --- 5. Statements & Control Flow ------------------------------------------ *)
+
+Block           = { Statement , { Newline } } ;
+
+Statement       = MakeStmt
+                | KeepStmt
+                | AssignStmt
+                | SayStmt
+                | SendStmt
+                | LeaveStmt
+                | SkipStmt
+                | WhenStmt
+                | DuringStmt
+                | RepeatStmt
+                | MatchStmt
+                | UnsafeBlock
+                | ExprStmt ;
+
+MakeStmt        = "make" , Pattern , [ ":" , Type ] , "becomes" , Expr , Newline+ ;
+KeepStmt        = "keep" , Pattern , [ ":" , Type ] , "becomes" , Expr , Newline+ ;
+AssignStmt      = PlaceExpr , "becomes" , Expr , Newline+ ;
+
+SayStmt         = "say" , Expr , Newline+ ;
+SendStmt        = "send" , [ Expr ] , Newline+ ;
+LeaveStmt       = "leave" , Newline+ ;
+SkipStmt        = "skip" , Newline+ ;
+
+WhenStmt        = "when" , Expr , Newline+ , Block ,
+                  { "orwhen" , Expr , Newline+ , Block } ,
+                  [ "otherwise" , Newline+ , Block ] ,
+                  "finish" , Newline+ ;
+
+DuringStmt      = "during" , Expr , Newline+ , Block , "finish" , Newline+ ;
+
+RepeatStmt      = "repeat" , ( Expr , "times"
+                             | "each" , Pattern , "in" , Expr
+                             | Identifier , "from" , Expr , ( "to" | "through" ) , Expr ) ,
+                  Newline+ , Block , "finish" , Newline+ ;
+
+MatchStmt       = "match" , Expr , Newline+ ,
+                  { "case" , Pattern , [ "when" , Expr ] , Newline+ , Block } ,
+                  "finish" , Newline+ ;
+
+UnsafeBlock     = "unsafe" , Newline+ , Block , "finish" , Newline+ ;
+ExprStmt        = Expr , Newline+ ;
+
+(* --- 6. Patterns ----------------------------------------------------------- *)
+
+Pattern         = "_"
+                | Literal
+                | [ "make" ] , Identifier
+                | PathType , "(" , [ PatternList ] , ")"
+                | PathType , "{" , [ FieldPatList ] , "}"
+                | "(" , Pattern , "," , PatternList , ")" ;
+
+PatternList     = Pattern , { "," , Pattern } ;
+FieldPatList    = FieldPat , { "," , FieldPat } , [ "," ] ;
+FieldPat        = Identifier , [ ":" , Pattern ] ;
+
+(* --- 7. Expressions & Operator Precedence (Lowest to Highest) -------------- *)
+
+Expr            = OrExpr ;
+OrExpr          = AndExpr , { "or" , AndExpr } ;
+AndExpr         = EqExpr , { "and" , EqExpr } ;
+EqExpr          = CmpExpr , { ( "same_as" | "not_same_as" ) , CmpExpr } ;
+CmpExpr         = CastExpr , { ( "above" | "below" | "at_least" | "at_most" | "in" | "not" , "in" ) , CastExpr } ;
+CastExpr        = TermExpr , { "as" , Type } ;
+TermExpr        = FactorExpr , { ( "+" | "-" ) , FactorExpr } ;
+FactorExpr      = UnaryExpr , { ( "*" | "/" | "%" ) , UnaryExpr } ;
+
+UnaryExpr       = ( "not" | "-" | "*" | "view" | "edit" | "try" ) , UnaryExpr
+                | PostfixExpr ;
+
+PostfixExpr     = PrimaryExpr , { PostfixOp } ;
+PostfixOp       = "(" , [ ArgList ] , ")"
+                | "::" , "[" , TypeArgList , "]"   (* turbofish disambiguation from indexing *)
+                | "[" , Expr , "]"
+                | "." , Identifier
+                | "item" , UnaryExpr
+                | "portion" , UnaryExpr , ( "to" | "through" ) , UnaryExpr
+                | "?" ;
+
+ArgList         = Expr , { "," , Expr } ;
+
+PrimaryExpr     = Literal
+                | Identifier
+                | "mine"
+                | "(" , Expr , ")"
+                | "(" , Expr , "," , ArgList , ")"
+                | "[" , [ ArgList ] , "]"
+                | "[" , Expr , ";" , Expr , "]"
+                | PathType , "{" , [ StructInitList ] , "}"
+                | ClosureExpr
+                | WhenExpr ;
+
+StructInitList  = StructInitField , { "," , StructInitField } , [ "," ] ;
+StructInitField = Identifier , ":" , Expr ;
+
+ClosureExpr     = [ "move" ] , "task" , [ "needs" , ParamList ] , [ "sends" , Type ] ,
+                  Newline+ , Block , "finish" ;
+
+WhenExpr        = "when" , Expr , Newline+ , Expr , Newline+ ,
+                  { "orwhen" , Expr , Newline+ , Expr , Newline+ } ,
+                  "otherwise" , Newline+ , Expr , Newline+ , "finish" ;
+
+PlaceExpr       = { "*" } , Identifier , { "." , Identifier | "[" , Expr , "]" } ;
+Literal         = NumberLit | StringLit | CharLit | "yes" | "no" | "empty" ;
