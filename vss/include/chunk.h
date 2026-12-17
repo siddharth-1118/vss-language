@@ -95,6 +95,13 @@ typedef enum {
     VSS_OP_RAISE,
     VSS_OP_ATTEMPT_TYPED,
 
+    // Structural Pattern Matching Opcodes
+    VSS_OP_IS_LIST,
+    VSS_OP_IS_MAP,
+    VSS_OP_IS_TYPE,
+    VSS_OP_IS_TYPE_LONG,
+    VSS_OP_RANGE_CHECK,
+
     // Lazy Iteration Protocol (lists, strings, buffers, and Generators)
     VSS_OP_ITER_NEXT,
 
