@@ -46,6 +46,15 @@ static char *safe_strdup(const char *s) {
     return dup;
 }
 
+static void append_iter_pair(VSS_ValList *target, VSS_Value first, VSS_Value second) {
+    VSS_Value pair = vss_value_new_list();
+    vss_value_retain(first);
+    vss_val_list_append(pair.as.list, first);
+    vss_value_retain(second);
+    vss_val_list_append(pair.as.list, second);
+    vss_val_list_append(target, pair);
+}
+
 static void add_cached_module(const char *name, VSS_Value exports, bool is_loading) {
     module_cache = realloc(module_cache, sizeof(CachedModule) * (module_cache_count + 1));
     module_cache[module_cache_count].name = safe_strdup(name);
@@ -1642,6 +1651,69 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     free(buf);
                 }
                 vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                break;
+            }
+            case VSS_OP_ITER_ENTRIES: {
+                uint8_t pair_mode = *frame->ip++;
+                VSS_Value col = pop();
+
+                if (pair_mode == 0) {
+                    if (col.type == VSS_VAL_LIST || col.type == VSS_VAL_STRING || col.type == VSS_VAL_BUFFER) {
+                        push(col);
+                        break;
+                    }
+                    if (col.type == VSS_VAL_MAP) {
+                        VSS_Value keys = vss_value_new_list();
+                        VSS_ValMap *m = col.as.map;
+                        for (size_t i = 0; i < m->count; i++) {
+                            vss_val_list_append(keys.as.list, vss_value_new_string(m->entries[i].key));
+                        }
+                        vss_value_release(col);
+                        push(keys);
+                        break;
+                    }
+                    vss_value_release(col);
+                    raise_runtime_error("Iteration expects a list, map, string, or buffer.");
+                }
+
+                VSS_Value pairs = vss_value_new_list();
+                if (col.type == VSS_VAL_MAP) {
+                    VSS_ValMap *m = col.as.map;
+                    for (size_t i = 0; i < m->count; i++) {
+                        VSS_Value k = vss_value_new_string(m->entries[i].key);
+                        append_iter_pair(pairs.as.list, k, m->entries[i].value);
+                        vss_value_release(k);
+                    }
+                } else if (col.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = col.as.list;
+                    for (size_t i = 0; i < l->count; i++) {
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        append_iter_pair(pairs.as.list, idx, l->items[i]);
+                    }
+                } else if (col.type == VSS_VAL_STRING) {
+                    const char *s = col.as.string->chars ? col.as.string->chars : "";
+                    size_t len = strlen(s);
+                    for (size_t i = 0; i < len; i++) {
+                        char ch_buf[2] = { s[i], '\0' };
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        VSS_Value ch = vss_value_new_string(ch_buf);
+                        append_iter_pair(pairs.as.list, idx, ch);
+                        vss_value_release(ch);
+                    }
+                } else if (col.type == VSS_VAL_BUFFER) {
+                    VSS_ValBuffer *b = col.as.buffer;
+                    for (size_t i = 0; i < b->size; i++) {
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        VSS_Value byte_val = vss_value_new_number((double)b->data[i]);
+                        append_iter_pair(pairs.as.list, idx, byte_val);
+                    }
+                } else {
+                    vss_value_release(pairs);
+                    vss_value_release(col);
+                    raise_runtime_error("Iteration expects a list, map, string, or buffer.");
+                }
+                vss_value_release(col);
+                push(pairs);
                 break;
             }
             default:

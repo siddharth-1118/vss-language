@@ -105,6 +105,7 @@ struct VSS_Expr {
         struct {
             VSS_Expr *expr;
             char *var_name;
+            char *val_var_name;
             VSS_Expr *collection;
             VSS_Expr *condition;
         } list_comp;
@@ -112,6 +113,7 @@ struct VSS_Expr {
             VSS_Expr *key_expr;
             VSS_Expr *value_expr;
             char *var_name;
+            char *val_var_name;
             VSS_Expr *collection;
             VSS_Expr *condition;
         } map_comp;
@@ -205,6 +207,7 @@ struct VSS_Stmt {
         } repeat_range;
         struct {
             char *var_name;
+            char *val_var_name;
             VSS_Expr *collection;
             VSS_Block body;
         } repeat_each;
@@ -316,8 +319,8 @@ VSS_Expr *vss_expr_new_mine(int line, int column);
 VSS_Expr *vss_expr_new_parent(int line, int column);
 VSS_Expr *vss_expr_new_struct_literal(const char *name, char **keys, VSS_Expr **values, size_t count, int line, int column);
 VSS_Expr *vss_expr_new_closure(char **params, size_t param_count, VSS_Block body, int line, int column);
-VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
-VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
+VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
+VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Expr *condition, int line, int column);
 
 void vss_expr_free(VSS_Expr *expr);
 
@@ -329,7 +332,7 @@ VSS_Stmt *vss_stmt_new_say(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_when(VSS_WhenBranch *branches, size_t branch_count, VSS_Block otherwise_branch, int line, int column);
 VSS_Stmt *vss_stmt_new_repeat_count(VSS_Expr *count_expr, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_repeat_range(const char *var_name, VSS_Expr *start, VSS_Expr *end, VSS_Block body, int line, int column);
-VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, VSS_Block body, int line, int column);
+VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, const char *val_var_name, VSS_Expr *collection, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_during(VSS_Expr *condition, VSS_Block body, int line, int column);
 VSS_Stmt *vss_stmt_new_leave(int line, int column);
 VSS_Stmt *vss_stmt_new_skip(int line, int column);

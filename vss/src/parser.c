@@ -747,6 +747,21 @@ static VSS_Block parse_closure_block(VSS_Parser *parser) {
     return block;
 }
 
+static void parse_each_vars(VSS_Parser *parser, const char *context, char **out_var, char **out_val_var) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "Expected loop variable name after 'each' in %s.", context);
+    consume(parser, VSS_TOKEN_IDENTIFIER, msg);
+    *out_var = parse_string_value(parser->previous.start, parser->previous.length);
+    *out_val_var = NULL;
+    if (match(parser, VSS_TOKEN_COMMA)) {
+        snprintf(msg, sizeof(msg), "Expected second loop variable name after ',' in %s.", context);
+        consume(parser, VSS_TOKEN_IDENTIFIER, msg);
+        *out_val_var = parse_string_value(parser->previous.start, parser->previous.length);
+    }
+    snprintf(msg, sizeof(msg), "Expected 'in' after variable name in %s.", context);
+    consume(parser, VSS_TOKEN_IN, msg);
+}
+
 static VSS_Expr *parse_primary(VSS_Parser *parser) {
     if (match(parser, VSS_TOKEN_LEFT_BRACE)) {
         VSS_Token op = parser->previous;
@@ -933,9 +948,9 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
             while (match(parser, VSS_TOKEN_NEWLINE));
             
             if (match(parser, VSS_TOKEN_EACH)) {
-                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in list comprehension.");
-                char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
-                consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in list comprehension.");
+                char *var_name = NULL;
+                char *val_var_name = NULL;
+                parse_each_vars(parser, "list comprehension", &var_name, &val_var_name);
                 VSS_Expr *collection = parse_expression(parser);
                 VSS_Expr *cond = NULL;
                 while (match(parser, VSS_TOKEN_NEWLINE));
@@ -945,10 +960,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                 }
                 consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of list comprehension.");
                 VSS_Expr *comp = tag_expr(
-                    vss_expr_new_list_comp(first_elem, var_name, collection, cond, op.line, op.column),
+                    vss_expr_new_list_comp(first_elem, var_name, val_var_name, collection, cond, op.line, op.column),
                     op.id, op.id, parser->previous.id
                 );
                 free(var_name);
+                if (val_var_name) free(val_var_name);
                 return comp;
             }
             
@@ -989,9 +1005,9 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
             while (match(parser, VSS_TOKEN_NEWLINE));
             
             if (match(parser, VSS_TOKEN_EACH)) {
-                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in map comprehension.");
-                char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
-                consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in map comprehension.");
+                char *var_name = NULL;
+                char *val_var_name = NULL;
+                parse_each_vars(parser, "map comprehension", &var_name, &val_var_name);
                 VSS_Expr *collection = parse_expression(parser);
                 VSS_Expr *cond = NULL;
                 while (match(parser, VSS_TOKEN_NEWLINE));
@@ -1001,10 +1017,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                 }
                 consume(parser, VSS_TOKEN_RIGHT_BRACKET, "Expected ']' at the end of map comprehension.");
                 VSS_Expr *comp = tag_expr(
-                    vss_expr_new_map_comp(first_key, first_val, var_name, collection, cond, op.line, op.column),
+                    vss_expr_new_map_comp(first_key, first_val, var_name, val_var_name, collection, cond, op.line, op.column),
                     op.id, op.id, parser->previous.id
                 );
                 free(var_name);
+                if (val_var_name) free(val_var_name);
                 return comp;
             }
             
@@ -1289,15 +1306,15 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
         VSS_Token op = parser->previous;
         
         if (match(parser, VSS_TOKEN_EACH)) {
-            // each loop
-            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'each'.");
-            char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
-            consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in 'each' loop.");
+            char *var_name = NULL;
+            char *val_var_name = NULL;
+            parse_each_vars(parser, "'each' loop", &var_name, &val_var_name);
             VSS_Expr *collection = parse_expression(parser);
             VSS_Block body = parse_block(parser);
             consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'repeat each' loop.");
-            VSS_Stmt *stmt = vss_stmt_new_repeat_each(var_name, collection, body, op.line, op.column);
+            VSS_Stmt *stmt = vss_stmt_new_repeat_each(var_name, val_var_name, collection, body, op.line, op.column);
             free(var_name);
+            if (val_var_name) free(val_var_name);
             return stmt;
         } else {
             // Check if range loop or count loop
