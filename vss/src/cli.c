@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
@@ -325,8 +326,10 @@ static bool repl_needs_more_input(const char *source) {
             case VSS_TOKEN_TASK:
             case VSS_TOKEN_ATTEMPT:
             case VSS_TOKEN_OBJECT:
+            case VSS_TOKEN_SHAPE:
             case VSS_TOKEN_CHOICES:
             case VSS_TOKEN_INTERFACE:
+            case VSS_TOKEN_BLUEPRINT:
             case VSS_TOKEN_CHOOSE:
             case VSS_TOKEN_MATCH:
                 block_depth++;
@@ -341,10 +344,43 @@ static bool repl_needs_more_input(const char *source) {
     return (block_depth > 0 || paren_depth > 0 || bracket_depth > 0 || brace_depth > 0);
 }
 
-static void lsp_send_message(const char *json_body) {
-    size_t len = strlen(json_body);
-    printf("Content-Length: %zu\r\n\r\n%s", len, json_body);
+static char *cli_strdup(const char *s) {
+    if (!s) return NULL;
+    size_t len = strlen(s);
+    char *copy = (char *)malloc(len + 1);
+    if (copy) memcpy(copy, s, len + 1);
+    return copy;
+}
+
+static int cli_strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        int da = tolower(ca);
+        int db = tolower(cb);
+        if (da != db) return da - db;
+        if (ca == '\0') return 0;
+    }
+    return 0;
+}
+
+static void lsp_send_buf(const VSS_JsonBuf *buf) {
+    size_t len = buf->len;
+    const char *data = buf->data ? buf->data : "";
+    printf("Content-Length: %zu\r\n\r\n%s", len, data);
     fflush(stdout);
+}
+
+static void lsp_append_id(VSS_JsonBuf *buf, VSS_Value *id_val) {
+    if (!id_val) {
+        vss_json_buf_append(buf, "null");
+    } else if (id_val->type == VSS_VAL_NUMBER) {
+        vss_json_buf_appendf(buf, "%.0f", id_val->as.number);
+    } else if (id_val->type == VSS_VAL_STRING && id_val->as.string) {
+        vss_json_buf_append_json_str(buf, id_val->as.string->chars);
+    } else {
+        vss_json_buf_append(buf, "null");
+    }
 }
 
 static VSS_Value *lsp_map_get(VSS_Value obj, const char *key) {
@@ -357,47 +393,673 @@ static VSS_Value *lsp_map_get(VSS_Value obj, const char *key) {
     return NULL;
 }
 
-static void lsp_publish_diagnostics(const char *uri, const char *text) {
+typedef struct {
+    char *uri;
+    char *text;
+} LspDocument;
+
+static LspDocument *lsp_docs = NULL;
+static size_t lsp_doc_count = 0;
+
+static void lsp_doc_set(const char *uri, const char *text) {
     if (!uri || !text) return;
-    vss_current_source = (char *)text;
-    vss_diag_last_line = 0;
-    vss_diag_last_col = 0;
-    vss_diag_last_msg[0] = '\0';
+    for (size_t i = 0; i < lsp_doc_count; i++) {
+        if (strcmp(lsp_docs[i].uri, uri) == 0) {
+            free(lsp_docs[i].text);
+            lsp_docs[i].text = cli_strdup(text);
+            return;
+        }
+    }
+    LspDocument *grown = (LspDocument *)realloc(lsp_docs, sizeof(LspDocument) * (lsp_doc_count + 1));
+    if (!grown) return;
+    lsp_docs = grown;
+    lsp_docs[lsp_doc_count].uri = cli_strdup(uri);
+    lsp_docs[lsp_doc_count].text = cli_strdup(text);
+    lsp_doc_count++;
+}
+
+static const char *lsp_doc_get(const char *uri) {
+    if (!uri) return NULL;
+    for (size_t i = 0; i < lsp_doc_count; i++) {
+        if (strcmp(lsp_docs[i].uri, uri) == 0) {
+            return lsp_docs[i].text;
+        }
+    }
+    return NULL;
+}
+
+static void lsp_doc_remove(const char *uri) {
+    if (!uri) return;
+    for (size_t i = 0; i < lsp_doc_count; i++) {
+        if (strcmp(lsp_docs[i].uri, uri) == 0) {
+            free(lsp_docs[i].uri);
+            free(lsp_docs[i].text);
+            if (i + 1 < lsp_doc_count) {
+                lsp_docs[i] = lsp_docs[lsp_doc_count - 1];
+            }
+            lsp_doc_count--;
+            return;
+        }
+    }
+}
+
+static void lsp_docs_free(void) {
+    for (size_t i = 0; i < lsp_doc_count; i++) {
+        free(lsp_docs[i].uri);
+        free(lsp_docs[i].text);
+    }
+    free(lsp_docs);
+    lsp_docs = NULL;
+    lsp_doc_count = 0;
+}
+
+typedef struct LspSymbol {
+    char *name;
+    char *detail;
+    int symbol_kind; /* LSP SymbolKind */
+    int comp_kind;   /* LSP CompletionItemKind */
+    int line;        /* 1-based */
+    int col;         /* 1-based */
+    int end_line;    /* 1-based */
+    struct LspSymbol *children;
+    size_t child_count;
+} LspSymbol;
+
+static void lsp_symbols_free(LspSymbol *syms, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        free(syms[i].name);
+        free(syms[i].detail);
+        lsp_symbols_free(syms[i].children, syms[i].child_count);
+    }
+    free(syms);
+}
+
+static void lsp_format_task_detail(VSS_Stmt *stmt, char *out, size_t out_size) {
+    const char *prefix = "task";
+    if (stmt->as.task.is_async) prefix = "async task";
+    else if (stmt->as.task.is_coroutine) prefix = "coroutine task";
+
+    VSS_JsonBuf sb;
+    vss_json_buf_init(&sb);
+    vss_json_buf_appendf(&sb, "%s %s(", prefix, stmt->as.task.name ? stmt->as.task.name : "");
+    for (size_t i = 0; i < stmt->as.task.param_count; i++) {
+        if (i > 0) vss_json_buf_append(&sb, ", ");
+        if (stmt->as.task.has_gather && i + 1 == stmt->as.task.param_count) {
+            vss_json_buf_append(&sb, "gather ");
+        }
+        vss_json_buf_append(&sb, stmt->as.task.params[i]);
+        if (stmt->as.task.defaults && stmt->as.task.defaults[i] != NULL) {
+            vss_json_buf_append(&sb, "=...");
+        }
+    }
+    vss_json_buf_append(&sb, ")");
+    if (stmt->as.task.return_type && stmt->as.task.return_type[0] != '\0') {
+        vss_json_buf_appendf(&sb, " -> %s", stmt->as.task.return_type);
+    }
+    snprintf(out, out_size, "%s", sb.data ? sb.data : prefix);
+    vss_json_buf_free(&sb);
+}
+
+static int lsp_block_end_line(VSS_Block block, int fallback_line) {
+    int max_line = fallback_line;
+    for (size_t i = 0; i < block.count; i++) {
+        if (block.statements[i] && block.statements[i]->line > max_line) {
+            max_line = block.statements[i]->line;
+        }
+    }
+    return max_line;
+}
+
+static void lsp_add_symbol(LspSymbol **list, size_t *count, const char *name, const char *detail,
+                           int symbol_kind, int comp_kind, int line, int col, int end_line) {
+    if (!name || name[0] == '\0') return;
+    LspSymbol *grown = (LspSymbol *)realloc(*list, sizeof(LspSymbol) * (*count + 1));
+    if (!grown) return;
+    *list = grown;
+    LspSymbol *s = &(*list)[*count];
+    s->name = cli_strdup(name);
+    s->detail = cli_strdup(detail ? detail : "");
+    s->symbol_kind = symbol_kind;
+    s->comp_kind = comp_kind;
+    s->line = line > 0 ? line : 1;
+    s->col = col > 0 ? col : 1;
+    s->end_line = end_line >= s->line ? end_line : s->line;
+    s->children = NULL;
+    s->child_count = 0;
+    (*count)++;
+}
+
+static void lsp_collect_symbols(const char *text, LspSymbol **out_syms, size_t *out_count) {
+    *out_syms = NULL;
+    *out_count = 0;
+    if (!text) return;
+
+    VSS_DiagList sink;
+    vss_diag_list_init(&sink);
+    const char *prev_src = vss_current_source;
+    vss_current_source = text;
     VSS_Lexer lexer;
     vss_lexer_init(&lexer, text);
     VSS_Parser parser;
     vss_parser_init(&parser, &lexer);
+    vss_parser_set_diagnostics(&parser, &sink);
     VSS_Block ast = vss_parse_program(&parser);
-    bool sem_ok = true;
-    if (!parser.had_error) {
-        sem_ok = vss_semantic_analyze(ast);
-    }
-    bool has_err = parser.had_error || !sem_ok;
-    vss_block_free(ast);
-    vss_current_source = NULL;
+    vss_current_source = prev_src;
+    vss_diag_list_free(&sink);
 
-    char buf[2048];
-    if (has_err) {
-        int line0 = (vss_diag_last_line > 0) ? (vss_diag_last_line - 1) : 0;
-        int col0 = (vss_diag_last_col > 0) ? (vss_diag_last_col - 1) : 0;
-        char esc_msg[512];
-        size_t j = 0;
-        const char *src_m = vss_diag_last_msg[0] ? vss_diag_last_msg : (parser.had_error ? "Syntax error" : "Semantic error");
-        for (size_t i = 0; src_m[i] && j + 2 < sizeof(esc_msg); i++) {
-            if (src_m[i] == '"' || src_m[i] == '\\') esc_msg[j++] = '\\';
-            if (src_m[i] == '\n' || src_m[i] == '\r') esc_msg[j++] = ' ';
-            else esc_msg[j++] = src_m[i];
+    for (size_t i = 0; i < ast.count; i++) {
+        VSS_Stmt *stmt = ast.statements[i];
+        if (!stmt) continue;
+
+        if (stmt->kind == VSS_STMT_TASK) {
+            char detail[256];
+            lsp_format_task_detail(stmt, detail, sizeof(detail));
+            int end_l = lsp_block_end_line(stmt->as.task.body, stmt->line);
+            lsp_add_symbol(out_syms, out_count, stmt->as.task.name, detail,
+                           12, 3, stmt->line, stmt->column, end_l);
+        } else if (stmt->kind == VSS_STMT_OBJECT) {
+            char detail[256];
+            if (stmt->as.object_decl.parent_name) {
+                snprintf(detail, sizeof(detail), "object extends %s", stmt->as.object_decl.parent_name);
+            } else {
+                snprintf(detail, sizeof(detail), "object");
+            }
+            int max_line = stmt->line;
+            for (size_t m = 0; m < stmt->as.object_decl.member_count; m++) {
+                VSS_Stmt *mem = stmt->as.object_decl.members[m];
+                if (mem && mem->line > max_line) max_line = mem->line;
+            }
+            lsp_add_symbol(out_syms, out_count, stmt->as.object_decl.name, detail,
+                           5, 7, stmt->line, stmt->column, max_line);
+            LspSymbol *cls_sym = &(*out_syms)[*out_count - 1];
+            for (size_t m = 0; m < stmt->as.object_decl.member_count; m++) {
+                VSS_Stmt *mem = stmt->as.object_decl.members[m];
+                if (!mem) continue;
+                if (mem->kind == VSS_STMT_FIELD) {
+                    char fdet[128];
+                    snprintf(fdet, sizeof(fdet), "field%s%s",
+                             mem->as.field_decl.type_name ? ": " : "",
+                             mem->as.field_decl.type_name ? mem->as.field_decl.type_name : "");
+                    lsp_add_symbol(&cls_sym->children, &cls_sym->child_count,
+                                   mem->as.field_decl.name, fdet,
+                                   8, 5, mem->line, mem->column, mem->line);
+                } else if (mem->kind == VSS_STMT_MAKE || mem->kind == VSS_STMT_KEEP) {
+                    const char *fname = (mem->kind == VSS_STMT_MAKE) ? mem->as.make.name : mem->as.keep.name;
+                    const char *ftype = (mem->kind == VSS_STMT_MAKE) ? mem->as.make.type_name : mem->as.keep.type_name;
+                    char fdet[128];
+                    snprintf(fdet, sizeof(fdet), "field%s%s",
+                             ftype ? ": " : "",
+                             ftype ? ftype : "");
+                    lsp_add_symbol(&cls_sym->children, &cls_sym->child_count,
+                                   fname, fdet,
+                                   8, 5, mem->line, mem->column, mem->line);
+                } else if (mem->kind == VSS_STMT_TASK) {
+                    char mdet[256];
+                    lsp_format_task_detail(mem, mdet, sizeof(mdet));
+                    int ml = lsp_block_end_line(mem->as.task.body, mem->line);
+                    lsp_add_symbol(&cls_sym->children, &cls_sym->child_count,
+                                   mem->as.task.name, mdet,
+                                   6, 2, mem->line, mem->column, ml);
+                }
+            }
+        } else if (stmt->kind == VSS_STMT_SHAPE) {
+            int max_line = stmt->line;
+            for (size_t m = 0; m < stmt->as.shape_decl.member_count; m++) {
+                if (stmt->as.shape_decl.members[m] && stmt->as.shape_decl.members[m]->line > max_line) {
+                    max_line = stmt->as.shape_decl.members[m]->line;
+                }
+            }
+            lsp_add_symbol(out_syms, out_count, stmt->as.shape_decl.name, "shape",
+                           23, 22, stmt->line, stmt->column, max_line);
+            LspSymbol *shp = &(*out_syms)[*out_count - 1];
+            for (size_t m = 0; m < stmt->as.shape_decl.member_count; m++) {
+                VSS_Stmt *mem = stmt->as.shape_decl.members[m];
+                if (!mem) continue;
+                if (mem->kind == VSS_STMT_FIELD) {
+                    char fdet[128];
+                    snprintf(fdet, sizeof(fdet), "field%s%s",
+                             mem->as.field_decl.type_name ? ": " : "",
+                             mem->as.field_decl.type_name ? mem->as.field_decl.type_name : "");
+                    lsp_add_symbol(&shp->children, &shp->child_count,
+                                   mem->as.field_decl.name, fdet,
+                                   8, 5, mem->line, mem->column, mem->line);
+                } else if (mem->kind == VSS_STMT_MAKE || mem->kind == VSS_STMT_KEEP) {
+                    const char *fname = (mem->kind == VSS_STMT_MAKE) ? mem->as.make.name : mem->as.keep.name;
+                    const char *ftype = (mem->kind == VSS_STMT_MAKE) ? mem->as.make.type_name : mem->as.keep.type_name;
+                    char fdet[128];
+                    snprintf(fdet, sizeof(fdet), "field%s%s",
+                             ftype ? ": " : "",
+                             ftype ? ftype : "");
+                    lsp_add_symbol(&shp->children, &shp->child_count,
+                                   fname, fdet,
+                                   8, 5, mem->line, mem->column, mem->line);
+                }
+            }
+        } else if (stmt->kind == VSS_STMT_CHOICES) {
+            lsp_add_symbol(out_syms, out_count, stmt->as.choices_decl.name, "choices enum",
+                           10, 13, stmt->line, stmt->column, stmt->line);
+            LspSymbol *enm = &(*out_syms)[*out_count - 1];
+            for (size_t m = 0; m < stmt->as.choices_decl.member_count; m++) {
+                lsp_add_symbol(&enm->children, &enm->child_count,
+                               stmt->as.choices_decl.members[m], "enum member",
+                               22, 20, stmt->line, stmt->column, stmt->line);
+            }
+        } else if (stmt->kind == VSS_STMT_INTERFACE) {
+            lsp_add_symbol(out_syms, out_count, stmt->as.interface_decl.name, "interface",
+                           11, 8, stmt->line, stmt->column, stmt->line);
+            LspSymbol *iface = &(*out_syms)[*out_count - 1];
+            for (size_t m = 0; m < stmt->as.interface_decl.task_count; m++) {
+                VSS_Stmt *t = stmt->as.interface_decl.task_decls[m];
+                if (t && t->kind == VSS_STMT_TASK) {
+                    char mdet[256];
+                    lsp_format_task_detail(t, mdet, sizeof(mdet));
+                    lsp_add_symbol(&iface->children, &iface->child_count,
+                                   t->as.task.name, mdet,
+                                   6, 2, t->line, t->column, t->line);
+                }
+            }
+        } else if (stmt->kind == VSS_STMT_MAKE) {
+            char detail[128];
+            if (stmt->as.make.type_name) {
+                snprintf(detail, sizeof(detail), "make: %s", stmt->as.make.type_name);
+            } else {
+                snprintf(detail, sizeof(detail), "make variable");
+            }
+            lsp_add_symbol(out_syms, out_count, stmt->as.make.name, detail,
+                           13, 6, stmt->line, stmt->column, stmt->line);
+        } else if (stmt->kind == VSS_STMT_KEEP) {
+            char detail[128];
+            if (stmt->as.keep.type_name) {
+                snprintf(detail, sizeof(detail), "keep: %s", stmt->as.keep.type_name);
+            } else {
+                snprintf(detail, sizeof(detail), "keep constant");
+            }
+            lsp_add_symbol(out_syms, out_count, stmt->as.keep.name, detail,
+                           14, 21, stmt->line, stmt->column, stmt->line);
+        } else if (stmt->kind == VSS_STMT_UNPACK && stmt->as.unpack.is_declaration) {
+            for (size_t m = 0; m < stmt->as.unpack.name_count; m++) {
+                lsp_add_symbol(out_syms, out_count, stmt->as.unpack.names[m], "unpacked variable",
+                               13, 6, stmt->line, stmt->column, stmt->line);
+            }
+        } else if (stmt->kind == VSS_STMT_GRAB && stmt->as.grab.module_name) {
+            char bind_name[128];
+            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
+                snprintf(bind_name, sizeof(bind_name), "%s", stmt->as.grab.alias);
+            } else {
+                vss_derive_module_binding_name(stmt->as.grab.module_name, bind_name, sizeof(bind_name));
+            }
+            if (bind_name[0] != '\0') {
+                char detail[256];
+                snprintf(detail, sizeof(detail), "module %s", stmt->as.grab.module_name);
+                lsp_add_symbol(out_syms, out_count, bind_name, detail,
+                               2, 9, stmt->line, stmt->column, stmt->line);
+            }
         }
-        esc_msg[j] = '\0';
-        snprintf(buf, sizeof(buf),
-            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"%s\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}},\"severity\":1,\"source\":\"vss\",\"message\":\"%s\"}]}}",
-            uri, line0, col0, line0, col0 + 1, esc_msg);
-    } else {
-        snprintf(buf, sizeof(buf),
-            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"%s\",\"diagnostics\":[]}}",
-            uri);
     }
-    lsp_send_message(buf);
+
+    vss_block_free(ast);
+}
+
+static const LspSymbol *lsp_find_symbol(const LspSymbol *syms, size_t count, const char *name) {
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(syms[i].name, name) == 0) return &syms[i];
+        const LspSymbol *child = lsp_find_symbol(syms[i].children, syms[i].child_count, name);
+        if (child) return child;
+    }
+    return NULL;
+}
+
+static bool lsp_word_at_position(const char *text, int line0, int char0, char *out_buf, size_t out_size) {
+    if (!text || line0 < 0 || char0 < 0 || out_size < 2) return false;
+    const char *p = text;
+    int cur_line = 0;
+    while (*p && cur_line < line0) {
+        if (*p == '\n') cur_line++;
+        p++;
+    }
+    if (cur_line != line0) return false;
+
+    const char *line_start = p;
+    const char *line_end = line_start;
+    while (*line_end && *line_end != '\n' && *line_end != '\r') line_end++;
+    size_t line_len = (size_t)(line_end - line_start);
+    size_t pos = (size_t)char0;
+    if (pos > line_len) pos = line_len;
+
+    if (pos == line_len && pos > 0) pos--;
+    else if (pos < line_len && !(isalnum((unsigned char)line_start[pos]) || line_start[pos] == '_') && pos > 0 &&
+             (isalnum((unsigned char)line_start[pos - 1]) || line_start[pos - 1] == '_')) {
+        pos--;
+    }
+
+    if (pos >= line_len || !(isalnum((unsigned char)line_start[pos]) || line_start[pos] == '_')) {
+        return false;
+    }
+
+    size_t start = pos;
+    while (start > 0 && (isalnum((unsigned char)line_start[start - 1]) || line_start[start - 1] == '_')) {
+        start--;
+    }
+    size_t end = pos + 1;
+    while (end < line_len && (isalnum((unsigned char)line_start[end]) || line_start[end] == '_')) {
+        end++;
+    }
+
+    size_t wlen = end - start;
+    if (wlen == 0) return false;
+    if (wlen >= out_size) wlen = out_size - 1;
+    memcpy(out_buf, line_start + start, wlen);
+    out_buf[wlen] = '\0';
+    return true;
+}
+
+static void lsp_append_symbol_json(VSS_JsonBuf *buf, const LspSymbol *sym) {
+    int line0 = sym->line > 0 ? sym->line - 1 : 0;
+    int col0 = sym->col > 0 ? sym->col - 1 : 0;
+    int end_line0 = sym->end_line > 0 ? sym->end_line - 1 : line0;
+    size_t name_len = strlen(sym->name);
+
+    vss_json_buf_append(buf, "{\"name\":");
+    vss_json_buf_append_json_str(buf, sym->name);
+    if (sym->detail && sym->detail[0] != '\0') {
+        vss_json_buf_append(buf, ",\"detail\":");
+        vss_json_buf_append_json_str(buf, sym->detail);
+    }
+    vss_json_buf_appendf(buf,
+        ",\"kind\":%d,"
+        "\"range\":{\"start\":{\"line\":%d,\"character\":0},\"end\":{\"line\":%d,\"character\":0}},"
+        "\"selectionRange\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%zu}}",
+        sym->symbol_kind, line0, end_line0, line0, col0, line0, col0 + name_len);
+
+    if (sym->child_count > 0) {
+        vss_json_buf_append(buf, ",\"children\":[");
+        for (size_t i = 0; i < sym->child_count; i++) {
+            if (i > 0) vss_json_buf_append(buf, ",");
+            lsp_append_symbol_json(buf, &sym->children[i]);
+        }
+        vss_json_buf_append(buf, "]");
+    }
+    vss_json_buf_append(buf, "}");
+}
+
+static void lsp_publish_diagnostics(const char *uri, const char *text) {
+    if (!uri || !text) return;
+
+    VSS_DiagList diags;
+    vss_diag_list_init(&diags);
+
+    const char *prev_src = vss_current_source;
+    vss_current_source = text;
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, text);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    vss_parser_set_diagnostics(&parser, &diags);
+    VSS_Block ast = vss_parse_program(&parser);
+    if (!parser.had_error) {
+        if (vss_sys_source_has_systems_profile(text)) {
+            VSS_SysTypeChecker tc;
+            vss_sys_checker_init(&tc, text);
+            bool sys_ok = vss_sys_check_program(&tc, ast);
+            if (sys_ok) {
+                VSS_MirProgram mir_prog;
+                if (vss_mir_lower_program(&tc, ast, &mir_prog)) {
+                    if (vss_ownership_analyze_program(&mir_prog, &tc.diags)) {
+                        vss_borrow_check_program(&mir_prog, &tc.diags);
+                    }
+                }
+                vss_mir_program_free(&mir_prog);
+            }
+            for (size_t i = 0; i < tc.diags.count; i++) {
+                VSS_TypeDiag *td = &tc.diags.items[i];
+                VSS_JsonBuf msg_buf;
+                vss_json_buf_init(&msg_buf);
+                vss_json_buf_appendf(&msg_buf, "[%s] %s",
+                                     td->code[0] ? td->code : "E0000",
+                                     td->message ? td->message : "Systems error");
+                vss_diag_list_add(&diags, td->line, td->column, 1, 1,
+                                  msg_buf.data ? msg_buf.data : "Systems error");
+                vss_json_buf_free(&msg_buf);
+            }
+            vss_sys_checker_free(&tc);
+        }
+        vss_semantic_analyze_with_diagnostics(ast, &diags);
+    }
+    vss_block_free(ast);
+    vss_current_source = prev_src;
+
+    VSS_JsonBuf buf;
+    vss_json_buf_init(&buf);
+    vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    vss_json_buf_append_json_str(&buf, uri);
+    vss_json_buf_append(&buf, ",\"diagnostics\":[");
+    for (size_t i = 0; i < diags.count; i++) {
+        VSS_Diagnostic *d = &diags.items[i];
+        int l0 = d->line > 0 ? d->line - 1 : 0;
+        int c0 = d->column > 0 ? d->column - 1 : 0;
+        int c1 = c0 + (d->length > 0 ? d->length : 1);
+        if (i > 0) vss_json_buf_append(&buf, ",");
+        vss_json_buf_appendf(&buf,
+            "{\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}},\"severity\":%d,\"source\":\"vss\",\"message\":",
+            l0, c0, l0, c1, d->severity);
+        vss_json_buf_append_json_str(&buf, d->message ? d->message : "Error");
+        vss_json_buf_append(&buf, "}");
+    }
+    vss_json_buf_append(&buf, "]}}");
+
+    lsp_send_buf(&buf);
+    vss_json_buf_free(&buf);
+    vss_diag_list_free(&diags);
+}
+
+static void lsp_handle_document_symbol(VSS_Value *id_val, const char *uri) {
+    const char *text = lsp_doc_get(uri);
+    LspSymbol *syms = NULL;
+    size_t count = 0;
+    if (text) {
+        lsp_collect_symbols(text, &syms, &count);
+    }
+
+    VSS_JsonBuf buf;
+    vss_json_buf_init(&buf);
+    vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+    lsp_append_id(&buf, id_val);
+    vss_json_buf_append(&buf, ",\"result\":[");
+    for (size_t i = 0; i < count; i++) {
+        if (i > 0) vss_json_buf_append(&buf, ",");
+        lsp_append_symbol_json(&buf, &syms[i]);
+    }
+    vss_json_buf_append(&buf, "]}");
+    lsp_send_buf(&buf);
+    vss_json_buf_free(&buf);
+    lsp_symbols_free(syms, count);
+}
+
+static void lsp_handle_definition(VSS_Value *id_val, const char *uri, int line0, int char0) {
+    const char *text = lsp_doc_get(uri);
+    char word[128];
+    const LspSymbol *found = NULL;
+    LspSymbol *syms = NULL;
+    size_t count = 0;
+
+    if (text && lsp_word_at_position(text, line0, char0, word, sizeof(word))) {
+        lsp_collect_symbols(text, &syms, &count);
+        found = lsp_find_symbol(syms, count, word);
+    }
+
+    VSS_JsonBuf buf;
+    vss_json_buf_init(&buf);
+    vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+    lsp_append_id(&buf, id_val);
+    if (found) {
+        int fl0 = found->line > 0 ? found->line - 1 : 0;
+        int fc0 = found->col > 0 ? found->col - 1 : 0;
+        int fc1 = fc0 + (int)strlen(found->name);
+        vss_json_buf_append(&buf, ",\"result\":{\"uri\":");
+        vss_json_buf_append_json_str(&buf, uri);
+        vss_json_buf_appendf(&buf,
+            ",\"range\":{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}}",
+            fl0, fc0, fl0, fc1);
+    } else {
+        vss_json_buf_append(&buf, ",\"result\":null");
+    }
+    vss_json_buf_append(&buf, "}");
+    lsp_send_buf(&buf);
+    vss_json_buf_free(&buf);
+    lsp_symbols_free(syms, count);
+}
+
+static const char *lsp_keyword_doc(const char *word) {
+    struct HoverDoc {
+        const char *name;
+        const char *doc;
+    };
+    static const struct HoverDoc docs[] = {
+        {"make", "**make** `<name>[: Type] becomes <expr>` - Declare a mutable variable."},
+        {"keep", "**keep** `<name>[: Type] becomes <expr>` - Declare an immutable constant."},
+        {"task", "**task** `<name> [needs p1, p2] ... finish` - Define a callable function or method."},
+        {"async", "**async task** `<name> ... finish` - Define a cooperative asynchronous coroutine task."},
+        {"coroutine", "**coroutine task** `<name> ... finish` - Define a lazy generator coroutine."},
+        {"await", "**await** `<task_or_generator>` - Drive an async task to completion and return its value."},
+        {"yield", "**yield** `<expr>` - Pause coroutine execution and emit a value."},
+        {"when", "**when** `<cond> ... [orwhen <cond> ...] [otherwise ...] finish` - Conditional branching."},
+        {"match", "**match** `<expr> case <pattern> [when <guard>] -> ... [otherwise -> ...] finish` - Structural pattern matching."},
+        {"repeat", "**repeat** `N times` / `i through a to b` / `each x in seq` - Loop construct."},
+        {"during", "**during** `<cond> ... finish` - While loop."},
+        {"attempt", "**attempt** `... rescue [ErrType as] e [always ...] finish` - Exception handling block."},
+        {"always", "**always** `... finish` - Deterministic cleanup block inside `attempt`."},
+        {"finally", "**finally** `... finish` - Alias for `always` deterministic cleanup block."},
+        {"raise", "**raise** `<expr>` - Throw an exception or custom error instance."},
+        {"grab", "**grab** `<module>` or `grab \"path/to/mod\" [as alias]` - Import a module or package."},
+        {"object", "**object** `<Name> [extends Parent] [implements Iface] ... finish` - Define a class."},
+        {"shape", "**shape** `<Name> ... finish` - Define a structured data type."},
+        {"choices", "**choices** `<Name> ... finish` - Define an enumeration."},
+        {"interface", "**interface** `<Name> ... finish` - Define a task signature contract."},
+        {"blueprint", "**blueprint** `<Name> ... finish` - Define an interface contract."},
+        {"portion", "`seq portion start to|through|onward [stop]` - Slice a list, string, or buffer."},
+        {"rear", "`seq rear offset` - Index from the end of a list, string, or buffer (1-based)."},
+        {"gather", "**gather** `rest` - Collect variadic remaining arguments or list pattern tail."},
+        {"async_gather", "`async_gather([t1, t2, ...])` - Run async tasks concurrently via the cooperative scheduler."},
+        {"__gc_collect", "`__gc_collect()` - Run the cycle-detecting garbage collector and return reclaimed count."},
+        {"__read_bytes", "`__read_bytes(path)` - Read raw binary bytes from a file into a buffer."},
+        {"__write_bytes", "`__write_bytes(buf, path)` - Write a binary buffer to a file."},
+        {"map_list", "`map_list(list, fn)` - Transform each element of a list with a closure or task."},
+        {"filter", "`filter(list, fn)` - Return elements of a list where `fn(x) same_as yes`."},
+        {"reduce", "`reduce(list, initial, fn)` - Fold a list from left to right."}
+    };
+    size_t count = sizeof(docs) / sizeof(docs[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(docs[i].name, word) == 0) return docs[i].doc;
+    }
+    return NULL;
+}
+
+static void lsp_handle_hover(VSS_Value *id_val, const char *uri, int line0, int char0) {
+    const char *text = lsp_doc_get(uri);
+    char word[128];
+    bool has_word = (text && lsp_word_at_position(text, line0, char0, word, sizeof(word)));
+
+    LspSymbol *syms = NULL;
+    size_t count = 0;
+    const LspSymbol *sym = NULL;
+    const char *kw_doc = NULL;
+    if (has_word) {
+        lsp_collect_symbols(text, &syms, &count);
+        sym = lsp_find_symbol(syms, count, word);
+        if (!sym) kw_doc = lsp_keyword_doc(word);
+    }
+
+    VSS_JsonBuf buf;
+    vss_json_buf_init(&buf);
+    vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+    lsp_append_id(&buf, id_val);
+    if (sym) {
+        VSS_JsonBuf md;
+        vss_json_buf_init(&md);
+        vss_json_buf_appendf(&md, "```vss\n%s (%s)\n```\nDefined at line %d",
+                             sym->name, (sym->detail && sym->detail[0]) ? sym->detail : "symbol", sym->line);
+        vss_json_buf_append(&buf, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":");
+        vss_json_buf_append_json_str(&buf, md.data ? md.data : "");
+        vss_json_buf_append(&buf, "}}");
+        vss_json_buf_free(&md);
+    } else if (kw_doc) {
+        vss_json_buf_append(&buf, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":");
+        vss_json_buf_append_json_str(&buf, kw_doc);
+        vss_json_buf_append(&buf, "}}");
+    } else {
+        vss_json_buf_append(&buf, ",\"result\":null");
+    }
+    vss_json_buf_append(&buf, "}");
+    lsp_send_buf(&buf);
+    vss_json_buf_free(&buf);
+    lsp_symbols_free(syms, count);
+}
+
+static void lsp_append_completion_item(VSS_JsonBuf *buf, bool *first, const char *label, int kind, const char *detail) {
+    if (!*first) vss_json_buf_append(buf, ",");
+    *first = false;
+    vss_json_buf_append(buf, "{\"label\":");
+    vss_json_buf_append_json_str(buf, label);
+    vss_json_buf_appendf(buf, ",\"kind\":%d", kind);
+    if (detail && detail[0] != '\0') {
+        vss_json_buf_append(buf, ",\"detail\":");
+        vss_json_buf_append_json_str(buf, detail);
+    }
+    vss_json_buf_append(buf, "}");
+}
+
+static void lsp_handle_completion(VSS_Value *id_val, const char *uri) {
+    static const char *keywords[] = {
+        "make", "keep", "becomes", "say", "when", "orwhen", "otherwise", "repeat",
+        "through", "to", "each", "in", "during", "leave", "skip", "task", "needs",
+        "send", "object", "extends", "implements", "interface", "blueprint", "shape",
+        "choices", "field", "grab", "as", "attempt", "rescue", "always", "finally",
+        "raise", "match", "case", "async", "coroutine", "await", "yield", "finish",
+        "portion", "onward", "rear", "gather", "yes", "no", "empty", "and", "or",
+        "not", "above", "below", "at_least", "at_most", "same_as", "not_same_as"
+    };
+    static const char *builtins[] = {
+        "async_gather", "__read_bytes", "__write_bytes", "__gc_collect",
+        "__file_list", "__time_ms", "__time_sleep", "map_list", "filter", "reduce",
+        "take", "SecretBuffer"
+    };
+
+    const char *text = lsp_doc_get(uri);
+    LspSymbol *syms = NULL;
+    size_t sym_count = 0;
+    if (text) {
+        lsp_collect_symbols(text, &syms, &sym_count);
+    }
+
+    VSS_JsonBuf buf;
+    vss_json_buf_init(&buf);
+    vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+    lsp_append_id(&buf, id_val);
+    vss_json_buf_append(&buf, ",\"result\":[");
+
+    bool first = true;
+    for (size_t i = 0; i < sym_count; i++) {
+        lsp_append_completion_item(&buf, &first, syms[i].name, syms[i].comp_kind, syms[i].detail);
+        for (size_t j = 0; j < syms[i].child_count; j++) {
+            lsp_append_completion_item(&buf, &first, syms[i].children[j].name,
+                                       syms[i].children[j].comp_kind, syms[i].children[j].detail);
+        }
+    }
+    lsp_append_completion_item(&buf, &first, "Generator", 7, "builtin coroutine/async generator");
+
+    size_t kw_count = sizeof(keywords) / sizeof(keywords[0]);
+    for (size_t i = 0; i < kw_count; i++) {
+        lsp_append_completion_item(&buf, &first, keywords[i], 14, "VSS keyword");
+    }
+    size_t bi_count = sizeof(builtins) / sizeof(builtins[0]);
+    for (size_t i = 0; i < bi_count; i++) {
+        lsp_append_completion_item(&buf, &first, builtins[i], 3, "VSS builtin");
+    }
+
+    vss_json_buf_append(&buf, "]}");
+    lsp_send_buf(&buf);
+    vss_json_buf_free(&buf);
+    lsp_symbols_free(syms, sym_count);
 }
 
 static int run_lsp(void) {
@@ -418,7 +1080,7 @@ static int run_lsp(void) {
                 got_header = true;
                 break;
             }
-            if (strncmp(header, "Content-Length:", 15) == 0) {
+            if (cli_strncasecmp(header, "Content-Length:", 15) == 0) {
                 content_length = (size_t)strtoul(header + 15, NULL, 10);
             }
         }
@@ -454,18 +1116,28 @@ static int run_lsp(void) {
         const char *method = (method_val && method_val->type == VSS_VAL_STRING) ? method_val->as.string->chars : "";
 
         if (strcmp(method, "initialize") == 0 && id_val) {
-            char resp[1024];
-            int id_num = (id_val->type == VSS_VAL_NUMBER) ? (int)id_val->as.number : 0;
-            snprintf(resp, sizeof(resp),
-                "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"vss-lsp\",\"version\":\"%s\"}}}",
-                id_num, VSS_VERSION_STRING);
-            lsp_send_message(resp);
+            VSS_JsonBuf buf;
+            vss_json_buf_init(&buf);
+            vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+            lsp_append_id(&buf, id_val);
+            vss_json_buf_append(&buf,
+                ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,"
+                "\"completionProvider\":{\"triggerCharacters\":[\".\"]},"
+                "\"hoverProvider\":true,"
+                "\"definitionProvider\":true,"
+                "\"documentSymbolProvider\":true},"
+                "\"serverInfo\":{\"name\":\"vss-lsp\",\"version\":");
+            vss_json_buf_append_json_str(&buf, VSS_VERSION_STRING);
+            vss_json_buf_append(&buf, "}}}");
+            lsp_send_buf(&buf);
+            vss_json_buf_free(&buf);
         } else if (strcmp(method, "textDocument/didOpen") == 0 && params_val) {
             VSS_Value *td = lsp_map_get(*params_val, "textDocument");
             if (td) {
                 VSS_Value *uri = lsp_map_get(*td, "uri");
                 VSS_Value *txt = lsp_map_get(*td, "text");
                 if (uri && uri->type == VSS_VAL_STRING && txt && txt->type == VSS_VAL_STRING) {
+                    lsp_doc_set(uri->as.string->chars, txt->as.string->chars);
                     lsp_publish_diagnostics(uri->as.string->chars, txt->as.string->chars);
                 }
             }
@@ -474,44 +1146,126 @@ static int run_lsp(void) {
             VSS_Value *changes = lsp_map_get(*params_val, "contentChanges");
             if (td && changes && changes->type == VSS_VAL_LIST && changes->as.list->count > 0) {
                 VSS_Value *uri = lsp_map_get(*td, "uri");
-                VSS_Value *txt = lsp_map_get(changes->as.list->items[0], "text");
+                size_t last_idx = changes->as.list->count - 1;
+                VSS_Value *txt = lsp_map_get(changes->as.list->items[last_idx], "text");
                 if (uri && uri->type == VSS_VAL_STRING && txt && txt->type == VSS_VAL_STRING) {
+                    lsp_doc_set(uri->as.string->chars, txt->as.string->chars);
                     lsp_publish_diagnostics(uri->as.string->chars, txt->as.string->chars);
                 }
             }
+        } else if (strcmp(method, "textDocument/didClose") == 0 && params_val) {
+            VSS_Value *td = lsp_map_get(*params_val, "textDocument");
+            if (td) {
+                VSS_Value *uri = lsp_map_get(*td, "uri");
+                if (uri && uri->type == VSS_VAL_STRING) {
+                    lsp_doc_remove(uri->as.string->chars);
+                    lsp_publish_diagnostics(uri->as.string->chars, "");
+                }
+            }
+        } else if (strcmp(method, "textDocument/documentSymbol") == 0 && id_val && params_val) {
+            VSS_Value *td = lsp_map_get(*params_val, "textDocument");
+            VSS_Value *uri = td ? lsp_map_get(*td, "uri") : NULL;
+            lsp_handle_document_symbol(id_val, (uri && uri->type == VSS_VAL_STRING) ? uri->as.string->chars : "");
         } else if (strcmp(method, "textDocument/completion") == 0 && id_val) {
-            int id_num = (id_val->type == VSS_VAL_NUMBER) ? (int)id_val->as.number : 0;
-            char resp[2048];
-            snprintf(resp, sizeof(resp),
-                "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":["
-                "{\"label\":\"make\",\"kind\":14},{\"label\":\"keep\",\"kind\":14},"
-                "{\"label\":\"task\",\"kind\":14},{\"label\":\"needs\",\"kind\":14},"
-                "{\"label\":\"send\",\"kind\":14},{\"label\":\"when\",\"kind\":14},"
-                "{\"label\":\"otherwise\",\"kind\":14},{\"label\":\"repeat\",\"kind\":14},"
-                "{\"label\":\"during\",\"kind\":14},{\"label\":\"object\",\"kind\":14},"
-                "{\"label\":\"interface\",\"kind\":14},{\"label\":\"implements\",\"kind\":14},"
-                "{\"label\":\"grab\",\"kind\":14},{\"label\":\"attempt\",\"kind\":14},"
-                "{\"label\":\"rescue\",\"kind\":14},{\"label\":\"always\",\"kind\":14},"
-                "{\"label\":\"raise\",\"kind\":14},{\"label\":\"async\",\"kind\":14},"
-                "{\"label\":\"await\",\"kind\":14},{\"label\":\"yield\",\"kind\":14},"
-                "{\"label\":\"finish\",\"kind\":14},{\"label\":\"say\",\"kind\":14},"
-                "{\"label\":\"async_gather\",\"kind\":3},{\"label\":\"__read_bytes\",\"kind\":3},"
-                "{\"label\":\"__write_bytes\",\"kind\":3},{\"label\":\"__gc_collect\",\"kind\":3}"
-                "]}",
-                id_num);
-            lsp_send_message(resp);
+            const char *uri_str = "";
+            if (params_val) {
+                VSS_Value *td = lsp_map_get(*params_val, "textDocument");
+                VSS_Value *uri = td ? lsp_map_get(*td, "uri") : NULL;
+                if (uri && uri->type == VSS_VAL_STRING) uri_str = uri->as.string->chars;
+            }
+            lsp_handle_completion(id_val, uri_str);
+        } else if (strcmp(method, "textDocument/hover") == 0 && id_val && params_val) {
+            VSS_Value *td = lsp_map_get(*params_val, "textDocument");
+            VSS_Value *pos = lsp_map_get(*params_val, "position");
+            VSS_Value *uri = td ? lsp_map_get(*td, "uri") : NULL;
+            VSS_Value *ln = pos ? lsp_map_get(*pos, "line") : NULL;
+            VSS_Value *ch = pos ? lsp_map_get(*pos, "character") : NULL;
+            lsp_handle_hover(id_val,
+                             (uri && uri->type == VSS_VAL_STRING) ? uri->as.string->chars : "",
+                             (ln && ln->type == VSS_VAL_NUMBER) ? (int)ln->as.number : 0,
+                             (ch && ch->type == VSS_VAL_NUMBER) ? (int)ch->as.number : 0);
+        } else if (strcmp(method, "textDocument/definition") == 0 && id_val && params_val) {
+            VSS_Value *td = lsp_map_get(*params_val, "textDocument");
+            VSS_Value *pos = lsp_map_get(*params_val, "position");
+            VSS_Value *uri = td ? lsp_map_get(*td, "uri") : NULL;
+            VSS_Value *ln = pos ? lsp_map_get(*pos, "line") : NULL;
+            VSS_Value *ch = pos ? lsp_map_get(*pos, "character") : NULL;
+            lsp_handle_definition(id_val,
+                                  (uri && uri->type == VSS_VAL_STRING) ? uri->as.string->chars : "",
+                                  (ln && ln->type == VSS_VAL_NUMBER) ? (int)ln->as.number : 0,
+                                  (ch && ch->type == VSS_VAL_NUMBER) ? (int)ch->as.number : 0);
         } else if (strcmp(method, "shutdown") == 0 && id_val) {
-            int id_num = (id_val->type == VSS_VAL_NUMBER) ? (int)id_val->as.number : 0;
-            char resp[128];
-            snprintf(resp, sizeof(resp), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":null}", id_num);
-            lsp_send_message(resp);
+            VSS_JsonBuf buf;
+            vss_json_buf_init(&buf);
+            vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+            lsp_append_id(&buf, id_val);
+            vss_json_buf_append(&buf, ",\"result\":null}");
+            lsp_send_buf(&buf);
+            vss_json_buf_free(&buf);
         } else if (strcmp(method, "exit") == 0) {
             vss_value_release(msg);
             break;
+        } else if (id_val) {
+            VSS_JsonBuf buf;
+            vss_json_buf_init(&buf);
+            vss_json_buf_append(&buf, "{\"jsonrpc\":\"2.0\",\"id\":");
+            lsp_append_id(&buf, id_val);
+            vss_json_buf_append(&buf, ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
+            lsp_send_buf(&buf);
+            vss_json_buf_free(&buf);
         }
         vss_value_release(msg);
     }
+    lsp_docs_free();
     return 0;
+}
+
+static void repl_print_vars(VSS_Env *env, size_t builtin_count) {
+    if (!env) return;
+    size_t shown = 0;
+    for (size_t i = builtin_count; i < env->count; i++) {
+        const char *name = env->items[i].name;
+        if (!name || strncmp(name, "__", 2) == 0) continue;
+        char *val_str = vss_value_to_string(env->items[i].value);
+        printf("  %s%s = %s\n",
+               env->items[i].is_constant ? "[const] " : "",
+               name,
+               val_str ? val_str : "<unknown>");
+        free(val_str);
+        shown++;
+    }
+    if (shown == 0) {
+        printf("  (no user variables defined)\n");
+    }
+}
+
+static bool repl_eval_source(const char *source, VSS_Env *global_env, bool print_single_expr) {
+    vss_current_source = source;
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, source);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    VSS_Block ast = vss_parse_program(&parser);
+
+    bool ok = false;
+    if (!parser.had_error && ast.count > 0) {
+        if (print_single_expr && ast.count == 1 && ast.statements[0]->kind == VSS_STMT_EXPR) {
+            ast.statements[0]->kind = VSS_STMT_SAY;
+        }
+        if (vss_semantic_analyze(ast)) {
+            VSS_ObjFunction *fn = vss_compile_program(ast);
+            if (fn) {
+                ok = vss_vm_run(fn, global_env);
+                vss_function_release(fn);
+            }
+        }
+    } else if (!parser.had_error) {
+        ok = true;
+    }
+
+    vss_block_free(ast);
+    vss_current_source = NULL;
+    return ok;
 }
 
 static int run_repl(void) {
@@ -520,6 +1274,7 @@ static int run_repl(void) {
 
     VSS_Env *global_env = vss_env_new(NULL);
     vss_register_builtins(global_env);
+    size_t builtin_count = global_env->count;
 
     size_t buf_cap = 4096;
     char *buffer = (char *)malloc(buf_cap);
@@ -542,7 +1297,6 @@ static int run_repl(void) {
 
         size_t line_len = strlen(line);
         if (buf_len == 0) {
-            // Trim trailing newline/whitespace for command check
             char trimmed[2048];
             snprintf(trimmed, sizeof(trimmed), "%s", line);
             size_t tlen = strlen(trimmed);
@@ -557,15 +1311,36 @@ static int run_repl(void) {
             if (strcmp(trimmed, ".help") == 0) {
                 printf("REPL Commands:\n");
                 printf("  .help          Show this help message\n");
+                printf("  .vars          List variables and constants in the session\n");
+                printf("  .load <file>   Load and run a .vss file in the session\n");
                 printf("  .clear         Reset the REPL environment\n");
                 printf("  exit / quit    Exit the REPL\n");
                 continue;
             }
+            if (strcmp(trimmed, ".vars") == 0) {
+                repl_print_vars(global_env, builtin_count);
+                continue;
+            }
+            if (strncmp(trimmed, ".load ", 6) == 0) {
+                const char *fpath = trimmed + 6;
+                while (*fpath == ' ' || *fpath == '\t') fpath++;
+                char *src = read_file_text(fpath);
+                if (!src) {
+                    fprintf(stderr, "\033[1;31mError:\033[0m Could not open file '%s'.\n", fpath);
+                } else {
+                    repl_eval_source(src, global_env, false);
+                    free(src);
+                }
+                continue;
+            }
             if (strcmp(trimmed, ".clear") == 0) {
                 vss_env_release(global_env);
+                vss_vm_clear_module_cache();
+                vss_gc_collect();
                 global_env = vss_env_new(NULL);
                 vss_register_builtins(global_env);
-                printf("Environment cleared.\n");
+                builtin_count = global_env->count;
+                printf("Session cleared.\n");
                 continue;
             }
         }
@@ -583,34 +1358,17 @@ static int run_repl(void) {
             continue;
         }
 
-        vss_current_source = buffer;
-        VSS_Lexer lexer;
-        vss_lexer_init(&lexer, buffer);
-        VSS_Parser parser;
-        vss_parser_init(&parser, &lexer);
-        VSS_Block ast = vss_parse_program(&parser);
-
-        if (!parser.had_error && ast.count > 0) {
-            if (ast.count == 1 && ast.statements[0]->kind == VSS_STMT_EXPR) {
-                ast.statements[0]->kind = VSS_STMT_SAY;
-            }
-            if (vss_semantic_analyze(ast)) {
-                VSS_ObjFunction *fn = vss_compile_program(ast);
-                if (fn) {
-                    vss_vm_run(fn, global_env);
-                    vss_function_release(fn);
-                }
-            }
-        }
-
-        vss_block_free(ast);
-        vss_current_source = NULL;
+        repl_eval_source(buffer, global_env, true);
         buffer[0] = '\0';
         buf_len = 0;
     }
 
     free(buffer);
     vss_env_release(global_env);
+    vss_vm_clear_module_cache();
+    vss_gc_collect();
+    vss_generator_cleanup_thread();
+    vss_gc_thread_cleanup();
     return 0;
 }
 
@@ -1388,7 +2146,7 @@ static void print_help(void) {
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
     printf("  vss new <ProjectName>      Create a new VSS template project folder\n");
     printf("  vss init                   Initialize VSS in the current directory\n");
-    printf("  vss test                   Run test suites in the current directory\n");
+    printf("  vss test [path] [--filter <pat>]  Run VSS test file(s) or directory\n");
     printf("  vss format <file.vss>      Format a VSS source file\n");
     printf("  vss lint <file.vss>        Statically analyze a VSS file\n");
     printf("  vss hdl <subcmd>           Hardware & HDL tools (Verilog, SystemVerilog, VHDL)\n");
@@ -2182,6 +2940,140 @@ static int run_upgrade(bool local_only) {
 #endif
 }
 
+static int cmp_cstr_ptr(const void *a, const void *b) {
+    const char *sa = *(const char * const *)a;
+    const char *sb = *(const char * const *)b;
+    return strcmp(sa, sb);
+}
+
+static bool is_vss_test_filename(const char *name) {
+    if (!name || !has_extension(name, ".vss")) return false;
+    return (strncmp(name, "test_", 5) == 0) || (strstr(name, "_test.") != NULL);
+}
+
+static int run_single_test_subprocess(const char *exe_path, const char *test_path) {
+    VSS_JsonBuf cmd;
+    vss_json_buf_init(&cmd);
+#ifdef _WIN32
+    vss_json_buf_appendf(&cmd, "\"\"%s\" run \"%s\" >nul 2>&1\"", exe_path, test_path);
+#else
+    vss_json_buf_appendf(&cmd, "\"%s\" run \"%s\" >/dev/null 2>&1", exe_path, test_path);
+#endif
+    int rc = vss_execute_cmd(cmd.data ? cmd.data : "");
+    vss_json_buf_free(&cmd);
+    return rc;
+}
+
+static int run_tests(int argc, char **argv, const char *argv0) {
+    const char *target = NULL;
+    const char *filter = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--filter") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Missing pattern after '--filter'.\n");
+                return 1;
+            }
+            filter = argv[++i];
+        } else if (strncmp(argv[i], "--filter=", 9) == 0) {
+            filter = argv[i] + 9;
+        } else if (!target) {
+            target = argv[i];
+        } else {
+            fprintf(stderr, "\033[1;31mError:\033[0m Unexpected argument '%s' to 'vss test'.\n", argv[i]);
+            return 1;
+        }
+    }
+
+    char exe_buf[1024];
+    const char *exe_path = vss_get_executable_path(exe_buf, sizeof(exe_buf)) ? exe_buf : (argv0 ? argv0 : "vss");
+
+    if (target && vss_file_exists(target) && !vss_dir_exists(target)) {
+        printf("Running test: %s\n", target);
+        double t0 = vss_time_ms();
+        int rc = run_single_test_subprocess(exe_path, target);
+        double dt = vss_time_ms() - t0;
+        if (rc == 0) {
+            printf("  \033[1;32m[PASS]\033[0m %s (%.1f ms)\nResults: 1 passed, 0 failed\n", target, dt);
+            return 0;
+        }
+        printf("  \033[1;31m[FAIL]\033[0m %s (exit %d, %.1f ms)\nResults: 0 passed, 1 failed\n", target, rc, dt);
+        return 1;
+    }
+
+    const char *dir_path = target;
+    if (!dir_path) {
+        if (vss_dir_exists("tests")) {
+            dir_path = "tests";
+        } else if (vss_file_exists("vss/examples/test_suite.vss")) {
+            return run_file("vss/examples/test_suite.vss");
+        } else if (vss_file_exists("examples/test_suite.vss")) {
+            return run_file("examples/test_suite.vss");
+        } else if (vss_file_exists("test_suite.vss")) {
+            return run_file("test_suite.vss");
+        } else if (vss_file_exists("vss/examples/hello.vss")) {
+            return run_file("vss/examples/hello.vss");
+        } else if (vss_file_exists("examples/hello.vss")) {
+            return run_file("examples/hello.vss");
+        }
+    }
+
+    if (!dir_path || !vss_dir_exists(dir_path)) {
+        fprintf(stderr, "\033[1;31mError:\033[0m Test path '%s' not found.\n", dir_path ? dir_path : "(none)");
+        return 1;
+    }
+
+    char **files = NULL;
+    int count = vss_list_dir(dir_path, &files);
+    if (count > 1) {
+        qsort(files, (size_t)count, sizeof(char *), cmp_cstr_ptr);
+    }
+
+    printf("\033[1;36mRunning VSS tests in %s/...\033[0m\n", dir_path);
+    int passed = 0;
+    int failed = 0;
+    for (int i = 0; i < count; i++) {
+        const char *fname = files[i];
+        if (!is_vss_test_filename(fname)) {
+            free(files[i]);
+            continue;
+        }
+        if (filter && !strstr(fname, filter)) {
+            free(files[i]);
+            continue;
+        }
+
+        VSS_JsonBuf full_path;
+        vss_json_buf_init(&full_path);
+        size_t dlen = strlen(dir_path);
+        bool has_sep = (dlen > 0 && (dir_path[dlen - 1] == '/' || dir_path[dlen - 1] == '\\'));
+        vss_json_buf_appendf(&full_path, "%s%s%s", dir_path, has_sep ? "" : VSS_PATH_SEP_STR, fname);
+        free(files[i]);
+
+        const char *fpath = full_path.data ? full_path.data : "";
+        double t0 = vss_time_ms();
+        int rc = run_single_test_subprocess(exe_path, fpath);
+        double dt = vss_time_ms() - t0;
+        if (rc == 0) {
+            printf("  \033[1;32m[PASS]\033[0m %-36s (%.1f ms)\n", fpath, dt);
+            passed++;
+        } else {
+            printf("  \033[1;31m[FAIL]\033[0m %-36s (exit %d, %.1f ms)\n", fpath, rc, dt);
+            failed++;
+        }
+        vss_json_buf_free(&full_path);
+    }
+    free(files);
+
+    if (passed == 0 && failed == 0) {
+        fprintf(stderr, "\033[1;31mError:\033[0m No matching test files found in '%s'.\n", dir_path);
+        return 1;
+    }
+
+    printf("\nResults: %d passed, %d failed (total %d)\n", passed, failed, passed + failed);
+    return failed == 0 ? 0 : 1;
+}
+
 int vss_run_cli(int argc, char **argv) {
     if (argc < 2) {
         print_help();
@@ -2432,51 +3324,7 @@ int vss_run_cli(int argc, char **argv) {
     }
 
     if (strcmp(cmd, "test") == 0) {
-        const char *target = (argc >= 3) ? argv[2] : NULL;
-        if (target && vss_file_exists(target) && !vss_dir_exists(target)) {
-            return run_file(target);
-        }
-        const char *dir_to_scan = (target && vss_dir_exists(target)) ? target : (vss_dir_exists("tests") ? "tests" : NULL);
-        if (dir_to_scan) {
-            char **files = NULL;
-            int count = vss_list_dir(dir_to_scan, &files);
-            int passed = 0, failed = 0;
-            printf("\033[1;36mRunning VSS tests in %s/...\033[0m\n", dir_to_scan);
-            for (int i = 0; i < count; i++) {
-                size_t flen = strlen(files[i]);
-                if (flen > 4 && strcmp(files[i] + flen - 4, ".vss") == 0) {
-                    char cmd_buf[1024];
-#ifdef _WIN32
-                    snprintf(cmd_buf, sizeof(cmd_buf), "\"\"%s\" run \"%s%s%s\" >nul 2>&1\"",
-                             argv[0], dir_to_scan, VSS_PATH_SEP_STR, files[i]);
-#else
-                    snprintf(cmd_buf, sizeof(cmd_buf), "\"%s\" run \"%s%s%s\" >/dev/null 2>&1",
-                             argv[0], dir_to_scan, VSS_PATH_SEP_STR, files[i]);
-#endif
-                    double t0 = vss_time_ms();
-                    int rc = vss_execute_cmd(cmd_buf);
-                    double dt = vss_time_ms() - t0;
-                    if (rc == 0) {
-                        passed++;
-                        printf("  \033[1;32mPASS\033[0m %-36s (%.1f ms)\n", files[i], dt);
-                    } else {
-                        failed++;
-                        printf("  \033[1;31mFAIL\033[0m %-36s (exit %d, %.1f ms)\n", files[i], rc, dt);
-                    }
-                }
-                free(files[i]);
-            }
-            free(files);
-            printf("\nTest Summary: %d passed, %d failed (total %d)\n", passed, failed, passed + failed);
-            return failed > 0 ? 1 : 0;
-        }
-        if (vss_file_exists("examples/test_suite.vss")) {
-            return run_file("examples/test_suite.vss");
-        } else if (vss_file_exists("test_suite.vss")) {
-            return run_file("test_suite.vss");
-        }
-        fprintf(stderr, "\033[1;31mError:\033[0m No tests found.\n");
-        return 1;
+        return run_tests(argc, argv, argv[0]);
     }
 
     if (strcmp(cmd, "format") == 0) {

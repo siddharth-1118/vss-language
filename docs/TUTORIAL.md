@@ -55,3 +55,10 @@ vss lint main.vss
 vss docs greeter.vss
 vss profile main.vss
 ```
+
+## 5. Interactive REPL, Test Runner, and LSP
+```sh
+vss repl                     # Supports .vars, .load <file>, .clear, .help
+vss test tests --filter core # Discover and run *_test.vss / test_*.vss suites
+vss lsp                      # Start stdio JSON-RPC Language Server
+```

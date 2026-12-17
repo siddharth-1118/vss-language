@@ -150,7 +150,8 @@ jobs:
             "tests/pattern_matching_test.vss",
             "tests/regex_test.vss",
             "tests/module_system_test.vss",
-            "tests/value_methods_test.vss"
+            "tests/value_methods_test.vss",
+            "tests/vm_recovery_and_divzero_test.vss"
           )
           foreach ($t in $tests) {
             Write-Host "Running $t..."
@@ -160,4 +161,7 @@ jobs:
           & $vss check-systems tests/systems/valid_systems.vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $vss check-systems tests/systems/m7_lifetimes.vss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { "python3" } else { "python" }
+          & $py tests/test_lsp_repl_cli.py $vss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

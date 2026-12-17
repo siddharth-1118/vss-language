@@ -173,7 +173,7 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                     if (r == 0.0) return flow_error(expr->line, expr->column, "Division by zero.");
                     *out_val = vss_value_new_number(l / r);
                 } else {
-                    if (r == 0.0) return flow_error(expr->line, expr->column, "Modulo by zero.");
+                    if ((long long)r == 0) return flow_error(expr->line, expr->column, "Modulo by zero.");
                     // Standard C Modulo on doubles using fmod? Let's just cast to long long, or use standard double mod.
                     // Casting to long is standard for small % operators.
                     *out_val = vss_value_new_number((long long)l % (long long)r);

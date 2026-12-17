@@ -239,12 +239,84 @@ def test_cli_test_runner(vss_bin: str):
         assert r_filt.returncode == 0, (r_filt.returncode, r_filt.stdout, r_filt.stderr)
         assert "Results: 1 passed, 0 failed" in r_filt.stdout, r_filt.stdout
 
+        r_filt_eq = subprocess.run([vss_bin, "test", tmpdir, "--filter=beta"], text=True, capture_output=True)
+        assert r_filt_eq.returncode == 0, (r_filt_eq.returncode, r_filt_eq.stdout, r_filt_eq.stderr)
+        assert "Results: 1 passed, 0 failed" in r_filt_eq.stdout, r_filt_eq.stdout
+
+        r_single = subprocess.run([vss_bin, "test", p1], text=True, capture_output=True)
+        assert r_single.returncode == 0, (r_single.returncode, r_single.stdout, r_single.stderr)
+        assert "Results: 1 passed, 0 failed" in r_single.stdout, r_single.stdout
+
         with open(p3, "w", encoding="utf-8") as f:
             f.write('raise "intentional failure"\n')
         r_fail = subprocess.run([vss_bin, "test", tmpdir], text=True, capture_output=True)
         assert r_fail.returncode != 0, (r_fail.returncode, r_fail.stdout, r_fail.stderr)
         assert "Results: 2 passed, 1 failed" in r_fail.stdout, r_fail.stdout
-    print("[PASS] vss test runner (directory discovery, --filter, non-zero fail exit)")
+    print("[PASS] vss test runner (directory discovery, --filter, single-file, non-zero fail exit)")
+
+
+def test_lsp_systems_and_multidiag(vss_bin: str):
+    uri = "file:///tmp/systems_and_grab.vss"
+    multi_sem = 'make a: number becomes "x"\nmake b: boolean becomes 42\n'
+    sys_bad = "profile systems\ntask add_nums(a: i64, b: i64) -> i64\n    send yes\nfinish\n"
+    grab_doc = 'grab "v1/cfg" as cfg1\nmake val becomes 1\n'
+
+    lsp = subprocess.Popen(
+        [vss_bin, "lsp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    send_lsp(lsp, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    send_lsp(lsp, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    send_lsp(lsp, {
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "vss", "version": 1, "text": multi_sem}},
+    })
+    send_lsp(lsp, {
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": sys_bad}]},
+    })
+    send_lsp(lsp, {
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": grab_doc}]},
+    })
+    send_lsp(lsp, {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/documentSymbol",
+        "params": {"textDocument": {"uri": uri}},
+    })
+    send_lsp(lsp, {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}})
+    send_lsp(lsp, {"jsonrpc": "2.0", "method": "exit"})
+    lsp.stdin.close()
+
+    stdout = lsp.stdout.read()
+    stderr = lsp.stderr.read()
+    rc = lsp.wait()
+    assert rc == 0, (rc, stderr)
+    assert stderr == b"", f"Unexpected LSP stderr: {stderr!r}"
+
+    msgs = decode_lsp_stream(stdout)
+    assert len(msgs) == 6, (len(msgs), msgs)
+
+    # Multi-diagnostic semantic reporting
+    assert len(msgs[1]["params"]["diagnostics"]) == 2, msgs[1]
+
+    # Systems profile diagnostics
+    sys_diags = msgs[2]["params"]["diagnostics"]
+    assert len(sys_diags) >= 1, msgs[2]
+    assert "[E0" in sys_diags[0]["message"], sys_diags[0]
+
+    # Clean document + grab alias symbol
+    assert msgs[3]["params"]["diagnostics"] == [], msgs[3]
+    syms = msgs[4]["result"]
+    assert [s["name"] for s in syms] == ["cfg1", "val"], syms
+    assert msgs[5]["result"] is None, msgs[5]
+    print("[PASS] LSP multi-diagnostics, Systems profile diagnostics, and grab alias symbols")
 
 
 def main():
@@ -252,6 +324,7 @@ def main():
     vss_bin = os.path.abspath(vss_bin)
     test_repl_recovery_and_commands(vss_bin)
     test_lsp_protocol(vss_bin)
+    test_lsp_systems_and_multidiag(vss_bin)
     test_cli_test_runner(vss_bin)
     print("ALL_LSP_REPL_CLI_TESTS_PASSED")
 

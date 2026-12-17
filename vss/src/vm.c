@@ -779,7 +779,7 @@ static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Valu
                     }
                     push(vss_value_new_number(lv / rv));
                 } else {
-                    if (rv == 0.0) {
+                    if ((long long)rv == 0) {
                         raise_runtime_error("Modulo by zero.");
                     }
                     push(vss_value_new_number((long long)lv % (long long)rv));

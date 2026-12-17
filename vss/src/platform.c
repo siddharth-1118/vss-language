@@ -50,6 +50,7 @@ void vss_launch_browser(int port, const char *filename) { (void)port; (void)file
 int vss_execute_cmd(const char *cmd) { (void)cmd; return -1; }
 char *vss_get_home_dir(void) { return platform_strdup(""); }
 bool vss_get_exe_dir(char *buf, size_t size) { if (buf && size > 0) buf[0] = '\0'; return false; }
+bool vss_get_executable_path(char *buf, size_t size) { if (buf && size > 0) buf[0] = '\0'; return false; }
 bool vss_thread_create(VSS_Thread *thread, VSS_ThreadFn fn, void *arg) { (void)thread; (void)fn; (void)arg; return false; }
 bool vss_thread_join(VSS_Thread thread) { (void)thread; return false; }
 void vss_mutex_init(VSS_Mutex *mutex) { (void)mutex; }
@@ -281,10 +282,19 @@ char *vss_get_home_dir(void) {
     return home ? platform_strdup(home) : NULL;
 }
 
-bool vss_get_exe_dir(char *buf, size_t size) {
+bool vss_get_executable_path(char *buf, size_t size) {
     if (!buf || size == 0) return false;
     DWORD len = GetModuleFileNameA(NULL, buf, (DWORD)size);
-    if (len == 0 || len >= size) return false;
+    if (len == 0 || len >= size) {
+        buf[0] = '\0';
+        return false;
+    }
+    buf[len] = '\0';
+    return true;
+}
+
+bool vss_get_exe_dir(char *buf, size_t size) {
+    if (!vss_get_executable_path(buf, size)) return false;
     char *sep1 = strrchr(buf, '\\');
     char *sep2 = strrchr(buf, '/');
     char *sep = (sep1 > sep2) ? sep1 : sep2;
@@ -395,6 +405,9 @@ uint64_t vss_file_mtime(const char *path) {
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 bool vss_network_init(void) {
     return true;
@@ -577,19 +590,35 @@ char *vss_get_home_dir(void) {
     return home ? platform_strdup(home) : NULL;
 }
 
-bool vss_get_exe_dir(char *buf, size_t size) {
+bool vss_get_executable_path(char *buf, size_t size) {
     if (!buf || size == 0) return false;
-#ifdef __linux__
+#ifdef __APPLE__
+    uint32_t sz = (uint32_t)size;
+    if (_NSGetExecutablePath(buf, &sz) == 0) {
+        buf[size - 1] = '\0';
+        return true;
+    }
+    buf[0] = '\0';
+    return false;
+#elif defined(__linux__)
     ssize_t len = readlink("/proc/self/exe", buf, size - 1);
     if (len > 0) {
         buf[len] = '\0';
-        char *sep = strrchr(buf, '/');
-        if (sep) *sep = '\0';
         return true;
     }
-#endif
     buf[0] = '\0';
     return false;
+#else
+    buf[0] = '\0';
+    return false;
+#endif
+}
+
+bool vss_get_exe_dir(char *buf, size_t size) {
+    if (!vss_get_executable_path(buf, size)) return false;
+    char *sep = strrchr(buf, '/');
+    if (sep) *sep = '\0';
+    return true;
 }
 
 typedef struct {
