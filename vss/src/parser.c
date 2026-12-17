@@ -163,6 +163,30 @@ static void error_at(VSS_Parser *parser, VSS_Token *token, const char *message) 
         return;
     }
 
+    if (parser->diag_list != NULL) {
+        char msg_buf[512];
+        const char *suggestion = get_suggestion(token);
+        int tok_len = 1;
+        if (token->type == VSS_TOKEN_EOF) {
+            if (suggestion) {
+                snprintf(msg_buf, sizeof(msg_buf), "at end of file: %s (hint: %s)", message, suggestion);
+            } else {
+                snprintf(msg_buf, sizeof(msg_buf), "at end of file: %s", message);
+            }
+        } else if (token->type == VSS_TOKEN_ERROR) {
+            snprintf(msg_buf, sizeof(msg_buf), "%s", message);
+        } else {
+            tok_len = (token->length > 0) ? (int)token->length : 1;
+            if (suggestion) {
+                snprintf(msg_buf, sizeof(msg_buf), "at '%.*s': %s (hint: %s)", (int)token->length, token->start, message, suggestion);
+            } else {
+                snprintf(msg_buf, sizeof(msg_buf), "at '%.*s': %s", (int)token->length, token->start, message);
+            }
+        }
+        vss_diag_list_add(parser->diag_list, token->line, token->column, tok_len, 1, msg_buf);
+        return;
+    }
+
     fprintf(stderr, "\033[1;31merror:\033[0m line %d, col %d: ", token->line, token->column);
     if (token->type == VSS_TOKEN_EOF) {
         fprintf(stderr, "at end of file: ");
@@ -1873,6 +1897,7 @@ void vss_parser_init(VSS_Parser *parser, VSS_Lexer *lexer) {
     parser->token_pos = 0;
     parser->had_error = false;
     parser->panic_mode = false;
+    parser->diag_list = NULL;
     advance(parser); // Populate current token
 }
 
@@ -1883,7 +1908,14 @@ void vss_parser_init_tokens(VSS_Parser *parser, const VSS_Token *tokens, size_t 
     parser->token_pos = 0;
     parser->had_error = false;
     parser->panic_mode = false;
+    parser->diag_list = NULL;
     advance(parser); // Populate first token with its stable pre-lexed ID
+}
+
+void vss_parser_set_diagnostics(VSS_Parser *parser, VSS_DiagList *diags) {
+    if (parser) {
+        parser->diag_list = diags;
+    }
 }
 
 static void synchronize(VSS_Parser *parser) {

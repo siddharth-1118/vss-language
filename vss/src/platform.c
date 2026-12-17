@@ -34,6 +34,7 @@ int vss_list_dir(const char *path, char ***filenames) { (void)path; *filenames =
 void vss_launch_browser(int port, const char *filename) { (void)port; (void)filename; }
 int vss_execute_cmd(const char *cmd) { (void)cmd; return -1; }
 char *vss_get_home_dir(void) { return platform_strdup(""); }
+bool vss_get_executable_path(char *buf, size_t size) { (void)buf; (void)size; return false; }
 
 #elif defined(_WIN32)
 #include <direct.h>
@@ -231,6 +232,14 @@ char *vss_get_home_dir(void) {
     return home ? platform_strdup(home) : NULL;
 }
 
+bool vss_get_executable_path(char *buf, size_t size) {
+    if (!buf || size == 0) return false;
+    DWORD len = GetModuleFileNameA(NULL, buf, (DWORD)size);
+    if (len == 0 || len >= size) return false;
+    buf[len] = '\0';
+    return true;
+}
+
 #else
 // POSIX Implementation (Linux/macOS)
 #include <sys/socket.h>
@@ -239,6 +248,9 @@ char *vss_get_home_dir(void) {
 #include <unistd.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 bool vss_network_init(void) {
     return true;
@@ -395,6 +407,25 @@ int vss_execute_cmd(const char *cmd) {
 char *vss_get_home_dir(void) {
     const char *home = getenv("HOME");
     return home ? platform_strdup(home) : NULL;
+}
+
+bool vss_get_executable_path(char *buf, size_t size) {
+    if (!buf || size == 0) return false;
+#ifdef __APPLE__
+    uint32_t sz = (uint32_t)size;
+    if (_NSGetExecutablePath(buf, &sz) == 0) {
+        buf[size - 1] = '\0';
+        return true;
+    }
+    return false;
+#else
+    ssize_t len = readlink("/proc/self/exe", buf, size - 1);
+    if (len > 0) {
+        buf[len] = '\0';
+        return true;
+    }
+    return false;
+#endif
 }
 
 #endif
