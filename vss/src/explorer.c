@@ -479,6 +479,7 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_IS_TYPE:            return "OP_IS_TYPE";
         case VSS_OP_IS_TYPE_LONG:       return "OP_IS_TYPE_LONG";
         case VSS_OP_RANGE_CHECK:        return "OP_RANGE_CHECK";
+        case VSS_OP_ITER_NEXT:          return "OP_ITER_NEXT";
         default:                        return "OP_UNKNOWN";
     }
 }
@@ -1142,6 +1143,14 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
                 snprintf(operand_buf, operand_cap, "%d -> %d", offset, target);
             }
             return offset + 3;
+        }
+        case VSS_OP_ITER_NEXT: {
+            if (offset + 3 < chunk->count) {
+                uint8_t idx_slot = chunk->code[offset + 1];
+                uint16_t jmp = (uint16_t)((chunk->code[offset + 2] << 8) | chunk->code[offset + 3]);
+                snprintf(operand_buf, operand_cap, "slot[%u] -> %d", idx_slot, offset + 4 + jmp);
+            }
+            return offset + 4;
         }
         case VSS_OP_MATCH_ERR: {
             if (offset + 2 < chunk->count) {

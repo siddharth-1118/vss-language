@@ -102,6 +102,9 @@ typedef enum {
     VSS_OP_IS_TYPE_LONG,
     VSS_OP_RANGE_CHECK,
 
+    // Lazy Iteration Protocol (lists, strings, buffers, and Generators)
+    VSS_OP_ITER_NEXT,
+
     // Deterministic Exception Unwinding & Multi-Rescue
     VSS_OP_FINALLY,
     VSS_OP_MATCH_ERR,
