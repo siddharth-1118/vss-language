@@ -1022,14 +1022,6 @@ static void compile_closure_expr(VSS_Expr *expr) {
     }
 }
 
-static void append_jump(int **jumps, int *count, int *cap, int jump_offset) {
-    if (*count >= *cap) {
-        *cap = (*cap == 0) ? 8 : (*cap * 2);
-        *jumps = realloc(*jumps, sizeof(int) * (size_t)(*cap));
-    }
-    (*jumps)[(*count)++] = jump_offset;
-}
-
 static void emit_fail_if_false(int line, int **fail_jumps, int *fail_count, int *fail_cap) {
     int jf = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
     emit_byte(VSS_OP_POP, line);
