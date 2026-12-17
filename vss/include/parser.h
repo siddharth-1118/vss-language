@@ -13,7 +13,6 @@ typedef struct {
     VSS_Token previous;
     bool had_error;
     bool panic_mode;
-    VSS_DiagList *diag_list;
 } VSS_Parser;
 
 void vss_parser_init(VSS_Parser *parser, VSS_Lexer *lexer);

@@ -22,23 +22,5 @@ extern VSS_THREAD_LOCAL int vss_diag_last_line;
 extern VSS_THREAD_LOCAL int vss_diag_last_col;
 extern VSS_THREAD_LOCAL char vss_diag_last_msg[256];
 
-typedef struct {
-    int line;
-    int column;
-    int length;
-    int severity; /* 1 = Error, 2 = Warning */
-    char *message;
-} VSS_Diagnostic;
-
-typedef struct {
-    VSS_Diagnostic *items;
-    size_t count;
-    size_t capacity;
-} VSS_DiagList;
-
-void vss_diag_list_init(VSS_DiagList *list);
-void vss_diag_list_add(VSS_DiagList *list, int line, int column, int length, int severity, const char *message);
-void vss_diag_list_free(VSS_DiagList *list);
-
 #endif
 

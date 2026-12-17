@@ -1388,7 +1388,7 @@ static void print_help(void) {
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
     printf("  vss new <ProjectName>      Create a new VSS template project folder\n");
     printf("  vss init                   Initialize VSS in the current directory\n");
-    printf("  vss test [path] [--filter <pat>]  Run VSS test file(s) or directory\n");
+    printf("  vss test                   Run test suites in the current directory\n");
     printf("  vss format <file.vss>      Format a VSS source file\n");
     printf("  vss lint <file.vss>        Statically analyze a VSS file\n");
     printf("  vss hdl <subcmd>           Hardware & HDL tools (Verilog, SystemVerilog, VHDL)\n");

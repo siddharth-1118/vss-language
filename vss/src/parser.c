@@ -2625,7 +2625,6 @@ void vss_parser_init(VSS_Parser *parser, VSS_Lexer *lexer) {
     parser->token_pos = 0;
     parser->had_error = false;
     parser->panic_mode = false;
-    parser->diag_list = NULL;
     advance(parser); // Populate current token
 }
 

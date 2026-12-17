@@ -46,7 +46,6 @@ typedef struct VSS_VM {
     VSS_Env *globals;
     VSS_Value module_ns;
     jmp_buf jump_buffer;
-    bool has_jump_buffer;
     bool yielded;
     bool suppress_error_print;
     char *last_error;

@@ -1211,15 +1211,6 @@ void vss_val_list_append(VSS_ValList *list, VSS_Value item) {
     list->items[list->count++] = item;
 }
 
-void vss_val_list_append(VSS_ValList *list, VSS_Value item) {
-    if (!list) return;
-    if (list->count >= list->capacity) {
-        list->capacity = list->capacity == 0 ? 8 : list->capacity * 2;
-        list->items = realloc(list->items, sizeof(VSS_Value) * list->capacity);
-    }
-    list->items[list->count++] = item;
-}
-
 void vss_value_say(VSS_Value v) {
     if (v.type == VSS_VAL_STRING) {
         // Spec 10: "say prints a readable text form of the value followed by a newline."

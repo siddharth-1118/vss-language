@@ -50,10 +50,6 @@ void vss_vm_clear_module_cache(void) {
     clear_module_cache();
 }
 
-void vss_vm_clear_module_cache(void) {
-    clear_module_cache();
-}
-
 static CachedModule *get_cached_module(const char *name) {
     for (size_t i = 0; i < module_cache_count; i++) {
         if (strcmp(module_cache[i].name, name) == 0) return &module_cache[i];
@@ -208,7 +204,6 @@ void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     }
     vm->module_ns = vss_value_new_empty();
     vm->prev_vm_instance = current_vm_instance;
-    vm->has_jump_buffer = false;
     vm->yielded = false;
     vm->suppress_error_print = false;
     vm->last_error = NULL;
@@ -223,7 +218,6 @@ void vss_vm_free(VSS_VM *vm) {
     vm->module_ns = vss_value_new_empty();
     if (vm->globals) {
         vss_env_release(vm->globals);
-        vm->globals = NULL;
     }
     while (vm->stack_top > vm->stack) {
         vm->stack_top--;
@@ -242,9 +236,6 @@ static void push(VSS_Value value) {
             vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack overflow.");
         }
         fprintf(stderr, "Stack overflow.\n");
-        if (current_vm_instance->has_jump_buffer) {
-            longjmp(current_vm_instance->jump_buffer, 1);
-        }
         exit(1);
     }
     *current_vm_instance->stack_top = value;
@@ -257,9 +248,6 @@ static VSS_Value pop(void) {
             vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, 0, 0, "Stack underflow.");
         }
         fprintf(stderr, "Stack underflow.\n");
-        if (current_vm_instance->has_jump_buffer) {
-            longjmp(current_vm_instance->jump_buffer, 1);
-        }
         exit(1);
     }
     current_vm_instance->stack_top--;
@@ -1907,45 +1895,6 @@ static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Valu
                     }
                 }
                 break;
-            }
-            case VSS_OP_ATTEMPT_TYPED: {
-                uint16_t offset = (uint16_t)(frame->ip[0] << 8) | frame->ip[1];
-                uint8_t *base_ip = frame->ip + 2;
-                uint8_t type_const = frame->ip[2];
-                frame->ip += 3;
-                if (vm.trap_count >= VSS_TRAPS_MAX) {
-                    raise_runtime_error("Too many nested rescue attempt traps.");
-                }
-                VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
-                VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
-                trap->depth = (int)(vm.stack_top - vm.stack);
-                trap->frame_index = vm.frame_count - 1;
-                trap->handler_ip = base_ip + offset;
-                trap->error_type = (type_val.type == VSS_VAL_STRING) ? type_val.as.string->chars : NULL;
-                break;
-            }
-            case VSS_OP_RAISE: {
-                VSS_Value err_val = pop();
-                size_t off = frame->ip - frame->closure->function->chunk.code - 1;
-                int line = frame->closure->function->chunk.lines[off];
-                char err_msg[512];
-                if (err_val.type == VSS_VAL_STRING && err_val.as.string) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.string->chars);
-                } else if (err_val.type == VSS_VAL_INSTANCE && err_val.as.instance && err_val.as.instance->klass) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.instance->klass->name);
-                } else {
-                    char *s = vss_value_to_string(err_val);
-                    snprintf(err_msg, sizeof(err_msg), "%s", s ? s : "Error");
-                    free(s);
-                }
-                bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
-                vss_value_release(err_val);
-                if (trapped) goto vm_dispatch;
-                if (!is_resumed) {
-                    vss_vm_free(vm_ptr);
-                    free(vm_ptr);
-                }
-                return false;
             }
             case VSS_OP_END_ATTEMPT: {
                 if (vm.trap_count > 0) vm.trap_count--;

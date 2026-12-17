@@ -18,10 +18,6 @@
 #elif defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
   typedef int VSS_Socket;
   #define VSS_INVALID_SOCKET (-1)
-#ifdef _WIN32
-  #define VSS_PATH_SEP '\\'
-  #define VSS_PATH_SEP_STR "\\"
-#else
   #define VSS_PATH_SEP '/'
   #define VSS_PATH_SEP_STR "/"
   typedef int VSS_Thread;
@@ -34,7 +30,6 @@
   #define VSS_PATH_SEP_STR "/"
   typedef pthread_t VSS_Thread;
   typedef pthread_mutex_t VSS_Mutex;
-#endif
 #endif
 
 // Network Sockets API

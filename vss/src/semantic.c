@@ -695,12 +695,6 @@ static VSS_Stmt *find_stmt_for_class(VSS_Block program, const char *name) {
 }
 
 bool vss_semantic_analyze(VSS_Block program) {
-    return vss_semantic_analyze_with_diagnostics(program, NULL);
-}
-
-bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diags) {
-    current_diag_list = diags;
-    bool result = true;
     // 1. Clean up any state from previous analyzer runs
     for (size_t i = 0; i < interface_count; i++) {
         free(interfaces[i].name);
@@ -760,7 +754,6 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemEnum *e = find_enum(stmt->as.choices_decl.name);
             if (e) {
                 sem_error(stmt->line, stmt->column, "Duplicate enum declaration '%s'.", stmt->as.choices_decl.name);
-                current_diag_list = NULL;
                 return false;
             }
             enums = realloc(enums, sizeof(SemEnum) * (enum_count + 1));
@@ -781,7 +774,6 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemInterface *iface = find_interface(stmt->as.interface_decl.name);
             if (iface) {
                 sem_error(stmt->line, stmt->column, "Duplicate interface declaration '%s'.", stmt->as.interface_decl.name);
-                current_diag_list = NULL;
                 return false;
             }
             interfaces = realloc(interfaces, sizeof(SemInterface) * (interface_count + 1));
@@ -808,7 +800,6 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemClass *cls = find_class(stmt->as.object_decl.name);
             if (cls) {
                 sem_error(stmt->line, stmt->column, "Duplicate class declaration '%s'.", stmt->as.object_decl.name);
-                current_diag_list = NULL;
                 return false;
             }
             classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
@@ -856,7 +847,6 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemClass *cls = find_class(stmt->as.shape_decl.name);
             if (cls) {
                 sem_error(stmt->line, stmt->column, "Duplicate shape/class declaration '%s'.", stmt->as.shape_decl.name);
-                current_diag_list = NULL;
                 return false;
             }
             classes = realloc(classes, sizeof(SemClass) * (class_count + 1));
@@ -898,12 +888,10 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemClass *parent = find_class(cls->parent_name);
             if (!parent) {
                 sem_error(line, col, "Parent class '%s' of class '%s' not found.", cls->parent_name, cls->name);
-                current_diag_list = NULL;
                 return false;
             }
             if (has_inheritance_loop(cls)) {
                 sem_error(line, col, "Circular inheritance loop detected involving class '%s'.", cls->name);
-                current_diag_list = NULL;
                 return false;
             }
             if (vss_explorer_is_active()) {
@@ -917,7 +905,6 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
             SemInterface *iface = find_interface(cls->interfaces[j]);
             if (!iface) {
                 sem_error(line, col, "Interface '%s' implemented by class '%s' not found.", cls->interfaces[j], cls->name);
-                current_diag_list = NULL;
                 return false;
             }
             for (size_t k = 0; k < iface->task_count; k++) {
@@ -925,13 +912,11 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
                 SemTaskSig *impl = find_class_method(cls, req->name);
                 if (!impl) {
                     sem_error(line, col, "Class '%s' does not implement required interface task '%s' from '%s'.", cls->name, req->name, iface->name);
-                    current_diag_list = NULL;
                     return false;
                 }
                 if (impl->param_count != req->param_count) {
                     sem_error(line, col, "Class '%s' implements '%s' with wrong parameter count (expected %zu, got %zu).",
                               cls->name, req->name, req->param_count, impl->param_count);
-                    current_diag_list = NULL;
                     return false;
                 }
                 if (vss_explorer_is_active()) {
@@ -952,15 +937,10 @@ bool vss_semantic_analyze_with_diagnostics(VSS_Block program, VSS_DiagList *diag
     global_scope.parent = NULL;
     for (size_t i = 0; i < program.count; i++) {
         if (!check_stmt(program.statements[i], &global_scope)) {
-            if (diags == NULL) {
-                scope_free(&global_scope);
-                current_diag_list = NULL;
-                return false;
-            }
-            result = false;
+            scope_free(&global_scope);
+            return false;
         }
     }
     scope_free(&global_scope);
-    current_diag_list = NULL;
-    return result;
+    return true;
 }
