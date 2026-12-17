@@ -1,0 +1,15 @@
+# Example 3: Static & Inferred Type Checking
+# Highlights Stage 6 (Type Checking: Pass 3).
+
+make base: number becomes 100
+make factor: number becomes 5
+make label: text becomes "Scaled Score"
+
+task scale needs val: number
+    send val * factor
+finish
+
+make final_score: number becomes scale(base)
+
+say label
+say final_score

@@ -1,0 +1,14 @@
+# Example 4: Bytecode Loops & VM Execution
+# Highlights Stage 7 (Bytecode), Stage 8 (Chunk Layout), and Stage 9 (VM Execution Trace).
+
+make counter becomes 0
+make total becomes 0
+
+during counter below 4
+    counter becomes counter + 1
+    total becomes total + (counter * 10)
+    say total
+finish
+
+say "Final Total:"
+say total

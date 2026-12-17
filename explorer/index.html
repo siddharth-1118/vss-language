@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VSS Compiler Explorer</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-alt: #f6f8fa;
+      --border: #d0d7de;
+      --border-muted: #e1e4e8;
+      --text: #1f2328;
+      --text-muted: #656d76;
+      --accent: #0969da;
+      --accent-subtle: #ddf4ff;
+      --accent-border: #54aeff;
+      --highlight: #fff8c5;
+      --highlight-border: #d4a72c;
+      --error-bg: #ffebe9;
+      --error-text: #cf222e;
+      --error-border: #ff8182;
+      --success: #1a7f37;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: var(--font-sans); font-size: 13px; color: var(--text); background: var(--bg); }
+    
+    #app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 16px;
+      background: var(--bg-alt);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .title-group { display: flex; align-items: baseline; gap: 12px; }
+    h1 { font-size: 15px; font-weight: 600; color: var(--text); }
+    .subtitle { font-size: 11px; color: var(--text-muted); }
+
+    .controls { display: flex; align-items: center; gap: 12px; }
+    select, input[type="number"], button {
+      font-family: inherit;
+      font-size: 12px;
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    select:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    label { font-size: 12px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px; }
+
+    #main-layout { display: flex; flex: 1; overflow: hidden; }
+
+    /* Left Pane: Code Input (Always Visible) */
+    #left-pane {
+      width: 42%;
+      min-width: 300px;
+      max-width: 600px;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .pane-header {
+      padding: 6px 12px;
+      background: var(--bg-alt);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    #code-editor {
+      flex: 1;
+      width: 100%;
+      border: none;
+      resize: none;
+      outline: none;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--text);
+      white-space: pre;
+      overflow-wrap: normal;
+      overflow-x: auto;
+    }
+
+    #error-banner {
+      display: none;
+      padding: 8px 12px;
+      background: var(--error-bg);
+      border-top: 1px solid var(--error-border);
+      color: var(--error-text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.4;
+      flex-shrink: 0;
+    }
+
+    /* Right Pane: 9 Stage Panels */
+    #right-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    #stage-tabs {
+      display: flex;
+      background: var(--bg-alt);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: thin;
+      flex-shrink: 0;
+    }
+
+    .tab-btn {
+      padding: 8px 12px;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(0,0,0,0.02); }
+    .tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+      background: var(--bg);
+      font-weight: 600;
+    }
+    .tab-btn.has-error { color: var(--error-text); }
+
+    #panels-container {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 12px;
+      position: relative;
+    }
+
+    .stage-panel { display: none; }
+    .stage-panel.active { display: block; }
+
+    /* Stage Presentation Styles */
+    .table-view {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .table-view th {
+      text-align: left;
+      padding: 6px 8px;
+      background: var(--bg-alt);
+      border-bottom: 1px solid var(--border);
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .table-view td {
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--border-muted);
+      vertical-align: top;
+    }
+    .table-view tr:hover td { background: var(--bg-alt); }
+
+    .token-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .token-chip {
+      display: inline-flex;
+      flex-direction: column;
+      padding: 3px 6px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--bg-alt);
+      cursor: pointer;
+    }
+    .token-chip .tok-name { font-weight: 600; color: var(--accent); }
+    .token-chip .tok-meta { font-size: 9px; color: var(--text-muted); }
+
+    .ast-tree { font-family: var(--font-mono); font-size: 11px; line-height: 1.5; }
+    .ast-node {
+      margin-left: 14px;
+      border-left: 1px dashed var(--border);
+      padding-left: 8px;
+      margin-top: 2px;
+      cursor: pointer;
+    }
+    .ast-kind { font-weight: 600; color: var(--text); }
+    .ast-badge {
+      display: inline-block;
+      font-size: 9px;
+      padding: 1px 4px;
+      border-radius: 2px;
+      background: var(--accent-subtle);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      margin-left: 4px;
+    }
+
+    .vm-console {
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      margin-bottom: 12px;
+      min-height: 48px;
+    }
+
+    .badge-ok { color: var(--success); font-weight: 600; }
+    .badge-fail { color: var(--error-text); font-weight: 600; }
+
+    /* Cross-Stage Linked Highlighting */
+    [data-tok-id], [data-ast-id] {
+      transition: background 0.1s ease, border-color 0.1s ease;
+    }
+    .vss-hl {
+      background: var(--highlight) !important;
+      border-color: var(--highlight-border) !important;
+    }
+    .vss-hl-primary {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    .empty-state {
+      padding: 32px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    #loading-indicator {
+      display: inline-block;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-left: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="title-group">
+        <h1>VSS Compiler Explorer</h1>
+        <span class="subtitle">Nine-Stage Pipeline Playground</span>
+      </div>
+      <div class="controls">
+        <label>
+          Example:
+          <select id="example-select">
+            <option value="">Select an example...</option>
+            <option value="01_arithmetic_tokens.vss">1. Arithmetic &amp; Tokens (Stages 1-3)</option>
+            <option value="02_interfaces_and_objects.vss">2. Interfaces &amp; Objects (Stages 4-5)</option>
+            <option value="03_type_checking.vss">3. Static Type Checking (Stage 6)</option>
+            <option value="04_bytecode_and_vm.vss">4. Bytecode &amp; VM Trace (Stages 7-9)</option>
+          </select>
+        </label>
+        <label>
+          VM Step Cap:
+          <input type="number" id="step-limit" value="100000" min="1" max="1000000" style="width: 80px;">
+        </label>
+        <span id="loading-indicator">Ready</span>
+      </div>
+    </header>
+
+    <div id="main-layout">
+      <!-- Left: Code Input -->
+      <section id="left-pane">
+        <div class="pane-header">
+          <span>VSS Program Source</span>
+          <span id="char-line-count">0 lines</span>
+        </div>
+        <textarea id="code-editor" spellcheck="false" placeholder="Write or paste VSS code here..."></textarea>
+        <div id="error-banner"></div>
+      </section>
+
+      <!-- Right: Nine Stage Tabs -->
+      <section id="right-pane">
+        <nav id="stage-tabs">
+          <button class="tab-btn active" data-stage="0">1. Source</button>
+          <button class="tab-btn" data-stage="1">2. Tokens</button>
+          <button class="tab-btn" data-stage="2">3. AST</button>
+          <button class="tab-btn" data-stage="3">4. Symbols</button>
+          <button class="tab-btn" data-stage="4">5. Inheritance</button>
+          <button class="tab-btn" data-stage="5">6. Types</button>
+          <button class="tab-btn" data-stage="6">7. Bytecode</button>
+          <button class="tab-btn" data-stage="7">8. Chunks</button>
+          <button class="tab-btn" data-stage="8">9. VM Run</button>
+        </nav>
+        <div id="panels-container">
+          <div class="stage-panel active" id="panel-0"></div>
+          <div class="stage-panel" id="panel-1"></div>
+          <div class="stage-panel" id="panel-2"></div>
+          <div class="stage-panel" id="panel-3"></div>
+          <div class="stage-panel" id="panel-4"></div>
+          <div class="stage-panel" id="panel-5"></div>
+          <div class="stage-panel" id="panel-6"></div>
+          <div class="stage-panel" id="panel-7"></div>
+          <div class="stage-panel" id="panel-8"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Emscripten glue module (compiled via build.sh / build.ps1 / make wasm) -->
+  <script src="vss_explorer.js"></script>
+  <script>
+    (function() {
+      // Nine exact stage keys in book order
+      const STAGE_KEYS = [
+        "Source Reading",
+        "Lexical Analysis (lexer.c)",
+        "Parsing (parser.c)",
+        "Symbol Collection (semantic.c, pass 1)",
+        "Inheritance and Interface Checks (semantic.c, pass 2)",
+        "Type Checking (semantic.c, pass 3)",
+        "Bytecode Generation (compiler.c)",
+        "Constant Pool and Chunk Layout (chunk.c)",
+        "VM Execution (vm.c)"
+      ];
+
+      let vssExploreFn = null;
+      let activeHighlight = { tokId: null, astId: null };
+      let lastJson = null;
+
+      const editor = document.getElementById('code-editor');
+      const exampleSelect = document.getElementById('example-select');
+      const stepLimitInput = document.getElementById('step-limit');
+      const statusEl = document.getElementById('loading-indicator');
+      const errorBanner = document.getElementById('error-banner');
+      const countEl = document.getElementById('char-line-count');
+      const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+      const panels = STAGE_KEYS.map((_, i) => document.getElementById(`panel-${i}`));
+
+      // Initialize WebAssembly compiler module
+      async function initWasm() {
+        if (typeof createVssExplorer !== 'function') {
+          statusEl.textContent = "WASM module not loaded (build with build.ps1 or build.sh)";
+          statusEl.style.color = "var(--error-text)";
+          return;
+        }
+        try {
+          statusEl.textContent = "Compiling WASM...";
+          const mod = await createVssExplorer();
+          vssExploreFn = mod.cwrap('vss_explore_source_json', 'string', ['string', 'number']);
+          statusEl.textContent = "WASM Ready";
+          statusEl.style.color = "var(--success)";
+          triggerCompile();
+        } catch (err) {
+          statusEl.textContent = "WASM Load Failed";
+          statusEl.style.color = "var(--error-text)";
+          console.error("Wasm initialization error:", err);
+        }
+      }
+
+      // Tab switching
+      tabButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.stage, 10);
+          tabButtons.forEach(b => b.classList.remove('active'));
+          panels.forEach(p => p.classList.remove('active'));
+          btn.classList.add('active');
+          panels[idx].classList.add('active');
+        });
+      });
+
+      // Guided examples dropdown
+      exampleSelect.addEventListener('change', async () => {
+        const file = exampleSelect.value;
+        if (!file) return;
+        try {
+          const res = await fetch(`./examples/${file}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          editor.value = await res.text();
+          triggerCompile();
+        } catch (err) {
+          console.error("Failed to load example:", err);
+        }
+      });
+
+      // Debounced compilation
+      let debounceTimer = null;
+      function triggerCompile() {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(runPipeline, 100);
+      }
+
+      editor.addEventListener('input', () => {
+        const lines = editor.value.split('\n').length;
+        countEl.textContent = `${lines} line${lines === 1 ? '' : 's'}`;
+        triggerCompile();
+      });
+
+      stepLimitInput.addEventListener('change', triggerCompile);
+
+      function runPipeline() {
+        const src = editor.value;
+        const limit = parseInt(stepLimitInput.value, 10) || 100000;
+        if (!vssExploreFn) return;
+
+        let jsonStr = "";
+        try {
+          jsonStr = vssExploreFn(src, limit);
+          lastJson = JSON.parse(jsonStr);
+        } catch (err) {
+          console.error("Pipeline failure:", err, jsonStr);
+          return;
+        }
+
+        renderPipeline(lastJson);
+      }
+
+      function escapeHtml(str) {
+        if (!str) return "";
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      function renderPipeline(data) {
+        // Error banner handling
+        if (data.error) {
+          errorBanner.style.display = 'block';
+          errorBanner.innerHTML = `<strong>Error in ${escapeHtml(data.error.stage)}</strong> (line ${data.error.line}, col ${data.error.column}):<br>${escapeHtml(data.error.message)}`;
+        } else {
+          errorBanner.style.display = 'none';
+          errorBanner.textContent = '';
+        }
+
+        STAGE_KEYS.forEach((key, idx) => {
+          const panel = panels[idx];
+          const stageData = data[key];
+          const btn = tabButtons[idx];
+
+          if (data.error && data.error.stage === key) {
+            btn.classList.add('has-error');
+          } else {
+            btn.classList.remove('has-error');
+          }
+
+          if (stageData === null) {
+            panel.innerHTML = `<div class="empty-state">Stage did not run (halted at earlier error).</div>`;
+            return;
+          }
+
+          switch (idx) {
+            case 0: renderSource(panel, stageData); break;
+            case 1: renderTokens(panel, stageData); break;
+            case 2: renderAst(panel, stageData); break;
+            case 3: renderSymbols(panel, stageData); break;
+            case 4: renderInheritance(panel, stageData); break;
+            case 5: renderTypes(panel, stageData); break;
+            case 6: renderCompiler(panel, stageData); break;
+            case 7: renderChunks(panel, stageData); break;
+            case 8: renderVm(panel, stageData); break;
+          }
+        });
+
+        attachHighlightHandlers();
+      }
+
+      // Stage 1: Source
+      function renderSource(panel, s) {
+        let html = `<table class="table-view"><thead><tr><th style="width:50px;">Line</th><th style="width:70px;">Offset</th><th>Text</th></tr></thead><tbody>`;
+        s.lines.forEach(l => {
+          html += `<tr><td>${l.line}</td><td>${l.start_offset}</td><td><code>${escapeHtml(l.text)}</code></td></tr>`;
+        });
+        html += `</tbody></table>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 2: Tokens
+      function renderTokens(panel, s) {
+        let html = `<div class="token-grid">`;
+        s.tokens.forEach(t => {
+          html += `<div class="token-chip" data-tok-id="${t.id}" title="Line ${t.line}, Col ${t.column}">
+            <span class="tok-name">${escapeHtml(t.type.replace('VSS_TOKEN_', ''))}</span>
+            <span class="tok-meta">${escapeHtml(t.lexeme || t.type)} [#${t.id}]</span>
+          </div>`;
+        });
+        html += `</div>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 3: AST
+      function renderAst(panel, s) {
+        function renderNode(n) {
+          if (!n || typeof n !== 'object') return '';
+          const tokId = (n.token_id !== undefined && n.token_id >= 0) ? `data-tok-id="${n.token_id}"` : '';
+          const astId = (n.id !== undefined && n.id >= 0) ? `data-ast-id="${n.id}"` : '';
+          const badge = (n.id !== undefined && n.id >= 0) ? `<span class="ast-badge">#${n.id}</span>` : '';
+          
+          let title = n.kind || 'Node';
+          if (n.name) title += ` (${escapeHtml(n.name)})`;
+          if (n.value !== undefined) title += ` = ${escapeHtml(JSON.stringify(n.value))}`;
+          if (n.op) title += ` [${escapeHtml(n.op.replace('VSS_TOKEN_', ''))}]`;
+
+          let childHtml = '';
+          for (let k in n) {
+            if (['id', 'kind', 'token_id', 'token_start_id', 'token_end_id', 'line', 'column', 'name', 'value', 'op'].includes(k)) continue;
+            const v = n[k];
+            if (Array.isArray(v)) {
+              v.forEach(c => { childHtml += renderNode(c); });
+            } else if (v && typeof v === 'object') {
+              childHtml += renderNode(v);
+            }
+          }
+
+          return `<div class="ast-node" ${astId} ${tokId}>
+            <span class="ast-kind">${escapeHtml(title)}</span>${badge}
+            ${childHtml}
+          </div>`;
+        }
+
+        let html = `<div class="ast-tree">`;
+        s.statements.forEach(st => { html += renderNode(st); });
+        html += `</div>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 4: Symbols (Pass 1)
+      function renderSymbols(panel, s) {
+        if (!s.symbols || s.symbols.length === 0) {
+          panel.innerHTML = `<div class="empty-state">No object, interface, or shape symbols declared in program.</div>`;
+          return;
+        }
+        let html = `<table class="table-view"><thead><tr><th>Kind</th><th>Name</th><th>Details</th><th>AST ID</th><th>Token ID</th></tr></thead><tbody>`;
+        s.symbols.forEach(sym => {
+          html += `<tr data-ast-id="${sym.ast_id}" data-tok-id="${sym.token_id}">
+            <td><strong>${escapeHtml(sym.kind)}</strong></td>
+            <td>${escapeHtml(sym.name)}</td>
+            <td>${escapeHtml(sym.detail)}</td>
+            <td>#${sym.ast_id}</td>
+            <td>#${sym.token_id}</td>
+          </tr>`;
+        });
+        html += `</tbody></table>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 5: Inheritance Checks (Pass 2)
+      function renderInheritance(panel, s) {
+        if (!s.checks || s.checks.length === 0) {
+          panel.innerHTML = `<div class="empty-state">No inheritance or interface requirement checks required.</div>`;
+          return;
+        }
+        let html = `<table class="table-view"><thead><tr><th>Check</th><th>Class</th><th>Target</th><th>Status</th><th>AST ID</th></tr></thead><tbody>`;
+        s.checks.forEach(c => {
+          const passBadge = c.passed ? `<span class="badge-ok">PASS</span>` : `<span class="badge-fail">FAIL</span>`;
+          html += `<tr data-ast-id="${c.ast_id}" data-tok-id="${c.token_id}">
+            <td>${escapeHtml(c.kind)}</td>
+            <td>${escapeHtml(c.class)}</td>
+            <td>${escapeHtml(c.target)}</td>
+            <td>${passBadge} (${escapeHtml(c.detail)})</td>
+            <td>#${c.ast_id}</td>
+          </tr>`;
+        });
+        html += `</tbody></table>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 6: Type Checking (Pass 3)
+      function renderTypes(panel, s) {
+        if (!s.checks || s.checks.length === 0) {
+          panel.innerHTML = `<div class="empty-state">No type checks performed.</div>`;
+          return;
+        }
+        let html = `<table class="table-view"><thead><tr><th>Statement</th><th>Name</th><th>Declared</th><th>Inferred</th><th>Compatible</th><th>AST ID</th></tr></thead><tbody>`;
+        s.checks.forEach(tc => {
+          const compat = tc.compatible ? `<span class="badge-ok">YES</span>` : `<span class="badge-fail">NO</span>`;
+          html += `<tr data-ast-id="${tc.ast_id}" data-tok-id="${tc.token_id}">
+            <td>${escapeHtml(tc.kind)}</td>
+            <td><code>${escapeHtml(tc.name)}</code></td>
+            <td>${escapeHtml(tc.declared_type)}</td>
+            <td>${escapeHtml(tc.inferred_type)}</td>
+            <td>${compat}</td>
+            <td>#${tc.ast_id}</td>
+          </tr>`;
+        });
+        html += `</tbody></table>`;
+        panel.innerHTML = html;
+      }
+
+      // Stage 7: Bytecode Generation
+      function renderCompiler(panel, s) {
+        let html = '';
+        s.functions.forEach(f => {
+          html += `<div style="margin-bottom:14px;"><h3 style="font-size:12px; margin-bottom:6px;">Function: <code>${escapeHtml(f.name)}</code> (${f.instructions.length} instructions)</h3>`;
+          html += `<table class="table-view"><thead><tr><th>Offset</th><th>Opcode</th><th>Operand</th><th>Line</th><th>AST ID</th><th>Token ID</th></tr></thead><tbody>`;
+          f.instructions.forEach(ins => {
+            html += `<tr data-ast-id="${ins.ast_id}" data-tok-id="${ins.token_id}">
+              <td>${ins.offset}</td>
+              <td><strong>${escapeHtml(ins.opcode)}</strong></td>
+              <td><code>${escapeHtml(ins.operand)}</code></td>
+              <td>${ins.line}</td>
+              <td>${ins.ast_id >= 0 ? '#' + ins.ast_id : '-'}</td>
+              <td>${ins.token_id >= 0 ? '#' + ins.token_id : '-'}</td>
+            </tr>`;
+          });
+          html += `</tbody></table></div>`;
+        });
+        panel.innerHTML = html;
+      }
+
+      // Stage 8: Chunk Layout
+      function renderChunks(panel, s) {
+        let html = '';
+        s.chunks.forEach(c => {
+          html += `<div style="margin-bottom:14px;"><h3 style="font-size:12px; margin-bottom:6px;">Chunk: <code>${escapeHtml(c.name)}</code> (Constants: ${c.constants.length})</h3>`;
+          if (c.constants.length > 0) {
+            html += `<div style="margin-bottom:8px; font-family:var(--font-mono); font-size:11px;"><strong>Constants:</strong> `;
+            c.constants.forEach(k => {
+              html += `<span class="ast-badge">[${k.index}] ${escapeHtml(k.type)}: ${escapeHtml(k.value)}</span> `;
+            });
+            html += `</div>`;
+          }
+          html += `<table class="table-view"><thead><tr><th>Offset</th><th>Size</th><th>Opcode</th><th>Operand</th><th>Line</th><th>AST ID</th><th>Token ID</th></tr></thead><tbody>`;
+          c.layout.forEach(row => {
+            html += `<tr data-ast-id="${row.ast_id}" data-tok-id="${row.token_id}">
+              <td>${row.offset}</td>
+              <td>${row.size}B</td>
+              <td><strong>${escapeHtml(row.opcode)}</strong></td>
+              <td><code>${escapeHtml(row.operand)}</code></td>
+              <td>${row.line}</td>
+              <td>${row.ast_id >= 0 ? '#' + row.ast_id : '-'}</td>
+              <td>${row.token_id >= 0 ? '#' + row.token_id : '-'}</td>
+            </tr>`;
+          });
+          html += `</tbody></table></div>`;
+        });
+        panel.innerHTML = html;
+      }
+
+      // Stage 9: VM Execution
+      function renderVm(panel, s) {
+        let html = `<h3 style="font-size:12px; margin-bottom:4px;">Output Stream (say capture):</h3>`;
+        html += `<div class="vm-console">${escapeHtml(s.output || '(No output)')}</div>`;
+        html += `<div style="margin-bottom:8px; font-size:11px; color:var(--text-muted);">
+          Steps executed: <strong>${s.steps_executed}</strong> / Limit: ${s.step_limit} ${s.completed ? '(Completed)' : ''}
+        </div>`;
+
+        if (s.say_events && s.say_events.length > 0) {
+          html += `<h3 style="font-size:12px; margin: 10px 0 4px 0;">Say Events:</h3>`;
+          html += `<table class="table-view" style="margin-bottom:12px;"><thead><tr><th>Output Text</th><th>Line</th><th>Offset</th><th>AST ID</th><th>Token ID</th></tr></thead><tbody>`;
+          s.say_events.forEach(ev => {
+            html += `<tr data-ast-id="${ev.ast_id}" data-tok-id="${ev.token_id}">
+              <td><code>${escapeHtml(ev.text)}</code></td>
+              <td>${ev.line}</td>
+              <td>${ev.offset}</td>
+              <td>#${ev.ast_id}</td>
+              <td>#${ev.token_id}</td>
+            </tr>`;
+          });
+          html += `</tbody></table>`;
+        }
+
+        if (s.trace && s.trace.length > 0) {
+          html += `<h3 style="font-size:12px; margin: 10px 0 4px 0;">Execution Step Trace (first ${s.trace.length}):</h3>`;
+          html += `<table class="table-view"><thead><tr><th>Step</th><th>Func</th><th>Offset</th><th>Opcode</th><th>Line</th><th>AST ID</th><th>Token ID</th></tr></thead><tbody>`;
+          s.trace.forEach(t => {
+            html += `<tr data-ast-id="${t.ast_id}" data-tok-id="${t.token_id}">
+              <td>${t.step}</td>
+              <td><code>${escapeHtml(t.func)}</code></td>
+              <td>${t.offset}</td>
+              <td><strong>${escapeHtml(t.opcode)}</strong></td>
+              <td>${t.line}</td>
+              <td>${t.ast_id >= 0 ? '#' + t.ast_id : '-'}</td>
+              <td>${t.token_id >= 0 ? '#' + t.token_id : '-'}</td>
+            </tr>`;
+          });
+          html += `</tbody></table>`;
+        }
+
+        panel.innerHTML = html;
+      }
+
+      // Linked Cross-Stage Highlighting
+      function attachHighlightHandlers() {
+        const interactiveElements = document.querySelectorAll('#panels-container [data-tok-id], #panels-container [data-ast-id]');
+        
+        interactiveElements.forEach(el => {
+          el.addEventListener('mouseenter', e => {
+            const tokId = el.getAttribute('data-tok-id');
+            const astId = el.getAttribute('data-ast-id');
+            highlightMatches(tokId, astId, el);
+          });
+          el.addEventListener('mouseleave', () => {
+            clearHighlights();
+          });
+          el.addEventListener('click', e => {
+            e.stopPropagation();
+            const tokId = el.getAttribute('data-tok-id');
+            const astId = el.getAttribute('data-ast-id');
+            highlightMatches(tokId, astId, el);
+          });
+        });
+      }
+
+      function clearHighlights() {
+        document.querySelectorAll('.vss-hl, .vss-hl-primary').forEach(n => {
+          n.classList.remove('vss-hl', 'vss-hl-primary');
+        });
+      }
+
+      function highlightMatches(tokId, astId, primaryEl) {
+        clearHighlights();
+        if (primaryEl) primaryEl.classList.add('vss-hl-primary');
+
+        if (tokId && tokId !== '-1') {
+          document.querySelectorAll(`[data-tok-id="${tokId}"]`).forEach(n => n.classList.add('vss-hl'));
+        }
+        if (astId && astId !== '-1') {
+          document.querySelectorAll(`[data-ast-id="${astId}"]`).forEach(n => n.classList.add('vss-hl'));
+        }
+      }
+
+      // Default sample program
+      editor.value = `# VSS Compiler Explorer\nkeep greeting becomes "Welcome to VSS"\nmake score becomes 10 + 20 * 2\nsay greeting\nsay score\n`;
+      const lines = editor.value.split('\n').length;
+      countEl.textContent = `${lines} lines`;
+
+      // Start
+      initWasm();
+    })();
+  </script>
+</body>
+</html>

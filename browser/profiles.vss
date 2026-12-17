@@ -1,0 +1,56 @@
+note VSS Browser Multi-Profile & Private Browsing Isolation Subsystem
+
+object Profile
+    field name
+    field data_dir
+    field is_incognito
+    field created_at
+
+    task create needs profile_name, path_dir, incognito becomes no
+        mine.name becomes profile_name
+        mine.data_dir becomes path_dir
+        mine.is_incognito becomes incognito
+        mine.created_at becomes __time_now()
+    finish
+finish
+
+object ProfileManager
+    field profiles
+    field active_profile
+    field base_dir
+
+    task create needs base_path becomes "user_data/profiles"
+        mine.base_dir becomes base_path
+        mine.profiles becomes map []
+        make default_prof becomes Profile("Default", base_path + "/default", no)
+        set mine.profiles field "Default" becomes default_prof
+        mine.active_profile becomes default_prof
+    finish
+
+    task create_profile needs name
+        make dir_path becomes mine.base_dir + "/" + name
+        make prof becomes Profile(name, dir_path, no)
+        set mine.profiles field name becomes prof
+        send prof
+    finish
+
+    task create_incognito_profile
+        make timestamp becomes __time_now()
+        make dir_path becomes mine.base_dir + "/incognito_" + timestamp
+        make prof becomes Profile("Incognito", dir_path, yes)
+        send prof
+    finish
+
+    task switch_profile needs name
+        make m becomes mine.profiles
+        when m field name not_same_as empty
+            mine.active_profile becomes m field name
+            send yes
+        finish
+        send no
+    finish
+
+    task active
+        send mine.active_profile
+    finish
+finish

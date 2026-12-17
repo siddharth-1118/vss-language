@@ -1,0 +1,72 @@
+note VSS Browser Encrypted Password Manager & Credential Vault
+
+grab crypto
+
+object Credential
+    field origin
+    field username
+    field enc_password
+    field created_at
+
+    task create needs cred_origin, cred_user, cred_enc
+        mine.origin becomes cred_origin
+        mine.username becomes cred_user
+        mine.enc_password becomes cred_enc
+        mine.created_at becomes __time_now()
+    finish
+finish
+
+object PasswordVault
+    field master_hash
+    field salt
+    field credentials
+    field is_unlocked
+
+    task create needs master_pass becomes "vss_master_pass"
+        mine.salt becomes "VSS_SALT_99"
+        mine.master_hash becomes crypto.sha256(master_pass + mine.salt)
+        mine.credentials becomes []
+        mine.is_unlocked becomes yes
+    finish
+
+    task verify_master needs pass
+        make h becomes crypto.sha256(pass + mine.salt)
+        when h same_as mine.master_hash
+            mine.is_unlocked becomes yes
+            send yes
+        finish
+        send no
+    finish
+
+    task lock
+        mine.is_unlocked becomes no
+    finish
+
+    task store needs origin, username, raw_password
+        when mine.is_unlocked same_as no
+            send no
+        finish
+        note Encrypt password payload with key derived from master hash
+        make enc becomes crypto.sha256(raw_password + mine.master_hash)
+        make cred becomes Credential(origin, username, enc)
+        put cred into mine.credentials
+        send yes
+    finish
+
+    task lookup needs origin
+        when mine.is_unlocked same_as no
+            send empty
+        finish
+        make results becomes []
+        repeat each c in mine.credentials
+            when c.origin same_as origin or (__string_find(c.origin, origin) at_least 0)
+                put c into results
+            finish
+        finish
+        send results
+    finish
+
+    task count
+        send size of mine.credentials
+    finish
+finish

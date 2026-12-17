@@ -1,0 +1,10 @@
+# Example 1: Arithmetic & Token Stream
+# Highlights Stage 1 (Source Reading), Stage 2 (Lexer), and Stage 3 (Parser).
+
+keep title becomes "Math Engine"
+make a becomes 12
+make b becomes 8
+make result becomes (a * 2) + (b / 2) - 5
+
+say title
+say result

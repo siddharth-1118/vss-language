@@ -1,0 +1,244 @@
+note ===============================================
+note VSS Map Iteration, Pair Loops & Collections Tests
+note ===============================================
+
+grab collections
+
+task fail_test needs msg
+    say "FAIL: " + msg
+    __system_exit(1)
+finish
+
+say "[1/7] Testing Single-Variable Map Iteration..."
+make scores becomes map [ "alice": 95, "bob": 80, "cara": 90 ]
+make seen_keys becomes []
+repeat each k in scores
+    put k into seen_keys
+finish
+when (size of seen_keys) not_same_as 3 or ("alice" not in seen_keys) or ("bob" not in seen_keys) or ("cara" not in seen_keys)
+    fail_test("repeat each k in map")
+finish
+
+make empty_map becomes map []
+make empty_hits becomes 0
+repeat each k in empty_map
+    empty_hits becomes empty_hits + 1
+finish
+when empty_hits not_same_as 0
+    fail_test("repeat each on empty map")
+finish
+say "  single-variable map iteration verified."
+
+say "[2/7] Testing Two-Variable Key-Value & Indexed Iteration..."
+make total_score becomes 0
+make pairs_desc becomes []
+repeat each name, score in scores
+    total_score becomes total_score + score
+    put "{name}={score}" into pairs_desc
+finish
+when total_score not_same_as 265 or ("bob=80" not in pairs_desc) or ("alice=95" not in pairs_desc)
+    fail_test("repeat each k, v in map")
+finish
+
+make langs becomes ["vss", "c11", "wasm"]
+make idx_sum becomes 0
+make tagged becomes []
+repeat each idx, lang in langs
+    idx_sum becomes idx_sum + idx
+    put "{idx}:{lang}" into tagged
+finish
+when idx_sum not_same_as 3 or (tagged item 0) not_same_as "0:vss" or (tagged item 2) not_same_as "2:wasm"
+    fail_test("repeat each idx, item in list")
+finish
+
+make char_pairs becomes []
+repeat each pos, ch in "hi"
+    put "{pos}:{ch}" into char_pairs
+finish
+when (size of char_pairs) not_same_as 2 or (char_pairs item 1) not_same_as "1:i"
+    fail_test("repeat each pos, ch in string")
+finish
+
+make buf becomes __buffer_from_string("AB")
+make buf_sum becomes 0
+repeat each offset, byte_val in buf
+    buf_sum becomes buf_sum + offset + byte_val
+finish
+when buf_sum not_same_as (0 + 65 + 1 + 66)
+    fail_test("repeat each offset, byte in buffer")
+finish
+say "  two-variable iteration verified."
+
+say "[3/7] Testing skip & leave inside repeat each..."
+make filtered_sum becomes 0
+repeat each idx, val in [10, 20, 30, 40, 50]
+    make doubled becomes val * 2
+    when idx same_as 1
+        skip
+    finish
+    when idx same_as 3
+        leave
+    finish
+    filtered_sum becomes filtered_sum + doubled
+finish
+when filtered_sum not_same_as (20 + 60)
+    fail_test("skip and leave inside two-var repeat each")
+finish
+say "  skip and leave stack balance verified."
+
+say "[4/7] Testing Comprehensions over Maps & Pairs..."
+make map_keys_comp becomes [ k each k in scores ]
+when (size of map_keys_comp) not_same_as 3 or ("cara" not in map_keys_comp)
+    fail_test("list comprehension over map keys")
+finish
+
+make honor_roll becomes [ "{k}:{v}" each k, v in scores when v at_least 90 ]
+when (size of honor_roll) not_same_as 2 or ("alice:95" not in honor_roll) or ("cara:90" not in honor_roll)
+    fail_test("filtered pair list comprehension over map")
+finish
+
+make boosted becomes map [ k : v + 5 each k, v in scores when v below 95 ]
+when (size of boosted) not_same_as 2 or (boosted field "bob") not_same_as 85 or ("alice" in boosted)
+    fail_test("filtered pair map comprehension")
+finish
+
+make indexed_map becomes map [ "item_{i}" : val each i, val in ["x", "y"] ]
+when (indexed_map field "item_0") not_same_as "x" or (indexed_map field "item_1") not_same_as "y"
+    fail_test("indexed map comprehension over list")
+finish
+say "  comprehensions over maps and pairs verified."
+
+say "[5/7] Testing Type Introspection & Error Handling..."
+when __type_of(42) not_same_as "number"
+    fail_test("__type_of number")
+finish
+when __type_of("hello") not_same_as "text"
+    fail_test("__type_of text")
+finish
+when __type_of(yes) not_same_as "boolean"
+    fail_test("__type_of boolean")
+finish
+when __type_of(empty) not_same_as "empty"
+    fail_test("__type_of empty")
+finish
+when __type_of([1, 2]) not_same_as "list"
+    fail_test("__type_of list")
+finish
+when __type_of(scores) not_same_as "map"
+    fail_test("__type_of map")
+finish
+when __type_of(buf) not_same_as "buffer"
+    fail_test("__type_of buffer")
+finish
+when collections.type_of(fail_test) not_same_as "task"
+    fail_test("collections.type_of task")
+finish
+
+make bad_iter_caught becomes no
+attempt
+    repeat each x in 123
+        say x
+    finish
+rescue err
+    bad_iter_caught becomes yes
+finish
+when not bad_iter_caught
+    fail_test("non-iterable error should be caught")
+finish
+say "  type introspection and error handling verified."
+
+say "[6/7] Testing Map Builtins & Collections Map Helpers..."
+make mkeys becomes collections.keys(scores)
+make mvals becomes collections.values(scores)
+make mentries becomes collections.entries(scores)
+when (size of mkeys) not_same_as 3 or (size of mvals) not_same_as 3 or (size of mentries) not_same_as 3
+    fail_test("keys/values/entries sizes")
+finish
+when (collections.has_key(scores, "alice") not_same_as yes) or (collections.has_key(scores, "missing") not_same_as no)
+    fail_test("has_key")
+finish
+when (collections.get_or(scores, "alice", 0) not_same_as 95) or (collections.get_or(scores, "missing", -1) not_same_as -1)
+    fail_test("get_or")
+finish
+
+make mutable_map becomes map [ "a": 1, "b": 2, "c": 3 ]
+make removed_b becomes collections.remove_key(mutable_map, "b")
+make removed_z becomes collections.remove_key(mutable_map, "z")
+when (removed_b not_same_as yes) or (removed_z not_same_as no) or (size of mutable_map) not_same_as 2 or ("b" in mutable_map)
+    fail_test("remove_key")
+finish
+
+make merged becomes collections.merge(map [ "a": 1, "b": 2 ], map [ "b": 20, "c": 30 ])
+when (merged field "a") not_same_as 1 or (merged field "b") not_same_as 20 or (merged field "c") not_same_as 30
+    fail_test("merge")
+finish
+say "  map helpers verified."
+
+say "[7/7] Testing Range, Sort, Reverse & Collection Combinators..."
+make r1 becomes collections.range(5)
+make r2 becomes collections.range(2, 6)
+make r3 becomes collections.range(10, 0, -3)
+when (size of r1) not_same_as 5 or (r1 item 0) not_same_as 0 or (r1 item 4) not_same_as 4
+    fail_test("range(5)")
+finish
+when (size of r2) not_same_as 4 or (r2 item 0) not_same_as 2 or (r2 item 3) not_same_as 5
+    fail_test("range(2, 6)")
+finish
+when (size of r3) not_same_as 4 or (r3 item 0) not_same_as 10 or (r3 item 3) not_same_as 1
+    fail_test("range(10, 0, -3)")
+finish
+
+make sorted_nums becomes collections.sort([5, 1, 4, 2, 3])
+make sorted_desc becomes collections.sort([5, 1, 4, 2, 3], yes)
+make sorted_strs becomes collections.sort(["pear", "apple", "mango"])
+when (sorted_nums item 0) not_same_as 1 or (sorted_nums item 4) not_same_as 5
+    fail_test("sort numbers asc")
+finish
+when (sorted_desc item 0) not_same_as 5 or (sorted_desc item 4) not_same_as 1
+    fail_test("sort numbers desc")
+finish
+when (sorted_strs item 0) not_same_as "apple" or (sorted_strs item 2) not_same_as "pear"
+    fail_test("sort strings")
+finish
+
+make rev_list becomes collections.reverse([1, 2, 3])
+make rev_str becomes collections.reverse("VSS")
+when (rev_list item 0) not_same_as 3 or (rev_list item 2) not_same_as 1 or rev_str not_same_as "SSV"
+    fail_test("reverse list and string")
+finish
+
+make mut_list becomes [10, 20, 30, 40]
+make popped becomes collections.remove_at(mut_list, 1)
+when popped not_same_as 20 or (size of mut_list) not_same_as 3 or (mut_list item 1) not_same_as 30
+    fail_test("remove_at")
+finish
+
+make enum_res becomes collections.enumerate(["a", "b"], 10)
+when ((enum_res item 0) item 0) not_same_as 10 or ((enum_res item 1) item 1) not_same_as "b"
+    fail_test("enumerate")
+finish
+
+make zipped becomes collections.zip([1, 2, 3], ["one", "two"])
+when (size of zipped) not_same_as 2 or ((zipped item 1) item 1) not_same_as "two"
+    fail_test("zip")
+finish
+
+when collections.sum([1, 2, 3, 4]) not_same_as 10 or collections.min_item([7, 2, 9]) not_same_as 2 or collections.max_item([7, 2, 9]) not_same_as 9
+    fail_test("sum/min_item/max_item")
+finish
+
+when (collections.any([1, 3, 4], { n -> (n % 2) same_as 0 }) not_same_as yes) or (collections.all([2, 4, 6], { n -> (n % 2) same_as 0 }) not_same_as yes)
+    fail_test("any/all with predicate")
+finish
+
+make uniq becomes collections.unique([1, 2, 1, 3, 2])
+make flat becomes collections.flatten([[1, 2], 3, [4, 5]])
+make chunks becomes collections.chunk([1, 2, 3, 4, 5], 2)
+when (size of uniq) not_same_as 3 or (size of flat) not_same_as 5 or (size of chunks) not_same_as 3 or (size of (chunks item 2)) not_same_as 1
+    fail_test("unique/flatten/chunk")
+finish
+say "  range, sort, reverse & collection combinators verified."
+
+say "==============================================="
+say "SUCCESS: All Map Iteration & Collections Tests Passed!"
+say "==============================================="

@@ -1,0 +1,124 @@
+note VSS Browser Ecosystem, VSS Account, Cloud Sync & Native AI Assistant Module
+
+grab crypto
+grab json
+
+object VSSAccount
+    field email
+    field username
+    field auth_token
+    field sync_key
+
+    task create needs acc_email, acc_name
+        mine.email becomes acc_email
+        mine.username becomes acc_name
+        mine.sync_key becomes crypto.sha256("VSS_SYNC_KEY_" + acc_email)
+        mine.auth_token becomes crypto.sha256(acc_email + __time_now())
+    finish
+finish
+
+object SyncManager
+    field account
+    field last_sync_time
+    field sync_hash
+
+    task create needs acc
+        mine.account becomes acc
+        mine.last_sync_time becomes 0
+        mine.sync_hash becomes ""
+    finish
+
+    task build_sync_payload needs bookmarks_json, history_json, settings_json
+        make bundle becomes map []
+        set bundle field "account" becomes mine.account.email
+        set bundle field "bookmarks" becomes bookmarks_json
+        set bundle field "history" becomes history_json
+        set bundle field "settings" becomes settings_json
+        set bundle field "synced_at" becomes __time_now()
+        make raw_str becomes json.stringify(bundle)
+        make payload_hash becomes crypto.sha256(raw_str)
+        mine.sync_hash becomes payload_hash
+        mine.last_sync_time becomes __time_now()
+        send bundle
+    finish
+finish
+
+object AIAssistant
+    field is_enabled
+    field consent_given
+    field queries_count
+
+    task create needs user_consent becomes yes
+        mine.consent_given becomes user_consent
+        mine.is_enabled becomes user_consent
+        mine.queries_count becomes 0
+    finish
+
+    task summarize_content needs title, content_text
+        when mine.is_enabled same_as no
+            send "AI Assistant is disabled. Enable it in Settings with your consent."
+        finish
+        mine.queries_count becomes mine.queries_count + 1
+        make len becomes size of content_text
+        make preview becomes content_text
+        when len above 160
+            preview becomes (content_text portion 0 to 160) + "..."
+        finish
+        send "[VSS AI Summary of '" + title + "']: " + preview
+    finish
+
+    task summarize_page needs title, content_text
+        send mine.summarize_content(title, content_text)
+    finish
+
+    task suggest_actions needs page_url
+        send [
+            "Extract and copy clean markdown content",
+            "Translate page to native language",
+            "Generate instant 3-bullet executive brief",
+            "Analyze privacy trackers and cookies"
+        ]
+    finish
+
+    task ask_page needs question, page_context
+        when mine.is_enabled same_as no
+            send "AI Assistant is disabled."
+        finish
+        mine.queries_count becomes mine.queries_count + 1
+        send "[VSS AI Response to '" + question + "']: Analyzed page content safely on-device."
+    finish
+finish
+
+object ExtensionItem
+    field id
+    field name
+    field version
+    field permissions
+    field is_enabled
+
+    task create needs ext_id, ext_name, ext_ver becomes "1.0.0", ext_perms becomes []
+        mine.id becomes ext_id
+        mine.name becomes ext_name
+        mine.version becomes ext_ver
+        mine.permissions becomes ext_perms
+        mine.is_enabled becomes yes
+    finish
+finish
+
+object ExtensionHost
+    field extensions
+
+    task create
+        mine.extensions becomes []
+    finish
+
+    task install_extension needs ext_id, name, ver becomes "1.0.0"
+        make ext becomes ExtensionItem(ext_id, name, ver)
+        put ext into mine.extensions
+        send ext
+    finish
+
+    task count
+        send size of mine.extensions
+    finish
+finish

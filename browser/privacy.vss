@@ -1,0 +1,59 @@
+note VSS Browser Privacy, Ad/Tracker Blocking & Permissions Subsystem
+
+object PrivacyManager
+    field blocklist
+    field blocked_count
+    field https_upgrades_count
+    field permissions
+    field protection_mode
+
+    task create needs mode becomes "strict"
+        mine.protection_mode becomes mode
+        mine.blocked_count becomes 0
+        mine.https_upgrades_count becomes 0
+        mine.permissions becomes map []
+        mine.blocklist becomes [
+            "doubleclick.net",
+            "google-analytics.com",
+            "facebook.net/tr",
+            "adservice.google",
+            "adnxs.com",
+            "scorecardresearch.com",
+            "telemetry",
+            "tracker"
+        ]
+    finish
+
+    task should_block_url needs url
+        repeat each tracker in mine.blocklist
+            when __string_find(url, tracker) at_least 0
+                mine.blocked_count becomes mine.blocked_count + 1
+                send yes
+            finish
+        finish
+        send no
+    finish
+
+    task sanitize_and_upgrade_url needs url
+        when (url portion 0 to 7) same_as "http://"
+            mine.https_upgrades_count becomes mine.https_upgrades_count + 1
+            send "https://" + (url portion 7 onward)
+        finish
+        send url
+    finish
+
+    task set_site_permission needs origin, feature, state
+        make key becomes origin + "_" + feature
+        set mine.permissions field key becomes state
+        send yes
+    finish
+
+    task get_site_permission needs origin, feature
+        make key becomes origin + "_" + feature
+        make m becomes mine.permissions
+        when m field key not_same_as empty
+            send m field key
+        finish
+        send "ask"
+    finish
+finish

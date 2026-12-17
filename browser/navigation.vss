@@ -1,0 +1,89 @@
+note VSS Browser Navigation, Omnibox & VSS Search Integration Module
+
+object Navigator
+    field search_engine_url
+    field default_home_url
+
+    task create needs search_url becomes "vss://search?q=", home_url becomes "file:///E:/projects/vss-language/browser/home.html"
+        mine.search_engine_url becomes search_url
+        mine.default_home_url becomes home_url
+    finish
+
+    task resolve_omnibox_input needs user_text
+        when user_text same_as ""
+            send mine.default_home_url
+        finish
+
+        make ulen becomes size of user_text
+
+        note Smart Search Bangs
+        when ulen above 3 and (user_text portion 0 to 3) same_as "!w "
+            send "https://en.wikipedia.org/wiki/Special:Search?search=" + (user_text portion 3 to ulen)
+        finish
+        when ulen above 4 and (user_text portion 0 to 4) same_as "!gh "
+            send "https://github.com/search?q=" + (user_text portion 4 to ulen)
+        finish
+        when user_text same_as "!ai" or (ulen above 4 and (user_text portion 0 to 4) same_as "!ai ")
+            send "vss://ai"
+        finish
+        when user_text same_as "!bm" or user_text same_as "!bookmarks"
+            send "vss://bookmarks"
+        finish
+        when user_text same_as "!h" or user_text same_as "!history"
+            send "vss://history"
+        finish
+        when user_text same_as "!s" or user_text same_as "!settings"
+            send "vss://settings"
+        finish
+        when user_text same_as "!d" or user_text same_as "!downloads"
+            send "vss://downloads"
+        finish
+        when user_text same_as "!t" or user_text same_as "!tasks"
+            send "vss://tasks"
+        finish
+
+        note Check for explicit scheme
+        when (user_text portion 0 to 7) same_as "http://" or (user_text portion 0 to 8) same_as "https://"
+            send user_text
+        finish
+
+        when (user_text portion 0 to 6) same_as "about:"
+            send user_text
+        finish
+
+        when (user_text portion 0 to 6) same_as "vss://"
+            send user_text
+        finish
+
+        when (user_text portion 0 to 8) same_as "file:///"
+            send user_text
+        finish
+
+        note Check if text contains dot and no spaces
+        make has_dot becomes no
+        make has_space becomes no
+        make len becomes size of user_text
+        make i becomes 0
+        during i below len
+            make ch becomes user_text item i
+            when ch same_as "."
+                has_dot becomes yes
+            finish
+            when ch same_as " "
+                has_space becomes yes
+            finish
+            i becomes i + 1
+        finish
+
+        when has_dot same_as yes and has_space same_as no
+            send "https://" + user_text
+        finish
+
+        note Pure in-browser search via VSS Search
+        send mine.search_engine_url + user_text
+    finish
+
+    task set_search_provider needs provider_name
+        mine.search_engine_url becomes "vss://search?q="
+    finish
+finish
