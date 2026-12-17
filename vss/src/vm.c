@@ -46,6 +46,15 @@ static char *safe_strdup(const char *s) {
     return dup;
 }
 
+static void append_iter_pair(VSS_ValList *target, VSS_Value first, VSS_Value second) {
+    VSS_Value pair = vss_value_new_list();
+    vss_value_retain(first);
+    vss_val_list_append(pair.as.list, first);
+    vss_value_retain(second);
+    vss_val_list_append(pair.as.list, second);
+    vss_val_list_append(target, pair);
+}
+
 static void add_cached_module(const char *name, VSS_Value exports, bool is_loading) {
     module_cache = realloc(module_cache, sizeof(CachedModule) * (module_cache_count + 1));
     module_cache[module_cache_count].name = safe_strdup(name);
@@ -58,6 +67,35 @@ static void add_cached_module(const char *name, VSS_Value exports, bool is_loadi
 VSS_VM *current_vm_instance = NULL;
 VSS_VM *vss_resume_vm = NULL;
 VSS_VM *vss_yield_target = NULL;
+static bool vm_no_exit = false;
+static bool vm_persistent_modules = false;
+static bool vm_redefine_globals = false;
+
+void vss_vm_set_no_exit(bool no_exit) {
+    vm_no_exit = no_exit;
+}
+
+void vss_vm_set_persistent_modules(bool persistent) {
+    vm_persistent_modules = persistent;
+}
+
+void vss_vm_set_redefine_globals(bool redefine) {
+    vm_redefine_globals = redefine;
+}
+
+static void remove_cached_module(const char *name) {
+    for (size_t i = 0; i < module_cache_count; i++) {
+        if (strcmp(module_cache[i].name, name) == 0) {
+            free(module_cache[i].name);
+            vss_value_release(module_cache[i].exports);
+            if (i + 1 < module_cache_count) {
+                module_cache[i] = module_cache[module_cache_count - 1];
+            }
+            module_cache_count--;
+            return;
+        }
+    }
+}
 
 static bool runtime_error(const char *format, ...);
 
@@ -201,6 +239,10 @@ static bool runtime_error(const char *format, ...) {
         fprintf(stderr, "  at %s() [line %d]\n", func->name[0] == '\0' ? "script" : func->name, func->chunk.lines[off]);
     }
     
+    if (vm_no_exit) {
+        return false;
+    }
+
     exit(1);
     return false;
 }
@@ -219,7 +261,7 @@ static char *read_file_text(const char *path) {
 }
 
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
-    if (current_vm_instance == NULL) {
+    if (current_vm_instance == NULL && !vm_persistent_modules) {
         clear_module_cache();
     }
     VSS_VM *vm_ptr;
@@ -246,7 +288,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
 #define vm (*vm_ptr)
 #define raise_runtime_error(...) do { \
     if (runtime_error(__VA_ARGS__)) goto vm_dispatch; \
-    if (!is_resumed) free(vm_ptr); \
+    if (!is_resumed) { \
+        vss_vm_free(vm_ptr); \
+        free(vm_ptr); \
+    } \
     return false; \
 } while (0)
 
@@ -352,10 +397,17 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
                 VSS_Value val = pop();
-                if (is_const) {
-                    vss_env_define_const(vm.globals, name, val);
+                if (vm_redefine_globals) {
+                    if (!vss_env_redefine(vm.globals, name, val, is_const != 0)) {
+                        vss_value_release(val);
+                        raise_runtime_error("Cannot redefine constant '%s'.", name);
+                    }
                 } else {
-                    vss_env_define(vm.globals, name, val);
+                    if (is_const) {
+                        vss_env_define_const(vm.globals, name, val);
+                    } else {
+                        vss_env_define(vm.globals, name, val);
+                    }
                 }
                 vss_value_release(val);
                 break;
@@ -792,7 +844,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         return true;
                     }
                     vss_vm_free(&vm);
-                    if (vm.prev_vm_instance == NULL) {
+                    if (vm.prev_vm_instance == NULL && !vm_persistent_modules) {
                         clear_module_cache();
                     }
                     if (!is_resumed) {
@@ -825,7 +877,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         vss_value_release(pop());
                         push(yielded_val);
                         vss_vm_free(&vm);
-                        if (vm.prev_vm_instance == NULL) {
+                        if (vm.prev_vm_instance == NULL && !vm_persistent_modules) {
                             clear_module_cache();
                         }
                         if (!is_resumed) {
@@ -1404,8 +1456,9 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_function_release(mod_func);
                     
                     if (!run_success) {
+                        remove_cached_module(module_name);
                         vss_env_release(mod_env);
-                        return false;
+                        raise_runtime_error("Error executing module '%s'.", module_name);
                     }
                     
                     exports = vss_value_new_map();
@@ -1435,11 +1488,21 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_env_release(mod_env);
                 }
                 
-                vss_env_define(vm.globals, module_name, exports);
+                if (vm_redefine_globals) {
+                    vss_env_redefine(vm.globals, module_name, exports, false);
+                } else {
+                    vss_env_define(vm.globals, module_name, exports);
+                }
                 
-                VSS_ValMap *m = exports.as.map;
-                for (size_t i = 0; i < m->count; i++) {
-                    vss_env_define(vm.globals, m->entries[i].key, m->entries[i].value);
+                if (exports.type == VSS_VAL_MAP) {
+                    VSS_ValMap *m = exports.as.map;
+                    for (size_t i = 0; i < m->count; i++) {
+                        if (vm_redefine_globals) {
+                            vss_env_redefine(vm.globals, m->entries[i].key, m->entries[i].value, false);
+                        } else {
+                            vss_env_define(vm.globals, m->entries[i].key, m->entries[i].value);
+                        }
+                    }
                 }
                 
                 vss_value_release(exports);
@@ -1588,6 +1651,69 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     free(buf);
                 }
                 vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
+                break;
+            }
+            case VSS_OP_ITER_ENTRIES: {
+                uint8_t pair_mode = *frame->ip++;
+                VSS_Value col = pop();
+
+                if (pair_mode == 0) {
+                    if (col.type == VSS_VAL_LIST || col.type == VSS_VAL_STRING || col.type == VSS_VAL_BUFFER) {
+                        push(col);
+                        break;
+                    }
+                    if (col.type == VSS_VAL_MAP) {
+                        VSS_Value keys = vss_value_new_list();
+                        VSS_ValMap *m = col.as.map;
+                        for (size_t i = 0; i < m->count; i++) {
+                            vss_val_list_append(keys.as.list, vss_value_new_string(m->entries[i].key));
+                        }
+                        vss_value_release(col);
+                        push(keys);
+                        break;
+                    }
+                    vss_value_release(col);
+                    raise_runtime_error("Iteration expects a list, map, string, or buffer.");
+                }
+
+                VSS_Value pairs = vss_value_new_list();
+                if (col.type == VSS_VAL_MAP) {
+                    VSS_ValMap *m = col.as.map;
+                    for (size_t i = 0; i < m->count; i++) {
+                        VSS_Value k = vss_value_new_string(m->entries[i].key);
+                        append_iter_pair(pairs.as.list, k, m->entries[i].value);
+                        vss_value_release(k);
+                    }
+                } else if (col.type == VSS_VAL_LIST) {
+                    VSS_ValList *l = col.as.list;
+                    for (size_t i = 0; i < l->count; i++) {
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        append_iter_pair(pairs.as.list, idx, l->items[i]);
+                    }
+                } else if (col.type == VSS_VAL_STRING) {
+                    const char *s = col.as.string->chars ? col.as.string->chars : "";
+                    size_t len = strlen(s);
+                    for (size_t i = 0; i < len; i++) {
+                        char ch_buf[2] = { s[i], '\0' };
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        VSS_Value ch = vss_value_new_string(ch_buf);
+                        append_iter_pair(pairs.as.list, idx, ch);
+                        vss_value_release(ch);
+                    }
+                } else if (col.type == VSS_VAL_BUFFER) {
+                    VSS_ValBuffer *b = col.as.buffer;
+                    for (size_t i = 0; i < b->size; i++) {
+                        VSS_Value idx = vss_value_new_number((double)i);
+                        VSS_Value byte_val = vss_value_new_number((double)b->data[i]);
+                        append_iter_pair(pairs.as.list, idx, byte_val);
+                    }
+                } else {
+                    vss_value_release(pairs);
+                    vss_value_release(col);
+                    raise_runtime_error("Iteration expects a list, map, string, or buffer.");
+                }
+                vss_value_release(col);
+                push(pairs);
                 break;
             }
             default:

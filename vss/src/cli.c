@@ -1,6 +1,8 @@
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "platform.h"
 #include "version.h"
 #include "cli.h"
@@ -643,10 +645,11 @@ static void print_help(void) {
     printf("Usage:\n");
     printf("  vss <file.vss>             Run a VSS source or bytecode file\n");
     printf("  vss run <file.vss>         Explicitly run a VSS file\n");
+    printf("  vss repl                   Start an interactive VSS REPL session\n");
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
     printf("  vss new <ProjectName>      Create a new VSS template project folder\n");
     printf("  vss init                   Initialize VSS in the current directory\n");
-    printf("  vss test                   Run test suites in the current directory\n");
+    printf("  vss test [path] [--filter pat]  Run test suites (defaults to tests/)\n");
     printf("  vss format <file.vss>      Format a VSS source file\n");
     printf("  vss lint <file.vss>        Statically analyze a VSS file\n");
     printf("  vss docs <file.vss>        Generate API documentation from notes\n");
@@ -700,6 +703,524 @@ static int has_extension(const char *str, const char *ext) {
         if (a != b) return 0;
     }
     return 1;
+}
+
+static char *trim_whitespace(char *s) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        s[--len] = '\0';
+    }
+    return s;
+}
+
+static char *read_repl_line(void) {
+    size_t cap = 128;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (ch == '\r') continue;
+        if (ch == '\n') break;
+        if (len + 2 >= cap) {
+            cap *= 2;
+            char *next = realloc(buf, cap);
+            if (!next) {
+                free(buf);
+                return NULL;
+            }
+            buf = next;
+        }
+        buf[len++] = (char)ch;
+    }
+    if (ch == EOF && len == 0) {
+        free(buf);
+        return NULL;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+static VSS_Value repl_display_native(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    (void)err;
+    (void)msg;
+    if (arg_count < 1 || args[0].type == VSS_VAL_EMPTY) {
+        return vss_value_new_empty();
+    }
+    if (args[0].type == VSS_VAL_STRING) {
+        const char *s = args[0].as.string->chars ? args[0].as.string->chars : "";
+        putchar('"');
+        for (const char *p = s; *p; p++) {
+            switch (*p) {
+                case '\n': printf("\\n"); break;
+                case '\t': printf("\\t"); break;
+                case '\r': printf("\\r"); break;
+                case '"':  printf("\\\""); break;
+                case '\\': printf("\\\\"); break;
+                default:   putchar(*p); break;
+            }
+        }
+        printf("\"\n");
+    } else {
+        vss_value_say(args[0]);
+    }
+    return vss_value_new_empty();
+}
+
+static bool repl_needs_more_input(const char *src) {
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, src);
+    int paren_depth = 0;
+    int bracket_depth = 0;
+    int brace_depth = 0;
+    bool iface_stack[64];
+    int block_depth = 0;
+    VSS_TokenType prev_type = VSS_TOKEN_EOF;
+
+    for (;;) {
+        VSS_Token tok = vss_lexer_next(&lexer);
+        if (tok.type == VSS_TOKEN_EOF) break;
+        if (tok.type == VSS_TOKEN_ERROR) return false;
+
+        switch (tok.type) {
+            case VSS_TOKEN_LEFT_PAREN: paren_depth++; break;
+            case VSS_TOKEN_RIGHT_PAREN: if (paren_depth > 0) paren_depth--; break;
+            case VSS_TOKEN_LEFT_BRACKET: bracket_depth++; break;
+            case VSS_TOKEN_RIGHT_BRACKET: if (bracket_depth > 0) bracket_depth--; break;
+            case VSS_TOKEN_LEFT_BRACE: brace_depth++; break;
+            case VSS_TOKEN_RIGHT_BRACE: if (brace_depth > 0) brace_depth--; break;
+            default:
+                if (paren_depth == 0 && bracket_depth == 0 && brace_depth == 0) {
+                    if (tok.type == VSS_TOKEN_INTERFACE || tok.type == VSS_TOKEN_BLUEPRINT) {
+                        if (block_depth < 64) iface_stack[block_depth] = true;
+                        block_depth++;
+                    } else if (tok.type == VSS_TOKEN_TASK) {
+                        bool inside_iface = (block_depth > 0 && block_depth <= 64 && iface_stack[block_depth - 1]);
+                        if (!inside_iface) {
+                            bool shorthand_iface = (prev_type == VSS_TOKEN_IDENTIFIER);
+                            if (block_depth < 64) iface_stack[block_depth] = shorthand_iface;
+                            block_depth++;
+                        }
+                    } else if (tok.type == VSS_TOKEN_WHEN || tok.type == VSS_TOKEN_REPEAT ||
+                               tok.type == VSS_TOKEN_DURING || tok.type == VSS_TOKEN_ATTEMPT ||
+                               tok.type == VSS_TOKEN_CHOOSE || tok.type == VSS_TOKEN_MATCH ||
+                               tok.type == VSS_TOKEN_OBJECT || tok.type == VSS_TOKEN_CHOICES ||
+                               tok.type == VSS_TOKEN_SHAPE) {
+                        if (block_depth < 64) iface_stack[block_depth] = false;
+                        block_depth++;
+                    } else if (tok.type == VSS_TOKEN_HTMVSS) {
+                        if (prev_type == VSS_TOKEN_HI) {
+                            if (block_depth < 64) iface_stack[block_depth] = false;
+                            block_depth++;
+                        } else if (prev_type == VSS_TOKEN_BYE) {
+                            if (block_depth > 0) block_depth--;
+                        }
+                    } else if (tok.type == VSS_TOKEN_FINISH) {
+                        if (block_depth > 0) block_depth--;
+                    }
+                }
+                break;
+        }
+        if (tok.type != VSS_TOKEN_NEWLINE) {
+            prev_type = tok.type;
+        }
+    }
+    return paren_depth > 0 || bracket_depth > 0 || brace_depth > 0 || block_depth > 0;
+}
+
+static bool eval_repl_source(const char *source, VSS_Env *global_env, bool auto_print) {
+    vss_current_source = source;
+    VSS_Lexer lexer;
+    vss_lexer_init(&lexer, source);
+    VSS_Parser parser;
+    vss_parser_init(&parser, &lexer);
+    VSS_Block ast = vss_parse_program(&parser);
+
+    if (parser.had_error) {
+        vss_block_free(ast);
+        vss_current_source = NULL;
+        return false;
+    }
+    if (ast.count == 0) {
+        vss_block_free(ast);
+        vss_current_source = NULL;
+        return true;
+    }
+    if (!vss_semantic_analyze(ast)) {
+        vss_block_free(ast);
+        vss_current_source = NULL;
+        return false;
+    }
+
+    if (auto_print && ast.statements[ast.count - 1]->kind == VSS_STMT_EXPR) {
+        VSS_Stmt *last = ast.statements[ast.count - 1];
+        VSS_Expr *orig = last->as.expr_stmt.expression;
+        if (orig) {
+            int line = last->line;
+            int col = last->column;
+            last->as.expr_stmt.expression = NULL;
+            vss_stmt_free(last);
+
+            VSS_Stmt *bind_stmt = vss_stmt_new_make("$repl_res", NULL, orig, line, col);
+            VSS_Expr **args = malloc(sizeof(VSS_Expr *));
+            args[0] = vss_expr_new_name("$repl_res", line, col);
+            VSS_Expr *callee = vss_expr_new_name("__repl_display", line, col);
+            VSS_Stmt *print_stmt = vss_stmt_new_expr(vss_expr_new_call(callee, args, 1, line, col), line, col);
+
+            ast.statements = realloc(ast.statements, sizeof(VSS_Stmt *) * (ast.count + 1));
+            ast.statements[ast.count - 1] = bind_stmt;
+            ast.statements[ast.count] = print_stmt;
+            ast.count++;
+        }
+    }
+
+    VSS_ObjFunction *main_func = vss_compile_program(ast);
+    vss_block_free(ast);
+    vss_current_source = NULL;
+    if (!main_func) {
+        fprintf(stderr, "\033[1;31mError:\033[0m Compilation failed.\n");
+        return false;
+    }
+
+    bool ok = vss_vm_run(main_func, global_env);
+    vss_function_release(main_func);
+    return ok;
+}
+
+static const char *repl_value_type_name(VSS_Value v) {
+    switch (v.type) {
+        case VSS_VAL_NUMBER: return "number";
+        case VSS_VAL_STRING: return "text";
+        case VSS_VAL_BOOL: return "boolean";
+        case VSS_VAL_EMPTY: return "empty";
+        case VSS_VAL_LIST: return "list";
+        case VSS_VAL_MAP: return "map";
+        case VSS_VAL_TASK:
+        case VSS_VAL_CLOSURE:
+        case VSS_VAL_FUNCTION: return "task";
+        case VSS_VAL_NATIVE: return "native";
+        case VSS_VAL_CLASS: return "object";
+        case VSS_VAL_INSTANCE: return "instance";
+        case VSS_VAL_ENUM: return "choices";
+        case VSS_VAL_ENUM_VAL: return "choice";
+        case VSS_VAL_BUFFER: return "buffer";
+    }
+    return "unknown";
+}
+
+static void repl_print_vars(VSS_Env *env, size_t baseline) {
+    size_t shown = 0;
+    if (env) {
+        for (size_t i = baseline; i < env->count; i++) {
+            VSS_Binding *b = &env->items[i];
+            if (!b->name || b->name[0] == '$') continue;
+            char *val_str = vss_value_to_string(b->value);
+            if (strlen(val_str) > 72) {
+                val_str[69] = '.';
+                val_str[70] = '.';
+                val_str[71] = '.';
+                val_str[72] = '\0';
+            }
+            printf("  %s %-16s : %-8s = %s\n",
+                   b->is_constant ? "keep" : "make",
+                   b->name,
+                   repl_value_type_name(b->value),
+                   val_str);
+            free(val_str);
+            shown++;
+        }
+    }
+    if (shown == 0) {
+        printf("  (no user symbols defined in this session)\n");
+    }
+}
+
+static void repl_print_help(void) {
+    printf("REPL Commands:\n");
+    printf("  .help            Show this help message\n");
+    printf("  .vars            List variables, tasks, and modules defined in this session\n");
+    printf("  .load <file>     Load and execute a .vss file into the current session\n");
+    printf("  .clear / .reset  Reset the REPL session state\n");
+    printf("  .exit / .quit    Exit the REPL\n");
+}
+
+static int run_repl(void) {
+    VSS_Env *global_env = vss_env_new(NULL);
+    vss_register_builtins(global_env);
+    vss_env_define(global_env, "__repl_display", vss_value_new_native(repl_display_native));
+    size_t baseline_count = global_env->count;
+
+    vss_vm_set_no_exit(true);
+    vss_vm_set_persistent_modules(true);
+    vss_vm_set_redefine_globals(true);
+    vss_semantic_set_persistent(true);
+    vss_semantic_reset();
+
+    printf("\033[1;35mVSS %s Interactive REPL\033[0m (%s)\n", VSS_VERSION_STRING, VSS_PLATFORM_NAME);
+    printf("Type '.help' for commands, '.exit' to quit.\n");
+
+    char *accum = NULL;
+    size_t accum_len = 0;
+
+    for (;;) {
+        printf("%s", accum ? "...  " : "vss> ");
+        fflush(stdout);
+
+        char *line = read_repl_line();
+        if (!line) {
+            printf("\n");
+            if (accum && accum_len > 0) {
+                if (repl_needs_more_input(accum)) {
+                    fprintf(stderr, "\033[1;31merror:\033[0m unexpected EOF while reading multi-line block.\n");
+                } else {
+                    eval_repl_source(accum, global_env, true);
+                }
+                free(accum);
+                accum = NULL;
+                accum_len = 0;
+            }
+            break;
+        }
+
+        if (!accum) {
+            char *trimmed = trim_whitespace(line);
+            if (trimmed[0] == '\0') {
+                free(line);
+                continue;
+            }
+            if (strcmp(trimmed, ".exit") == 0 || strcmp(trimmed, ".quit") == 0 ||
+                strcmp(trimmed, "exit") == 0 || strcmp(trimmed, "quit") == 0) {
+                free(line);
+                break;
+            }
+            if (strcmp(trimmed, ".help") == 0) {
+                repl_print_help();
+                free(line);
+                continue;
+            }
+            if (strcmp(trimmed, ".vars") == 0) {
+                repl_print_vars(global_env, baseline_count);
+                free(line);
+                continue;
+            }
+            if (strcmp(trimmed, ".clear") == 0 || strcmp(trimmed, ".reset") == 0) {
+                vss_env_release(global_env);
+                vss_vm_clear_module_cache();
+                vss_semantic_reset();
+                global_env = vss_env_new(NULL);
+                vss_register_builtins(global_env);
+                vss_env_define(global_env, "__repl_display", vss_value_new_native(repl_display_native));
+                baseline_count = global_env->count;
+                printf("Session cleared.\n");
+                free(line);
+                continue;
+            }
+            if (strncmp(trimmed, ".load", 5) == 0 && (trimmed[5] == '\0' || isspace((unsigned char)trimmed[5]))) {
+                char *path = trim_whitespace(trimmed + 5);
+                if (path[0] == '\0') {
+                    fprintf(stderr, "Usage: .load <file.vss>\n");
+                } else {
+                    char *file_src = read_file_text(path);
+                    if (!file_src) {
+                        fprintf(stderr, "\033[1;31mError:\033[0m Could not open file '%s'.\n", path);
+                    } else {
+                        eval_repl_source(file_src, global_env, false);
+                        free(file_src);
+                    }
+                }
+                free(line);
+                continue;
+            }
+            if (trimmed[0] == '.') {
+                fprintf(stderr, "Unknown REPL command '%s'. Type '.help' for available commands.\n", trimmed);
+                free(line);
+                continue;
+            }
+        }
+
+        size_t line_len = strlen(line);
+        size_t new_len = accum_len + line_len + 2;
+        char *next = realloc(accum, new_len);
+        if (!next) {
+            free(line);
+            free(accum);
+            break;
+        }
+        accum = next;
+        if (accum_len > 0) {
+            accum[accum_len++] = '\n';
+        }
+        memcpy(accum + accum_len, line, line_len);
+        accum_len += line_len;
+        accum[accum_len] = '\0';
+        free(line);
+
+        if (repl_needs_more_input(accum)) {
+            continue;
+        }
+
+        eval_repl_source(accum, global_env, true);
+        free(accum);
+        accum = NULL;
+        accum_len = 0;
+    }
+
+    vss_vm_set_no_exit(false);
+    vss_vm_set_persistent_modules(false);
+    vss_vm_set_redefine_globals(false);
+    vss_semantic_set_persistent(false);
+    vss_semantic_reset();
+    vss_vm_clear_module_cache();
+    vss_env_release(global_env);
+    return 0;
+}
+
+static int cmp_str_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static int run_tests_command(const char *exe_path, int argc, char **argv) {
+    const char *target = NULL;
+    const char *filter = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--filter") == 0 || strcmp(argv[i], "-f") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Missing pattern after %s.\n", argv[i]);
+                return 1;
+            }
+            filter = argv[++i];
+        } else if (!target) {
+            target = argv[i];
+        } else {
+            fprintf(stderr, "\033[1;31mError:\033[0m Unexpected argument '%s'. Usage: vss test [file|dir] [--filter pattern]\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (target && !vss_dir_exists(target) && vss_file_exists(target)) {
+        double t0 = vss_time_seconds();
+        char *sub_argv[4];
+        sub_argv[0] = (char *)exe_path;
+        sub_argv[1] = "run";
+        sub_argv[2] = (char *)target;
+        sub_argv[3] = NULL;
+        printf("==> Running %s\n", target);
+        int rc = vss_run_subprocess(sub_argv);
+        double elapsed = vss_time_seconds() - t0;
+        if (rc == 0) {
+            printf("\033[1;32m[PASS]\033[0m %s (%.2fs)\n", target, elapsed);
+            return 0;
+        }
+        printf("\033[1;31m[FAIL]\033[0m %s (exit %d, %.2fs)\n", target, rc, elapsed);
+        return 1;
+    }
+
+    const char *test_dir = NULL;
+    if (target) {
+        if (!vss_dir_exists(target)) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Test path not found: '%s'\n", target);
+            return 1;
+        }
+        test_dir = target;
+    } else if (vss_dir_exists("tests")) {
+        test_dir = "tests";
+    }
+
+    if (!test_dir) {
+        if (vss_file_exists("examples/test_suite.vss")) {
+            return run_file("examples/test_suite.vss");
+        } else if (vss_file_exists("test_suite.vss")) {
+            return run_file("test_suite.vss");
+        } else if (vss_file_exists("examples/hello.vss")) {
+            fprintf(stderr, "\033[1;33mWarning:\033[0m No 'tests/' directory or 'test_suite.vss' found. Running Hello world test.\n");
+            return run_file("examples/hello.vss");
+        }
+        fprintf(stderr, "\033[1;31mError:\033[0m No tests found.\n");
+        return 1;
+    }
+
+    char **entries = NULL;
+    int entry_count = vss_list_dir(test_dir, &entries);
+    if (entry_count <= 0) {
+        fprintf(stderr, "\033[1;31mError:\033[0m No files found in '%s'.\n", test_dir);
+        free(entries);
+        return 1;
+    }
+
+    char **selected = malloc(sizeof(char *) * (size_t)entry_count);
+    int selected_count = 0;
+    for (int i = 0; i < entry_count; i++) {
+        if (has_extension(entries[i], ".vss") && (!filter || strstr(entries[i], filter) != NULL)) {
+            selected[selected_count++] = entries[i];
+        } else {
+            free(entries[i]);
+        }
+    }
+    free(entries);
+
+    if (selected_count == 0) {
+        free(selected);
+        fprintf(stderr, "\033[1;31mError:\033[0m No matching .vss test files found in '%s'.\n", test_dir);
+        return 1;
+    }
+
+    qsort(selected, (size_t)selected_count, sizeof(char *), cmp_str_ptr);
+
+    int passed = 0;
+    int failed = 0;
+    char **failed_names = malloc(sizeof(char *) * (size_t)selected_count);
+    double suite_start = vss_time_seconds();
+
+    printf("\033[1;36mRunning %d VSS test(s) in '%s'...\033[0m\n\n", selected_count, test_dir);
+    for (int i = 0; i < selected_count; i++) {
+        size_t path_len = strlen(test_dir) + strlen(selected[i]) + 2;
+        char *full_path = malloc(path_len);
+        snprintf(full_path, path_len, "%s/%s", test_dir, selected[i]);
+
+        printf("==> [%d/%d] %s\n", i + 1, selected_count, full_path);
+        double t0 = vss_time_seconds();
+        char *sub_argv[4];
+        sub_argv[0] = (char *)exe_path;
+        sub_argv[1] = "run";
+        sub_argv[2] = full_path;
+        sub_argv[3] = NULL;
+        int rc = vss_run_subprocess(sub_argv);
+        double elapsed = vss_time_seconds() - t0;
+
+        if (rc == 0) {
+            printf("\033[1;32m[PASS]\033[0m %s (%.2fs)\n\n", full_path, elapsed);
+            passed++;
+        } else {
+            printf("\033[1;31m[FAIL]\033[0m %s (exit %d, %.2fs)\n\n", full_path, rc, elapsed);
+            failed_names[failed++] = selected[i];
+            selected[i] = NULL;
+        }
+        free(full_path);
+        if (selected[i]) free(selected[i]);
+    }
+    free(selected);
+
+    double total_elapsed = vss_time_seconds() - suite_start;
+    printf("========================================\n");
+    printf("VSS Test Summary: %d passed, %d failed, %d total (%.2fs)\n",
+           passed, failed, passed + failed, total_elapsed);
+    if (failed > 0) {
+        printf("Failed tests:\n");
+        for (int i = 0; i < failed; i++) {
+            printf("  - %s/%s\n", test_dir, failed_names[i]);
+            free(failed_names[i]);
+        }
+        free(failed_names);
+        printf("========================================\n");
+        return 1;
+    }
+    free(failed_names);
+    printf("========================================\n");
+    return 0;
 }
 
 int vss_run_cli(int argc, char **argv) {
@@ -790,6 +1311,10 @@ int vss_run_cli(int argc, char **argv) {
         return run_file(argv[2]);
     }
 
+    if (strcmp(cmd, "repl") == 0 || strcmp(cmd, "--repl") == 0 || strcmp(cmd, "-i") == 0) {
+        return run_repl();
+    }
+
     if (strcmp(cmd, "build") == 0) {
         if (argc < 3) {
             fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss build <file.vss>\n");
@@ -811,18 +1336,7 @@ int vss_run_cli(int argc, char **argv) {
     }
 
     if (strcmp(cmd, "test") == 0) {
-        if (vss_file_exists("examples/test_suite.vss")) {
-            return run_file("examples/test_suite.vss");
-        } else if (vss_file_exists("test_suite.vss")) {
-            return run_file("test_suite.vss");
-        } else {
-            fprintf(stderr, "\033[1;33mWarning:\033[0m No default 'test_suite.vss' found. Running Hello world test.\n");
-            if (vss_file_exists("examples/hello.vss")) {
-                return run_file("examples/hello.vss");
-            }
-        }
-        fprintf(stderr, "\033[1;31mError:\033[0m No tests found.\n");
-        return 1;
+        return run_tests_command(argv[0], argc, argv);
     }
 
     if (strcmp(cmd, "format") == 0) {
@@ -899,7 +1413,7 @@ int vss_run_cli(int argc, char **argv) {
 
     // ── Priority 3: Unknown command with typo suggestions ────────────────────
     const char *commands[] = {
-        "run", "build", "new", "init", "test", "format", "lint",
+        "run", "repl", "build", "new", "init", "test", "format", "lint",
         "docs", "doctor", "clean", "package", "update", "help", "version"
     };
     int num_commands = (int)(sizeof(commands) / sizeof(char *));

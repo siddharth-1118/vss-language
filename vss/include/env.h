@@ -24,6 +24,7 @@ void vss_env_release(VSS_Env *env);
 
 bool vss_env_define(VSS_Env *env, const char *name, VSS_Value value);
 bool vss_env_define_const(VSS_Env *env, const char *name, VSS_Value value);
+bool vss_env_redefine(VSS_Env *env, const char *name, VSS_Value value, bool is_const);
 bool vss_env_assign(VSS_Env *env, const char *name, VSS_Value value);
 bool vss_env_get(VSS_Env *env, const char *name, VSS_Value *out_value);
 bool vss_env_exists_local(VSS_Env *env, const char *name);

@@ -286,6 +286,8 @@ int vss_disassemble_instruction(VSS_Chunk *chunk, int offset) {
             return simple_instruction("VSS_OP_IN", offset);
         case VSS_OP_SET_ITEM:
             return simple_instruction("VSS_OP_SET_ITEM", offset);
+        case VSS_OP_ITER_ENTRIES:
+            return byte_instruction("VSS_OP_ITER_ENTRIES", chunk, offset);
         default:
             printf("Unknown opcode %d\n", instruction);
             return offset + 1;

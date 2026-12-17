@@ -51,6 +51,7 @@ struct LoopCompiler {
     LoopCompiler *enclosing;
     bool is_during;
     int start_offset;
+    int scope_depth;
     int *leave_jumps;
     int leave_count;
     int leave_capacity;
@@ -258,6 +259,13 @@ static void end_scope(int line) {
         emit_byte(VSS_OP_POP, line);
         free(current_compiler->locals[current_compiler->local_count - 1].name);
         current_compiler->local_count--;
+    }
+}
+
+static void emit_pop_locals_to(int target_depth, int line) {
+    for (int i = current_compiler->local_count - 1; i >= 0; i--) {
+        if (current_compiler->locals[i].depth <= target_depth) break;
+        emit_byte(VSS_OP_POP, line);
     }
 }
 
@@ -560,11 +568,32 @@ static void compile_expr_inner(VSS_Expr *expr) {
     }
 }
 
+static void emit_iter_binding(const char *var_name, const char *val_var_name, int list_slot, int idx_slot, int line) {
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
+    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
+    emit_byte(VSS_OP_GET_ITEM, line);
+    if (val_var_name != NULL) {
+        add_local("$iter_pair", true, line);
+        int pair_slot = resolve_local(current_compiler, "$iter_pair");
+        emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)pair_slot, line);
+        emit_constant(vss_value_new_number(0.0), line);
+        emit_byte(VSS_OP_GET_ITEM, line);
+        add_local(var_name, false, line);
+        emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)pair_slot, line);
+        emit_constant(vss_value_new_number(1.0), line);
+        emit_byte(VSS_OP_GET_ITEM, line);
+        add_local(val_var_name, false, line);
+    } else {
+        add_local(var_name, false, line);
+    }
+}
+
 static void compile_comprehension(VSS_Expr *expr, bool is_map) {
     int line = expr->line;
     VSS_Expr *collection = is_map ? expr->as.map_comp.collection : expr->as.list_comp.collection;
     VSS_Expr *condition = is_map ? expr->as.map_comp.condition : expr->as.list_comp.condition;
     const char *var_name = is_map ? expr->as.map_comp.var_name : expr->as.list_comp.var_name;
+    const char *val_var_name = is_map ? expr->as.map_comp.val_var_name : expr->as.list_comp.val_var_name;
 
     begin_scope();
     emit_bytes(is_map ? VSS_OP_BUILD_MAP : VSS_OP_BUILD_LIST, 0, line);
@@ -573,6 +602,7 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
 
     begin_scope();
     compile_expr(collection);
+    emit_bytes(VSS_OP_ITER_ENTRIES, (uint8_t)(val_var_name != NULL ? 1 : 0), line);
     add_local("$comp_list", true, line);
     emit_constant(vss_value_new_number(0.0), line);
     add_local("$comp_idx", false, line);
@@ -590,10 +620,7 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
     emit_byte(VSS_OP_POP, line);
 
     begin_scope();
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
-    emit_byte(VSS_OP_GET_ITEM, line);
-    add_local(var_name, false, line);
+    emit_iter_binding(var_name, val_var_name, list_slot, idx_slot, line);
 
     int skip_filter = -1;
     if (condition != NULL) {
@@ -980,6 +1007,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.scope_depth = current_compiler->scope_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1051,6 +1079,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             up_loop.enclosing = current_loop;
             up_loop.is_during = false;
             up_loop.start_offset = up_start;
+            up_loop.scope_depth = current_compiler->scope_depth;
             up_loop.leave_jumps = NULL;
             up_loop.leave_count = 0;
             up_loop.leave_capacity = 0;
@@ -1108,6 +1137,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             down_loop.enclosing = current_loop;
             down_loop.is_during = false;
             down_loop.start_offset = down_start;
+            down_loop.scope_depth = current_compiler->scope_depth;
             down_loop.leave_jumps = NULL;
             down_loop.leave_count = 0;
             down_loop.leave_capacity = 0;
@@ -1148,6 +1178,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
         }
         case VSS_STMT_REPEAT_EACH: {
             compile_expr(stmt->as.repeat_each.collection);
+            emit_bytes(VSS_OP_ITER_ENTRIES, (uint8_t)(stmt->as.repeat_each.val_var_name != NULL ? 1 : 0), stmt->line);
             
             begin_scope();
             add_local("$list", true, stmt->line);
@@ -1166,16 +1197,15 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
             emit_byte(VSS_OP_POP, stmt->line);
             
+            int iter_outer_depth = current_compiler->scope_depth;
             begin_scope();
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_byte(VSS_OP_GET_ITEM, stmt->line);
-            add_local(stmt->as.repeat_each.var_name, false, stmt->line);
+            emit_iter_binding(stmt->as.repeat_each.var_name, stmt->as.repeat_each.val_var_name, list_slot, index_slot, stmt->line);
             
             LoopCompiler loop;
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
+            loop.scope_depth = iter_outer_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1223,6 +1253,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.enclosing = current_loop;
             loop.is_during = true;
             loop.start_offset = loop_start;
+            loop.scope_depth = current_compiler->scope_depth;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1250,6 +1281,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Leave statement outside loop.");
                 break;
             }
+            emit_pop_locals_to(current_loop->scope_depth, stmt->line);
             int jump = emit_jump(VSS_OP_JUMP, stmt->line);
             
             if (current_loop->leave_count >= current_loop->leave_capacity) {
@@ -1264,6 +1296,7 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
                 compile_error(stmt->line, "Skip statement outside loop.");
                 break;
             }
+            emit_pop_locals_to(current_loop->scope_depth, stmt->line);
             if (current_loop->is_during) {
                 emit_loop(current_loop->start_offset, stmt->line);
             } else {

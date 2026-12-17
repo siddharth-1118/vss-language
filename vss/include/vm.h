@@ -43,5 +43,8 @@ void vss_vm_init(VSS_VM *vm, VSS_Env *global_env);
 void vss_vm_free(VSS_VM *vm);
 bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env);
 void vss_vm_clear_module_cache(void);
+void vss_vm_set_no_exit(bool no_exit);
+void vss_vm_set_persistent_modules(bool persistent);
+void vss_vm_set_redefine_globals(bool redefine);
 
 #endif

@@ -157,6 +157,73 @@ echo "[Group 7] Package subcommand"
 assert_exit            "vss package (no sub) exits 0"            0  "$VSS" package
 assert_output_contains "vss package shows usage"                 "install" "$VSS" package
 
+# ── 8. Interactive REPL (vss repl) ────────────────────────────────────────────
+echo ""
+echo "[Group 8] Interactive REPL (vss repl)"
+cat > "$TMP_DIR/repl_lib.vss" << 'EOF'
+task square_num needs n
+    send n * n
+finish
+EOF
+
+REPL_OUT=$(printf '%s\n' \
+    '1 + 2 * 3' \
+    'make x becomes 10' \
+    'x * 5' \
+    '[ n * n each n in [1, 2, 3, 4] when n above 1 ]' \
+    'task double_val needs n' \
+    '    send n * 2' \
+    'finish' \
+    'double_val(x)' \
+    'make zero becomes 0' \
+    '10 / zero' \
+    '"still alive: " + x' \
+    'keep PI becomes 3.14' \
+    'PI becomes 9' \
+    ".load $TMP_DIR/repl_lib.vss" \
+    'square_num(6)' \
+    '.vars' \
+    '.clear' \
+    '.vars' \
+    '.help' \
+    '.exit' | "$VSS" repl 2>&1)
+
+if echo "$REPL_OUT" | grep -q "Interactive REPL"; then ok "vss repl prints banner"; else fail "vss repl prints banner" "Interactive REPL" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "^7$" || echo "$REPL_OUT" | grep -q "vss> 7"; then ok "vss repl evaluates arithmetic"; else fail "vss repl evaluates arithmetic" "7" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "50"; then ok "vss repl persists variables"; else fail "vss repl persists variables" "50" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "\[4, 9, 16\]"; then ok "vss repl evaluates comprehensions"; else fail "vss repl evaluates comprehensions" "[4, 9, 16]" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "20"; then ok "vss repl runs multi-line task"; else fail "vss repl runs multi-line task" "20" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "Division by zero"; then ok "vss repl reports runtime error"; else fail "vss repl reports runtime error" "Division by zero" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "still alive: 10"; then ok "vss repl survives runtime error"; else fail "vss repl survives runtime error" "still alive: 10" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "Cannot reassign to constant 'PI'"; then ok "vss repl enforces constants across turns"; else fail "vss repl enforces constants across turns" "Cannot reassign to constant 'PI'" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "36"; then ok "vss repl .load loads file into session"; else fail "vss repl .load loads file into session" "36" "$REPL_OUT"; fi
+if echo "$REPL_OUT" | grep -q "Session cleared"; then ok "vss repl .clear resets session"; else fail "vss repl .clear resets session" "Session cleared" "$REPL_OUT"; fi
+
+assert_exit "vss rpl typo exits nonzero" 1 "$VSS" rpl
+assert_output_contains "vss rpl suggests repl" "repl" "$VSS" rpl
+
+# ── 9. Test runner (vss test) ─────────────────────────────────────────────────
+echo ""
+echo "[Group 9] Test runner (vss test)"
+mkdir -p "$TMP_DIR/suite"
+cat > "$TMP_DIR/suite/pass_a.vss" << 'EOF'
+say "alpha ok"
+EOF
+cat > "$TMP_DIR/suite/pass_b.vss" << 'EOF'
+say "beta ok"
+EOF
+
+assert_exit "vss test <dir> passes when all pass" 0 "$VSS" test "$TMP_DIR/suite"
+assert_output_contains "vss test <dir> prints summary" "2 passed, 0 failed" "$VSS" test "$TMP_DIR/suite"
+assert_output_contains "vss test --filter selects matching test" "1 passed, 0 failed" "$VSS" test "$TMP_DIR/suite" --filter pass_a
+assert_exit "vss test <file> passes" 0 "$VSS" test "$TMP_DIR/suite/pass_a.vss"
+
+cat > "$TMP_DIR/suite/fail_c.vss" << 'EOF'
+__system_exit(1)
+EOF
+assert_exit "vss test <dir> fails when any test fails" 1 "$VSS" test "$TMP_DIR/suite"
+assert_output_contains "vss test <dir> reports failed test count" "2 passed, 1 failed" "$VSS" test "$TMP_DIR/suite"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
 echo "=========================================="

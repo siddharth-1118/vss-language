@@ -877,14 +877,55 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             VSS_Value col;
             VSS_FlowResult res = eval_expr(stmt->as.repeat_each.collection, env, &col);
             if (res.type != VSS_FLOW_NORMAL) return res;
-            if (col.type != VSS_VAL_LIST) {
+            if (col.type != VSS_VAL_LIST && col.type != VSS_VAL_MAP &&
+                col.type != VSS_VAL_STRING && col.type != VSS_VAL_BUFFER) {
                 vss_value_release(col);
-                return flow_error(stmt->line, stmt->column, "repeat each expects list.");
+                return flow_error(stmt->line, stmt->column, "repeat each expects list, map, string, or buffer.");
             }
-            VSS_ValList *l = col.as.list;
-            for (size_t i = 0; i < l->count; i++) {
+            size_t count = 0;
+            if (col.type == VSS_VAL_LIST) count = col.as.list->count;
+            else if (col.type == VSS_VAL_MAP) count = col.as.map->count;
+            else if (col.type == VSS_VAL_BUFFER) count = col.as.buffer->size;
+            else count = col.as.string->chars ? strlen(col.as.string->chars) : 0;
+
+            for (size_t i = 0; i < count; i++) {
                 VSS_Env *loop_env = vss_env_new(env);
-                vss_env_define(loop_env, stmt->as.repeat_each.var_name, l->items[i]);
+                VSS_Value first = vss_value_new_empty();
+                VSS_Value second = vss_value_new_empty();
+                bool has_pair = (stmt->as.repeat_each.val_var_name != NULL);
+
+                if (col.type == VSS_VAL_MAP) {
+                    first = vss_value_new_string(col.as.map->entries[i].key);
+                    if (has_pair) {
+                        second = col.as.map->entries[i].value;
+                        vss_value_retain(second);
+                    }
+                } else {
+                    VSS_Value item = vss_value_new_empty();
+                    if (col.type == VSS_VAL_LIST) {
+                        item = col.as.list->items[i];
+                        vss_value_retain(item);
+                    } else if (col.type == VSS_VAL_BUFFER) {
+                        item = vss_value_new_number((double)col.as.buffer->data[i]);
+                    } else {
+                        char ch_buf[2] = { col.as.string->chars[i], '\0' };
+                        item = vss_value_new_string(ch_buf);
+                    }
+                    if (has_pair) {
+                        first = vss_value_new_number((double)i);
+                        second = item;
+                    } else {
+                        first = item;
+                    }
+                }
+
+                vss_env_define(loop_env, stmt->as.repeat_each.var_name, first);
+                vss_value_release(first);
+                if (has_pair) {
+                    vss_env_define(loop_env, stmt->as.repeat_each.val_var_name, second);
+                    vss_value_release(second);
+                }
+
                 VSS_FlowResult loop_res = vss_interpret(stmt->as.repeat_each.body, loop_env);
                 vss_env_release(loop_env);
 
