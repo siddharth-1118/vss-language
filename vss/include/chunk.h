@@ -95,6 +95,9 @@ typedef enum {
     VSS_OP_RAISE,
     VSS_OP_ATTEMPT_TYPED,
 
+    // Lazy Iteration Protocol (lists, strings, buffers, and Generators)
+    VSS_OP_ITER_NEXT,
+
     // Deterministic Exception Unwinding & Multi-Rescue
     VSS_OP_FINALLY,
     VSS_OP_MATCH_ERR,

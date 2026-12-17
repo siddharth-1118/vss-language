@@ -1,0 +1,113 @@
+note Native Regex Engine & packages/regex.vss Integration Tests
+grab regex
+grab thread
+grab json
+
+task assert_true needs cond, label
+    when cond not_same_as yes
+        say "FAIL: " + label
+        __system_exit(1)
+    finish
+finish
+
+task assert_eq needs actual, expected, label
+    when actual not_same_as expected
+        say "FAIL: " + label + " (expected '" + expected + "', got '" + actual + "')"
+        __system_exit(1)
+    finish
+finish
+
+note 1. Pattern validation
+assert_true(regex.is_valid("^\\w+@\\w+\\.\\w+$"), "valid email pattern")
+assert_true(regex.is_valid("[a-z]+", "i"), "valid pattern with i flag")
+assert_eq(regex.is_valid("[unclosed"), no, "invalid unclosed class")
+assert_eq(regex.is_valid("(unclosed"), no, "invalid unclosed group")
+assert_eq(regex.is_valid("abc", "z"), no, "invalid flag")
+
+note 2. is_match & flags (i, m, s)
+assert_true(regex.is_match("hello", "Hello World", "i"), "case-insensitive is_match")
+assert_eq(regex.is_match("^world$", "hello\nworld"), no, "without multiline anchor")
+assert_true(regex.is_match("^world$", "hello\nworld", "m"), "multiline anchor")
+assert_eq(regex.is_match("a.b", "a\nb"), no, "dot without dotall")
+assert_true(regex.is_match("a.b", "a\nb", "s"), "dot with dotall")
+
+note 3. match_start, full_match, search & capture groups
+make m_start becomes regex.match_start("\\d+", "123abc")
+assert_true(m_start not_same_as empty, "match_start at start")
+assert_eq(m_start field "match", "123", "match_start text")
+assert_eq(m_start field "start", 0, "match_start start")
+assert_eq(m_start field "end", 3, "match_start end")
+assert_eq(regex.match_start("\\d+", "abc123"), empty, "match_start does not skip prefix")
+
+make fm becomes regex.full_match("a|ab", "ab")
+assert_true(fm not_same_as empty, "full_match backtracks alternation")
+assert_eq(fm field "match", "ab", "full_match matched entire string")
+assert_eq(regex.full_match("\\d+", "123abc"), empty, "full_match rejects trailing chars")
+
+make s_res becomes regex.search("([a-z]+)-(\\d+)(?:-([A-Z]+))?", "id=item-404!")
+assert_true(s_res not_same_as empty, "search found match")
+assert_eq(s_res field "match", "item-404", "search full match")
+assert_eq(s_res field "start", 3, "search start index")
+assert_eq(s_res field "end", 11, "search end index")
+make groups becomes s_res field "groups"
+assert_eq(__size(groups), 3, "capture group count")
+assert_eq(groups item 0, "item", "group 1")
+assert_eq(groups item 1, "404", "group 2")
+assert_eq(groups item 2, empty, "unmatched optional group 3")
+
+note 4. find_all & find_all_matches
+make nums becomes regex.find_all("\\d+", "ports: 80, 443, 8080")
+assert_eq(__size(nums), 3, "find_all count")
+assert_eq(nums item 0, "80", "find_all item 0")
+assert_eq(nums item 1, "443", "find_all item 1")
+assert_eq(nums item 2, "8080", "find_all item 2")
+
+make pairs becomes regex.find_all_matches("(\\w+)=(\\d+)", "a=10 b=20")
+assert_eq(__size(pairs), 2, "find_all_matches count")
+make p1_groups becomes (pairs item 1) field "groups"
+assert_eq(p1_groups item 0, "b", "pair 1 key")
+assert_eq(p1_groups item 1, "20", "pair 1 val")
+
+note 5. replace & replace_all with capture backreferences
+assert_eq(regex.replace("\\d+", "a1 b2 c3", "#"), "a# b2 c3", "single replace")
+assert_eq(regex.replace_all("(\\w+)=(\\d+)", "k1=10 k2=20", "$2:$1"), "10:k1 20:k2", "replace_all backrefs")
+assert_eq(regex.replace_all("vss", "VSS and vss", "[$&]", "i"), "[VSS] and [vss]", "replace_all full match backref")
+assert_eq(regex.replace_all("a*", "ba", "-"), "-b--", "zero-width replace_all")
+
+note 6. split & escape
+make parts becomes regex.split("[,;\\s]+", "alpha, beta;  gamma")
+assert_eq(__size(parts), 3, "split count")
+assert_eq(parts item 0, "alpha", "split 0")
+assert_eq(parts item 1, "beta", "split 1")
+assert_eq(parts item 2, "gamma", "split 2")
+
+make lit becomes "1+1=2 (exact) [ok]?"
+make esc_lit becomes regex.escape(lit)
+assert_true(regex.full_match(esc_lit, lit) not_same_as empty, "escape roundtrip")
+
+note 7. Error handling on invalid pattern via attempt/rescue
+make caught becomes no
+attempt
+    regex.search("[bad", "abc")
+rescue err
+    caught becomes yes
+finish
+assert_true(caught, "invalid pattern raises catchable error")
+
+note 8. Thread-safety across OS worker threads
+make ch becomes thread.channel_create()
+make cfg_arg becomes json.stringify(map [ "ch": ch ])
+make worker_src becomes "grab regex\ngrab thread\ngrab json\n"
+worker_src becomes worker_src + "make cfg becomes json.parse(THREAD_ARG)\n"
+worker_src becomes worker_src + "make ch_id becomes cfg field \"ch\"\n"
+worker_src becomes worker_src + "make res becomes regex.replace_all(\"\\\\d+\", \"x10y20\", \"#\")\n"
+worker_src becomes worker_src + "thread.channel_send(ch_id, res)\n"
+make t1 becomes thread.spawn(worker_src, cfg_arg)
+make t2 becomes thread.spawn(worker_src, cfg_arg)
+thread.join(t1)
+thread.join(t2)
+assert_eq(thread.channel_recv(ch), "x#y#", "worker 1 regex")
+assert_eq(thread.channel_recv(ch), "x#y#", "worker 2 regex")
+thread.channel_close(ch)
+
+say "PASS: Native regex engine & packages/regex.vss tests passed!"

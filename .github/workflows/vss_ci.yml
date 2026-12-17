@@ -51,6 +51,7 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then CC_BIN="clang"; fi
           CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c)"
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_memory_tests -lm -lpthread
+          $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_generator_tests.c $CORE -o ../c_generator_tests -lm -lpthread
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_module_system_tests.c $CORE -o ../c_module_system_tests -lm -lpthread
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_stress_tests -lm -lpthread
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_pqc_tests.c src/pqc.c -o ../c_pqc_tests
@@ -59,8 +60,10 @@ jobs:
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m5_mir_ownership_tests.c $CORE -o ../c_systems_m5_mir_ownership_tests -lm -lpthread
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m6_borrow_tests.c $CORE -o ../c_systems_m6_borrow_tests -lm -lpthread
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_systems_m7_lifetime_tests.c $CORE -o ../c_systems_m7_lifetime_tests -lm -lpthread
+          $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_regex_tests.c src/vss_regex.c -o ../c_regex_tests
           cd ..
           ./c_memory_tests
+          ./c_generator_tests
           ./c_module_system_tests
           ./c_gc_stress_tests
           ./c_pqc_tests
@@ -69,6 +72,7 @@ jobs:
           ./c_systems_m5_mir_ownership_tests
           ./c_systems_m6_borrow_tests
           ./c_systems_m7_lifetime_tests
+          ./c_regex_tests
 
       - name: Linux Clang & Sanitizer Verification (ASan + UBSan)
         if: runner.os == 'Linux'
@@ -96,6 +100,7 @@ jobs:
           cd vss
           $core = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_memory_tests.c $core -o ..\c_memory_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_generator_tests.c $core -o ..\c_generator_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_module_system_tests.c $core -o ..\c_module_system_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_gc_stress_tests.c $core -o ..\c_gc_stress_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_pqc_tests.c src\pqc.c -o ..\c_pqc_tests.exe
@@ -104,8 +109,10 @@ jobs:
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m5_mir_ownership_tests.c $core -o ..\c_systems_m5_mir_ownership_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m6_borrow_tests.c $core -o ..\c_systems_m6_borrow_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_systems_m7_lifetime_tests.c $core -o ..\c_systems_m7_lifetime_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_regex_tests.c src\vss_regex.c -o ..\c_regex_tests.exe
           cd ..
           .\c_memory_tests.exe
+          .\c_generator_tests.exe
           .\c_module_system_tests.exe
           .\c_gc_stress_tests.exe
           .\c_pqc_tests.exe
@@ -114,6 +121,7 @@ jobs:
           .\c_systems_m5_mir_ownership_tests.exe
           .\c_systems_m6_borrow_tests.exe
           .\c_systems_m7_lifetime_tests.exe
+          .\c_regex_tests.exe
 
       - name: Run Core & PQC VSS Test Suite
         shell: pwsh
@@ -121,6 +129,7 @@ jobs:
           $vss = if (Test-Path vss/vss.exe) { ".\vss\vss.exe" } else { "./vss/vss" }
           $tests = @(
             "tests/core_test.vss",
+            "tests/generator_iteration_test.vss",
             "tests/phase1_regression_test.vss",
             "tests/pqc_test.vss",
             "tests/pqc_pure_test.vss",
@@ -132,6 +141,7 @@ jobs:
             "tests/lockfile_test.vss",
             "tests/go_features_test.vss",
             "tests/go_stdlib_test.vss",
+            "tests/regex_test.vss",
             "tests/module_system_test.vss",
             "tests/value_methods_test.vss"
           )

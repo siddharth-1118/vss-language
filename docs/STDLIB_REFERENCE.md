@@ -10,15 +10,18 @@ Import any standard module using `grab <module>`.
 - **System Builtins:** `__system_args()`, `__system_env(name)`, `__system_exit(code)`, `__system_platform()`, `__system_run(cmd)`.
 - **Time:** `__time_now()`, `__time_ms()` (high-resolution monotonic ms), `__time_sleep(seconds)`, `__time_format(ts, fmt)`.
 - **GC:** `__gc_collect()` (runs cycle-detecting collector and returns freed container count).
+- **Generators & Coroutines (`coroutine task` / `async task`):** `gen.next()`, `gen.is_done()`, `gen.result()`, `gen.close()`, `gen.collect()`, `gen.take(n)`, `await gen`, `async_gather(list)`. Supports `repeat each` and list/map comprehensions.
 
 ## `json`
 - `json.parse(str)` -> list/map/value.
 - `json.stringify(val)` -> JSON string.
 - `json.read(path)` / `json.write(path, val)`.
 
-## `math` & `string`
+## `math`, `string`, & `regex`
 - `math.sin`, `math.cos`, `math.tan`, `math.sqrt`, `math.log`, `math.ceil`, `math.floor`, `math.pow`.
 - `string.length`, `string.lower`, `string.upper`, `string.trim`, `string.substring`, `string.find`, `string.replace`, `string.split`, `string.join`.
+- `regex.is_valid(pattern, flags="")`, `regex.is_match(pattern, text, flags="")`, `regex.match_start(pattern, text, flags="")`, `regex.full_match(pattern, text, flags="")`, `regex.search(pattern, text, flags="")` (returns `empty` or `{"match", "start", "end", "groups"}`).
+- `regex.find_all(pattern, text, flags="")`, `regex.find_all_matches(pattern, text, flags="")`, `regex.replace(pattern, text, replacement, flags="")`, `regex.replace_all(...)`, `regex.split(...)`, `regex.escape(text)`. Supports flags `"i"` (ignore case), `"m"` (multiline), `"s"` (dotall), capture groups `(...)`, `(?:...)`, `\d`/`\w`/`\s`/`\b`, quantifiers `*`, `+`, `?`, `{n,m}` (greedy & lazy), and `$0`/`$&`/`$1`..`$31` backreferences.
 - **Direct Value Methods:** Strings (`s.trim().upper()`, `s.split(",")`, `s.contains("x")`, `s.slice(0, 4)`), lists (`lst.push(v)`, `lst.sort()`, `lst.map(fn)`, `lst.filter(fn)`, `lst.reduce(init, fn)`, `lst.join(", ")`), maps (`m.keys()`, `m.values()`, `m.entries()`, `m.has(k)`, `m.get(k, fallback)`, `m.merge(other)`), and buffers (`buf.length()`, `buf.to_hex()`, `buf.slice(0, n)`) support direct method calls without importing extra modules.
 
 ## `buffer`

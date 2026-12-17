@@ -59,6 +59,7 @@ CORE_SRCS = src/ast.c \
             src/token.c \
             src/value.c \
             src/vm.c \
+            src/vss_regex.c \
             src/systems/type.c \
             src/systems/type_diag.c \
             src/systems/type_env.c \

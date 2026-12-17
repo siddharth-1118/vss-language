@@ -59,6 +59,13 @@ bool vss_vm_run_module(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Value mod
 VSS_Value vss_vm_invoke_value(VSS_Value callee, size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg);
 void vss_vm_clear_module_cache(void);
 
+/* Generator / coroutine lifecycle & iteration helpers (implemented in builtins.c) */
+bool vss_is_generator_instance(VSS_Value v);
+bool vss_generator_step_instance(VSS_Value gen_instance, bool *out_has_value, VSS_Value *out_value, char **out_err_msg);
+bool vss_generator_is_done_instance(VSS_Value gen_instance);
+void vss_generator_close_instance(VSS_Value gen_instance);
+void vss_generator_cleanup_thread(void);
+
 extern bool vss_vm_profile_enabled;
 void vss_vm_profile_reset(void);
 void vss_vm_profile_print(void);
