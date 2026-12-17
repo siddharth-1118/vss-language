@@ -11,6 +11,7 @@
 #include "interpreter.h"
 #include "lexer.h"
 #include "parser.h"
+#include "semantic.h"
 #include "vm.h"
 #include "chunk.h"
 #ifdef _WIN32
@@ -342,6 +343,43 @@ static void test_thread_local_gc_cleanup_lifecycle(void) {
     printf("PASS: test_thread_local_gc_cleanup_lifecycle\n");
 }
 
+static void test_diagnostic_list_lifecycle(void) {
+    const char *bad_syn = "make a becomes 10\nwhen a above\nfinish\n";
+    const char *bad_sem =
+        "make a: number becomes \"bad1\"\n"
+        "make b: boolean becomes 42\n";
+
+    for (int i = 0; i < 20; i++) {
+        VSS_DiagList syn_diags;
+        vss_diag_list_init(&syn_diags);
+        VSS_Lexer lex;
+        vss_lexer_init(&lex, bad_syn);
+        VSS_Parser par;
+        vss_parser_init(&par, &lex);
+        vss_parser_set_diagnostics(&par, &syn_diags);
+        VSS_Block ast = vss_parse_program(&par);
+        assert(par.had_error);
+        assert(syn_diags.count >= 1);
+        vss_block_free(ast);
+        vss_diag_list_free(&syn_diags);
+
+        VSS_DiagList sem_diags;
+        vss_diag_list_init(&sem_diags);
+        vss_lexer_init(&lex, bad_sem);
+        vss_parser_init(&par, &lex);
+        vss_parser_set_diagnostics(&par, &sem_diags);
+        ast = vss_parse_program(&par);
+        assert(!par.had_error);
+        bool ok = vss_semantic_analyze_with_diagnostics(ast, &sem_diags);
+        assert(!ok);
+        assert(sem_diags.count == 2);
+        vss_block_free(ast);
+        vss_diag_list_free(&sem_diags);
+    }
+
+    printf("PASS: test_diagnostic_list_lifecycle\n");
+}
+
 int main(void) {
     test_closure_receiver_refcount();
     test_cycle_gc_collection();
@@ -351,6 +389,7 @@ int main(void) {
     test_gc_live_receiver_and_mutual_bound_cycles();
     test_compiler_constant_ownership_and_cleanup();
     test_thread_local_gc_cleanup_lifecycle();
+    test_diagnostic_list_lifecycle();
     printf("ALL C UNIT TESTS PASSED.\n");
     return 0;
 }

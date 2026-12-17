@@ -58,6 +58,7 @@ void vss_launch_browser(int port, const char *filename);
 int vss_execute_cmd(const char *cmd);
 char *vss_get_home_dir(void);
 bool vss_get_exe_dir(char *buf, size_t size);
+bool vss_get_executable_path(char *buf, size_t size);
 bool vss_path_canonical(const char *path, char *out, size_t out_size);
 bool vss_resolve_module_path(const char *module_name, const char *importer_path,
                              char *out_filepath, size_t out_size,

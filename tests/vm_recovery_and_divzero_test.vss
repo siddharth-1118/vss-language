@@ -21,6 +21,16 @@ when caught_lit_mod not_same_as yes
     raise "Literal 10 % 0 was not caught as ZeroDivisionError"
 finish
 
+make caught_frac_mod becomes no
+attempt
+    make badfm becomes 10 % 0.5
+rescue ZeroDivisionError as err
+    caught_frac_mod becomes yes
+finish
+when caught_frac_mod not_same_as yes
+    raise "Literal 10 % 0.5 was not caught as ZeroDivisionError"
+finish
+
 say "=== 2. Cross-Function Exception Unwinding ==="
 task inner_fail needs denom
     send 100 / denom
