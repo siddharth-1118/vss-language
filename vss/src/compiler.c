@@ -273,6 +273,14 @@ static int emit_jump(uint8_t instruction, int line) {
     return current_chunk()->count - 2;
 }
 
+static int emit_iter_next_jump(uint8_t idx_slot, int line) {
+    emit_byte(VSS_OP_ITER_NEXT, line);
+    emit_byte(idx_slot, line);
+    emit_byte(0xff, line);
+    emit_byte(0xff, line);
+    return current_chunk()->count - 2;
+}
+
 static void compile_error(int line, const char *message) {
     if (vss_explorer_is_active()) {
         vss_explorer_report_error(VSS_STAGE_COMPILER, line, 0, message);
@@ -781,18 +789,10 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
     int idx_slot = resolve_local(current_compiler, "$comp_idx");
 
     int loop_start = current_chunk()->count;
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
     emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    emit_byte(VSS_OP_SIZE_OF, line);
-    emit_byte(VSS_OP_BELOW, line);
-
-    int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, line);
-    emit_byte(VSS_OP_POP, line);
+    int exit_jump = emit_iter_next_jump((uint8_t)idx_slot, line);
 
     begin_scope();
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
-    emit_byte(VSS_OP_GET_ITEM, line);
     add_local(var_name, false, line);
 
     int skip_filter = -1;
@@ -822,16 +822,9 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
 
     end_scope(line);
 
-    emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)idx_slot, line);
-    emit_constant(vss_value_new_number(1.0), line);
-    emit_byte(VSS_OP_ADD, line);
-    emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)idx_slot, line);
-    emit_byte(VSS_OP_POP, line);
-
     emit_loop(loop_start, line);
 
     patch_jump(exit_jump);
-    emit_byte(VSS_OP_POP, line);
 
     end_scope(line);
 
@@ -1361,25 +1354,14 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             int list_slot = resolve_local(current_compiler, "$list");
             int index_slot = resolve_local(current_compiler, "$index");
             
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
             emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            emit_byte(VSS_OP_SIZE_OF, stmt->line);
-            emit_byte(VSS_OP_BELOW, stmt->line);
-            
-            int exit_jump = emit_jump(VSS_OP_JUMP_IF_FALSE, stmt->line);
-            emit_byte(VSS_OP_POP, stmt->line);
-            
-            begin_scope();
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_byte(VSS_OP_GET_ITEM, stmt->line);
-            add_local(stmt->as.repeat_each.var_name, false, stmt->line);
+            int exit_jump = emit_iter_next_jump((uint8_t)index_slot, stmt->line);
             
             LoopCompiler loop;
             loop.enclosing = current_loop;
             loop.is_during = false;
             loop.start_offset = loop_start;
-            loop.body_local_count = current_compiler->local_count - 1;
+            loop.body_local_count = current_compiler->local_count;
             loop.leave_jumps = NULL;
             loop.leave_count = 0;
             loop.leave_capacity = 0;
@@ -1387,6 +1369,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             loop.skip_count = 0;
             loop.skip_capacity = 0;
             current_loop = &loop;
+            
+            begin_scope();
+            add_local(stmt->as.repeat_each.var_name, false, stmt->line);
             
             compile_block(stmt->as.repeat_each.body, false, stmt->line);
             
@@ -1397,16 +1382,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             }
             free(loop.skip_jumps);
             
-            emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_constant(vss_value_new_number(1.0), stmt->line);
-            emit_byte(VSS_OP_ADD, stmt->line);
-            emit_bytes(VSS_OP_SET_LOCAL, (uint8_t)index_slot, stmt->line);
-            emit_byte(VSS_OP_POP, stmt->line);
-            
             emit_loop(loop_start, stmt->line);
             
             patch_jump(exit_jump);
-            emit_byte(VSS_OP_POP, stmt->line);
             
             for (int k = 0; k < loop.leave_count; k++) {
                 patch_jump(loop.leave_jumps[k]);
