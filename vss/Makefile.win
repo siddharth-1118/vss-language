@@ -15,6 +15,7 @@ OBJS = src\ast.obj \
        src\env.obj \
        src\explorer.obj \
        src\interpreter.obj \
+       src\http_client.obj \
        src\json.obj \
        src\lexer.obj \
        src\main.obj \

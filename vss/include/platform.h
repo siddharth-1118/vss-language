@@ -38,6 +38,9 @@ void vss_network_cleanup(void);
 
 VSS_Socket vss_socket_create(void);
 VSS_Socket vss_socket_connect(const char *host, int port);
+VSS_Socket vss_socket_connect_timeout(const char *host, int port, int timeout_ms);
+bool vss_socket_set_timeout(VSS_Socket sock, int timeout_ms);
+int vss_socket_local_port(VSS_Socket sock);
 bool vss_socket_bind(VSS_Socket sock, int port);
 bool vss_socket_listen(VSS_Socket sock, int backlog);
 VSS_Socket vss_socket_accept(VSS_Socket sock);
@@ -56,6 +59,12 @@ int vss_list_dir(const char *path, char ***filenames);
 // Process and Environment API
 void vss_launch_browser(int port, const char *filename);
 int vss_execute_cmd(const char *cmd);
+bool vss_exec_argv_capture(const char *const *argv,
+                           const char *stdin_data,
+                           size_t stdin_len,
+                           char **out_stdout,
+                           size_t *out_len,
+                           int *out_exit_code);
 char *vss_get_home_dir(void);
 bool vss_get_exe_dir(char *buf, size_t size);
 bool vss_path_canonical(const char *path, char *out, size_t out_size);

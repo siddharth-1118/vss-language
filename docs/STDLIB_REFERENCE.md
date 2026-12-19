@@ -29,12 +29,22 @@ Import any standard module using `grab <module>`.
 - `buffer.read_u8`, `buffer.write_u8`, `buffer.read_u32`, `buffer.write_u32`, `buffer.read_f64`, `buffer.write_f64`, `buffer.slice`.
 
 ## `net` (Native TCP Sockets)
-- `net.listen(port, backlog=64)` -> server socket handle.
+- `net.listen(port, backlog=64)` -> server socket handle (use `port=0` for an ephemeral OS-assigned port).
 - `net.accept(server_sock)` -> client socket handle (or `-1`).
 - `net.connect(host, port)` -> client socket handle.
 - `net.send_data(sock, str_or_buffer)` -> bytes sent.
 - `net.recv_data(sock, max_bytes=8192)` -> received string (`""` on EOF).
+- `net.set_timeout(sock, timeout_ms)` -> `yes`/`no` (`SO_RCVTIMEO` + `SO_SNDTIMEO`).
+- `net.local_port(sock)` -> bound local TCP port number (useful with `net.listen(0)`).
 - `net.close(sock)`.
+
+## `http` (Native HTTP/1.1 Client)
+- `http.request(method, url, headers?, body?, options?)` -> `{ "status", "ok", "body", "headers", "url" }`.
+  - Uses native TCP sockets for `http://` (zero subprocesses, zero temp files, supports `Content-Length`, `Transfer-Encoding: chunked`, `1xx` interim responses, CRLF header validation, and automatic redirects) and a shell-free pipe subprocess (`curl`) for `https://`.
+  - `options` map supports `"timeout_ms"` (default `30000`), `"follow_redirects"` (default `yes`), and `"max_redirects"` (default `5`).
+- `http.get(url, headers?, options?)`, `http.head(url, headers?, options?)`, `http.delete(url, headers?, options?)` (`http.del` alias).
+- `http.post(url, body?, headers?, options?)`, `http.put_request(url, body?, headers?, options?)`, `http.patch(url, body?, headers?, options?)`, `http.post_json(url, data, headers?, options?)` (maps/lists auto-serialize to JSON).
+- `http.url_encode(str)`, `http.url_decode(str)`, `http.build_query(params_map)`, `http.parse_url(url)`.
 
 ## `thread` (OS Worker Threads & Synchronized Channels)
 - `thread.spawn(source_code, arg="")` -> thread handle (runs an isolated VM on a new OS thread; `THREAD_ARG` holds `arg`).

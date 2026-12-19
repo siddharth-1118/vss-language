@@ -1,0 +1,303 @@
+grab http
+grab net
+grab thread
+grab json
+
+note 1. URL parsing, encoding, decoding, and query building
+make parsed becomes http.parse_url("https://api.example.com:8443/v1/items?page=2#top")
+when (parsed field "scheme") not_same_as "https" or (parsed field "host") not_same_as "api.example.com"
+    say "FAIL: parse_url scheme/host mismatch"
+    __system_exit(1)
+finish
+when (parsed field "port") not_same_as 8443 or (parsed field "path") not_same_as "/v1/items"
+    say "FAIL: parse_url port/path mismatch"
+    __system_exit(1)
+finish
+when (parsed field "query") not_same_as "page=2"
+    say "FAIL: parse_url query mismatch"
+    __system_exit(1)
+finish
+
+make enc becomes http.url_encode("hello world & more=100%")
+when enc not_same_as "hello%20world%20%26%20more%3D100%25"
+    say "FAIL: url_encode mismatch: " + enc
+    __system_exit(1)
+finish
+when http.url_decode(enc) not_same_as "hello world & more=100%"
+    say "FAIL: url_decode mismatch"
+    __system_exit(1)
+finish
+make qs becomes http.build_query(map [ "q": "a b" ])
+when qs not_same_as "q=a%20b"
+    say "FAIL: build_query mismatch: " + qs
+    __system_exit(1)
+finish
+
+note 2. Ephemeral local HTTP/1.1 test server on port 0
+make ready_ch becomes thread.channel_create()
+make server_lines becomes [
+    "grab net",
+    "grab thread",
+    "grab json",
+    "grab string",
+    "make ch becomes json.parse(THREAD_ARG)",
+    "make srv becomes net.listen(0, 32)",
+    "make port becomes net.local_port(srv)",
+    "thread.channel_send(ch, json.stringify(port))",
+    "make running becomes yes",
+    "during running",
+    "    make cli becomes net.accept(srv)",
+    "    when cli below 0",
+    "        leave",
+    "    finish",
+    "    make raw becomes net.recv_data(cli, 65536)",
+    "    make lines becomes raw.split(\"\\r\\n\")",
+    "    make first becomes lines item 0",
+    "    make parts becomes first.split(\" \")",
+    "    make meth becomes parts item 0",
+    "    make target becomes parts item 1",
+    "    make hdr_end becomes raw.find(\"\\r\\n\\r\\n\")",
+    "    make body becomes \"\"",
+    "    when hdr_end at_least 0",
+    "        body becomes raw.slice(hdr_end + 4)",
+    "    finish",
+    "    when target same_as \"/__shutdown\"",
+    "        net.send_data(cli, \"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok\")",
+    "        running becomes no",
+    "    orwhen target same_as \"/hello?x=1\"",
+    "        make payload becomes json.stringify(map [ \"method\": meth, \"target\": target ])",
+    "        make h1 becomes \"HTTP/1.1 200 OK\\r\\nX-Custom: vss\\r\\nContent-Type: application/json\\r\\n\"",
+    "        net.send_data(cli, h1 + \"Content-Length: \" + (size of payload) + \"\\r\\n\\r\\n\" + payload)",
+    "    orwhen target same_as \"/echo\"",
+    "        make payload becomes json.stringify(map [ \"method\": meth, \"body\": body ])",
+    "        make h2 becomes \"HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\n\"",
+    "        net.send_data(cli, h2 + \"Content-Length: \" + (size of payload) + \"\\r\\n\\r\\n\" + payload)",
+    "    orwhen target same_as \"/chunked\"",
+    "        make chdr becomes \"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n\"",
+    "        net.send_data(cli, chdr + \"5\\r\\nHello\\r\\n7\\r\\n world!\\r\\n0\\r\\n\\r\\n\")",
+    "    orwhen target same_as \"/redir302\"",
+    "        make r302h becomes \"HTTP/1.1 302 Found\\r\\nLocation: /hello?x=1\\r\\n\"",
+    "        net.send_data(cli, r302h + \"Content-Length: 0\\r\\n\\r\\n\")",
+    "    orwhen target same_as \"/redir307\"",
+    "        make r307h becomes \"HTTP/1.1 307 Temporary Redirect\\r\\nLocation: /echo\\r\\n\"",
+    "        net.send_data(cli, r307h + \"Content-Length: 0\\r\\n\\r\\n\")",
+    "    orwhen target same_as \"/empty204\"",
+    "        net.send_data(cli, \"HTTP/1.1 204 No Content\\r\\n\\r\\n\")",
+    "    orwhen target same_as \"/head-check\"",
+    "        net.send_data(cli, \"HTTP/1.1 200 OK\\r\\nContent-Length: 999\\r\\n\\r\\n\")",
+    "    orwhen target same_as \"/slow\"",
+    "        __time_sleep(0.35)",
+    "        net.send_data(cli, \"HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\nlate\")",
+    "    otherwise",
+    "        net.send_data(cli, \"HTTP/1.1 404 Not Found\\r\\nContent-Length: 9\\r\\n\\r\\nnot found\")",
+    "    finish",
+    "    net.close(cli)",
+    "finish",
+    "net.close(srv)"
+]
+make server_src becomes server_lines.join("\n")
+
+task recv_wait needs ch
+    make msg becomes thread.channel_recv(ch)
+    during msg same_as empty
+        __time_sleep(0.005)
+        msg becomes thread.channel_recv(ch)
+    finish
+    send msg
+finish
+
+make srv_handle becomes thread.spawn(server_src, json.stringify(ready_ch))
+make port becomes json.parse(recv_wait(ready_ch))
+thread.channel_close(ready_ch)
+make base becomes "http://127.0.0.1:" + port
+
+note 3. GET with query string & fragment
+make r1 becomes http.get(base + "/hello?x=1#frag")
+when (r1 field "status") not_same_as 200 or (r1 field "ok") not_same_as yes
+    say "FAIL: GET /hello failed"
+    __system_exit(1)
+finish
+when ((r1 field "headers") field "X-Custom") not_same_as "vss"
+    say "FAIL: missing X-Custom header"
+    __system_exit(1)
+finish
+make d1 becomes json.parse(r1 field "body")
+when (d1 field "method") not_same_as "GET" or (d1 field "target") not_same_as "/hello?x=1"
+    say "FAIL: GET body mismatch"
+    __system_exit(1)
+finish
+
+note 4. POST with auto-JSON map, PUT, PATCH, DELETE, HEAD, 204
+make r_post becomes http.post(base + "/echo", map [ "hello": "world", "n": 42 ])
+make d_post becomes json.parse(r_post field "body")
+when (d_post field "method") not_same_as "POST"
+    say "FAIL: POST method mismatch"
+    __system_exit(1)
+finish
+make inner_post becomes json.parse(d_post field "body")
+when (inner_post field "hello") not_same_as "world" or (inner_post field "n") not_same_as 42
+    say "FAIL: POST json payload mismatch"
+    __system_exit(1)
+finish
+
+make r_put becomes http.put_request(base + "/echo", "put-body")
+when (json.parse(r_put field "body") field "method") not_same_as "PUT"
+    say "FAIL: PUT mismatch"
+    __system_exit(1)
+finish
+
+make r_patch becomes http.patch(base + "/echo", "patch-body")
+when (json.parse(r_patch field "body") field "method") not_same_as "PATCH"
+    say "FAIL: PATCH mismatch"
+    __system_exit(1)
+finish
+
+make r_del becomes http.delete(base + "/echo")
+when (json.parse(r_del field "body") field "method") not_same_as "DELETE"
+    say "FAIL: DELETE mismatch"
+    __system_exit(1)
+finish
+
+make r_head becomes http.head(base + "/head-check")
+when (r_head field "status") not_same_as 200 or (r_head field "body") not_same_as ""
+    say "FAIL: HEAD mismatch"
+    __system_exit(1)
+finish
+
+make r_204 becomes http.get(base + "/empty204")
+when (r_204 field "status") not_same_as 204 or (r_204 field "ok") not_same_as yes or (r_204 field "body") not_same_as ""
+    say "FAIL: 204 mismatch"
+    __system_exit(1)
+finish
+
+make r_pjson becomes http.post_json(base + "/echo", map [ "k": "v" ], map [ "X-Extra": "1" ])
+make d_pjson becomes json.parse(r_pjson field "body")
+when (d_pjson field "method") not_same_as "POST" or (json.parse(d_pjson field "body") field "k") not_same_as "v"
+    say "FAIL: post_json mismatch"
+    __system_exit(1)
+finish
+
+note 4b. Direct net.set_timeout check
+make raw_sock becomes net.connect("127.0.0.1", port)
+when net.set_timeout(raw_sock, 200) not_same_as yes
+    say "FAIL: net.set_timeout returned no"
+    __system_exit(1)
+finish
+net.send_data(raw_sock, "GET /empty204 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+make raw_reply becomes net.recv_data(raw_sock, 4096)
+net.close(raw_sock)
+when (raw_reply.find("204 No Content")) below 0
+    say "FAIL: raw socket with set_timeout failed"
+    __system_exit(1)
+finish
+
+note 5. Chunked transfer encoding
+make r_chk becomes http.get(base + "/chunked")
+when (r_chk field "body") not_same_as "Hello world!"
+    say "FAIL: chunked body mismatch: " + (r_chk field "body")
+    __system_exit(1)
+finish
+
+note 6. Redirects (302 POST->GET, 307 preserves POST, and follow_redirects=no)
+make r_302 becomes http.post(base + "/redir302", "drop")
+when (r_302 field "status") not_same_as 200 or (r_302 field "url") not_same_as (base + "/hello?x=1")
+    say "FAIL: 302 redirect mismatch"
+    __system_exit(1)
+finish
+when (json.parse(r_302 field "body") field "method") not_same_as "GET"
+    say "FAIL: 302 did not switch POST to GET"
+    __system_exit(1)
+finish
+
+make r_307 becomes http.post(base + "/redir307", "keep-307")
+make d_307 becomes json.parse(r_307 field "body")
+when (d_307 field "method") not_same_as "POST" or (d_307 field "body") not_same_as "keep-307"
+    say "FAIL: 307 did not preserve POST/body"
+    __system_exit(1)
+finish
+
+make r_noredir becomes http.get(base + "/redir302", empty, map [ "follow_redirects": no ])
+when (r_noredir field "status") not_same_as 302 or (r_noredir field "ok") not_same_as no
+    say "FAIL: follow_redirects=no failed"
+    __system_exit(1)
+finish
+
+note 7. Security & timeout negative tests
+make caught_crlf becomes no
+attempt
+    http.get(base + "/hello?x=1", map [ "X-Bad": "ok\r\nInjected: evil" ])
+rescue err
+    caught_crlf becomes yes
+finish
+when caught_crlf not_same_as yes
+    say "FAIL: CRLF header injection was not rejected"
+    __system_exit(1)
+finish
+
+make caught_scheme becomes no
+attempt
+    http.get("ftp://127.0.0.1/bad")
+rescue err
+    caught_scheme becomes yes
+finish
+when caught_scheme not_same_as yes
+    say "FAIL: invalid URL scheme was not rejected"
+    __system_exit(1)
+finish
+
+make caught_timeout becomes no
+attempt
+    http.get(base + "/slow", empty, map [ "timeout_ms": 80 ])
+rescue err
+    caught_timeout becomes yes
+finish
+when caught_timeout not_same_as yes
+    say "FAIL: HTTP request timeout did not trigger"
+    __system_exit(1)
+finish
+
+note 8. Concurrent OS worker threads calling http.get simultaneously
+make res_ch becomes thread.channel_create()
+make worker_lines becomes [
+    "grab http",
+    "grab json",
+    "grab thread",
+    "make cfg becomes json.parse(THREAD_ARG)",
+    "make r becomes http.get((cfg field \"base\") + \"/chunked\")",
+    "thread.channel_send(cfg field \"ch\", r field \"body\")"
+]
+make worker_src becomes worker_lines.join("\n")
+
+make w_arg becomes json.stringify(map [ "base": base, "ch": res_ch ])
+make workers becomes []
+repeat 4 times
+    put thread.spawn(worker_src, w_arg) into workers
+finish
+repeat each wh in workers
+    when thread.join(wh) not_same_as yes
+        say "FAIL: worker thread failed"
+        __system_exit(1)
+    finish
+finish
+repeat 4 times
+    make got becomes thread.channel_recv(res_ch)
+    when got not_same_as "Hello world!"
+        say "FAIL: concurrent http worker got: " + got
+        __system_exit(1)
+    finish
+finish
+thread.channel_close(res_ch)
+
+note 9. Shutdown test server cleanly
+make r_bye becomes http.get(base + "/__shutdown")
+when (r_bye field "status") not_same_as 200
+    say "FAIL: server shutdown failed"
+    __system_exit(1)
+finish
+when thread.join(srv_handle) not_same_as yes
+    say "FAIL: server thread join failed"
+    __system_exit(1)
+finish
+
+say "PASS: Native HTTP/1.1 client, redirects, chunked decoding, timeouts,"
+say "      security checks, and multi-thread concurrency verified!"

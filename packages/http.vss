@@ -1,12 +1,87 @@
 note VSS HTTP Standard Library
-task request needs method, url, headers, body
-    send __http_request(method, url, headers, body)
+
+task request needs method, url, headers becomes empty, body becomes "", options becomes empty
+    make hdrs becomes headers
+    when hdrs same_as empty
+        hdrs becomes map []
+    finish
+    make payload becomes body
+    when __type(payload) same_as "map" or __type(payload) same_as "list"
+        payload becomes __json_stringify(payload)
+    finish
+    when options same_as empty
+        send __http_request(method, url, hdrs, payload)
+    finish
+    send __http_request(method, url, hdrs, payload, options)
 finish
 
-task get needs url
-    send request("GET", url, map [], "")
+task get needs url, headers becomes empty, options becomes empty
+    send request("GET", url, headers, "", options)
 finish
 
-task post needs url, body
-    send request("POST", url, map [ "Content-Type": "application/json" ], body)
+task head needs url, headers becomes empty, options becomes empty
+    send request("HEAD", url, headers, "", options)
+finish
+
+task post needs url, body becomes "", headers becomes empty, options becomes empty
+    make hdrs becomes headers
+    when hdrs same_as empty
+        hdrs becomes map [ "Content-Type": "application/json" ]
+    finish
+    send request("POST", url, hdrs, body, options)
+finish
+
+task put_request needs url, body becomes "", headers becomes empty, options becomes empty
+    make hdrs becomes headers
+    when hdrs same_as empty
+        hdrs becomes map [ "Content-Type": "application/json" ]
+    finish
+    send request("PUT", url, hdrs, body, options)
+finish
+
+task patch needs url, body becomes "", headers becomes empty, options becomes empty
+    make hdrs becomes headers
+    when hdrs same_as empty
+        hdrs becomes map [ "Content-Type": "application/json" ]
+    finish
+    send request("PATCH", url, hdrs, body, options)
+finish
+
+task delete needs url, headers becomes empty, options becomes empty
+    send request("DELETE", url, headers, "", options)
+finish
+
+task del needs url, headers becomes empty, options becomes empty
+    send delete(url, headers, options)
+finish
+
+task post_json needs url, data, headers becomes empty, options becomes empty
+    make hdrs becomes map [ "Content-Type": "application/json" ]
+    when headers not_same_as empty
+        repeat each k in __map_keys(headers)
+            set hdrs field k becomes headers field k
+        finish
+    finish
+    send request("POST", url, hdrs, __json_stringify(data), options)
+finish
+
+task url_encode needs text
+    send __http_url_encode(text)
+finish
+
+task url_decode needs text
+    send __http_url_decode(text)
+finish
+
+task parse_url needs url
+    send __http_parse_url(url)
+finish
+
+task build_query needs params
+    make parts becomes []
+    repeat each k in __map_keys(params)
+        make v becomes "" + (params field k)
+        put (__http_url_encode(k) + "=" + __http_url_encode(v)) into parts
+    finish
+    send __string_join(parts, "&")
 finish
