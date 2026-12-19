@@ -23,3 +23,11 @@ finish
 task close needs sock
     send __socket_close(sock)
 finish
+
+task set_timeout needs sock, timeout_ms
+    send __socket_set_timeout(sock, timeout_ms)
+finish
+
+task local_port needs sock
+    send __socket_local_port(sock)
+finish

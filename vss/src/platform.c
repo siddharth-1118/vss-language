@@ -34,6 +34,9 @@ bool vss_network_init(void) { return false; }
 void vss_network_cleanup(void) {}
 VSS_Socket vss_socket_create(void) { return VSS_INVALID_SOCKET; }
 VSS_Socket vss_socket_connect(const char *host, int port) { (void)host; (void)port; return VSS_INVALID_SOCKET; }
+VSS_Socket vss_socket_connect_timeout(const char *host, int port, int timeout_ms) { (void)host; (void)port; (void)timeout_ms; return VSS_INVALID_SOCKET; }
+bool vss_socket_set_timeout(VSS_Socket sock, int timeout_ms) { (void)sock; (void)timeout_ms; return false; }
+int vss_socket_local_port(VSS_Socket sock) { (void)sock; return -1; }
 bool vss_socket_bind(VSS_Socket sock, int port) { (void)sock; (void)port; return false; }
 bool vss_socket_listen(VSS_Socket sock, int backlog) { (void)sock; (void)backlog; return false; }
 VSS_Socket vss_socket_accept(VSS_Socket sock) { (void)sock; return VSS_INVALID_SOCKET; }
@@ -48,6 +51,18 @@ int vss_scan_htmvss(const char *path, char ***filenames) { (void)path; *filename
 int vss_list_dir(const char *path, char ***filenames) { (void)path; *filenames = NULL; return 0; }
 void vss_launch_browser(int port, const char *filename) { (void)port; (void)filename; }
 int vss_execute_cmd(const char *cmd) { (void)cmd; return -1; }
+bool vss_exec_argv_capture(const char *const *argv,
+                           const char *stdin_data,
+                           size_t stdin_len,
+                           char **out_stdout,
+                           size_t *out_len,
+                           int *out_exit_code) {
+    (void)argv; (void)stdin_data; (void)stdin_len;
+    if (out_stdout) *out_stdout = NULL;
+    if (out_len) *out_len = 0;
+    if (out_exit_code) *out_exit_code = -1;
+    return false;
+}
 char *vss_get_home_dir(void) { return platform_strdup(""); }
 bool vss_get_exe_dir(char *buf, size_t size) { if (buf && size > 0) buf[0] = '\0'; return false; }
 bool vss_thread_create(VSS_Thread *thread, VSS_ThreadFn fn, void *arg) { (void)thread; (void)fn; (void)arg; return false; }
@@ -90,26 +105,99 @@ VSS_Socket vss_socket_create(void) {
     return sock;
 }
 
-VSS_Socket vss_socket_connect(const char *host, int port) {
-    if (!host || port <= 0) return VSS_INVALID_SOCKET;
+bool vss_socket_set_timeout(VSS_Socket sock, int timeout_ms) {
+    if (sock == VSS_INVALID_SOCKET) return false;
+    DWORD tv = (timeout_ms > 0) ? (DWORD)timeout_ms : 0;
+    bool ok_r = (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv)) == 0);
+    bool ok_s = (setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv)) == 0);
+    return ok_r && ok_s;
+}
+
+int vss_socket_local_port(VSS_Socket sock) {
+    if (sock == VSS_INVALID_SOCKET) return -1;
+    struct sockaddr_storage addr;
+    int len = (int)sizeof(addr);
+    if (getsockname(sock, (struct sockaddr *)&addr, &len) != 0) {
+        return -1;
+    }
+    if (addr.ss_family == AF_INET) {
+        return (int)ntohs(((struct sockaddr_in *)&addr)->sin_port);
+    }
+    if (addr.ss_family == AF_INET6) {
+        return (int)ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
+    }
+    return -1;
+}
+
+VSS_Socket vss_socket_connect_timeout(const char *host, int port, int timeout_ms) {
+    if (!host || port <= 0 || port > 65535) return VSS_INVALID_SOCKET;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
         return VSS_INVALID_SOCKET;
     }
-    VSS_Socket sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sock != INVALID_SOCKET) {
-        if (connect(sock, res->ai_addr, (int)res->ai_addrlen) == SOCKET_ERROR) {
-            closesocket(sock);
-            sock = VSS_INVALID_SOCKET;
+
+    VSS_Socket sock = VSS_INVALID_SOCKET;
+    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+        VSS_Socket cand = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (cand == INVALID_SOCKET) continue;
+
+        if (timeout_ms <= 0) {
+            if (connect(cand, rp->ai_addr, (int)rp->ai_addrlen) == 0) {
+                sock = cand;
+                break;
+            }
+            closesocket(cand);
+            continue;
         }
+
+        u_long nb = 1;
+        if (ioctlsocket(cand, FIONBIO, &nb) != 0) {
+            closesocket(cand);
+            continue;
+        }
+        int rc = connect(cand, rp->ai_addr, (int)rp->ai_addrlen);
+        bool connected = false;
+        if (rc == 0) {
+            connected = true;
+        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            fd_set wfds, efds;
+            FD_ZERO(&wfds);
+            FD_ZERO(&efds);
+            FD_SET(cand, &wfds);
+            FD_SET(cand, &efds);
+            struct timeval tv;
+            tv.tv_sec = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+            int sel = select(0, NULL, &wfds, &efds, &tv);
+            if (sel > 0) {
+                int so_err = 0;
+                int slen = (int)sizeof(so_err);
+                if (getsockopt(cand, SOL_SOCKET, SO_ERROR, (char *)&so_err, &slen) == 0 && so_err == 0) {
+                    connected = true;
+                }
+            }
+        }
+        if (connected) {
+            nb = 0;
+            ioctlsocket(cand, FIONBIO, &nb);
+            vss_socket_set_timeout(cand, timeout_ms);
+            sock = cand;
+            break;
+        }
+        closesocket(cand);
     }
+
     freeaddrinfo(res);
     return sock;
+}
+
+VSS_Socket vss_socket_connect(const char *host, int port) {
+    return vss_socket_connect_timeout(host, port, 0);
 }
 
 bool vss_socket_bind(VSS_Socket sock, int port) {
@@ -267,6 +355,193 @@ int vss_execute_cmd(const char *cmd) {
     return system(cmd);
 }
 
+typedef struct {
+    HANDLE pipe_write;
+    const char *data;
+    size_t len;
+} WinStdinFeedArgs;
+
+static void win_stdin_feed_fn(void *arg) {
+    WinStdinFeedArgs *fa = (WinStdinFeedArgs *)arg;
+    size_t off = 0;
+    while (off < fa->len) {
+        DWORD chunk = (fa->len - off > 65536) ? 65536 : (DWORD)(fa->len - off);
+        DWORD written = 0;
+        if (!WriteFile(fa->pipe_write, fa->data + off, chunk, &written, NULL) || written == 0) {
+            break;
+        }
+        off += (size_t)written;
+    }
+    CloseHandle(fa->pipe_write);
+}
+
+static bool win_append_quoted_arg(char **buf, size_t *len, size_t *cap, const char *arg, bool leading_space) {
+    size_t alen = strlen(arg);
+    bool needs_quotes = (alen == 0);
+    for (size_t i = 0; i < alen && !needs_quotes; i++) {
+        if (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '"') {
+            needs_quotes = true;
+        }
+    }
+    size_t needed = *len + (leading_space ? 1 : 0) + alen * 2 + 4;
+    if (needed > *cap) {
+        size_t new_cap = (*cap == 0) ? 256 : *cap;
+        while (new_cap < needed) new_cap *= 2;
+        char *nb = (char *)realloc(*buf, new_cap);
+        if (!nb) return false;
+        *buf = nb;
+        *cap = new_cap;
+    }
+    if (leading_space) (*buf)[(*len)++] = ' ';
+    if (!needs_quotes) {
+        memcpy(*buf + *len, arg, alen);
+        *len += alen;
+    } else {
+        (*buf)[(*len)++] = '"';
+        size_t bs = 0;
+        for (size_t i = 0; i < alen; i++) {
+            if (arg[i] == '\\') {
+                bs++;
+            } else if (arg[i] == '"') {
+                for (size_t k = 0; k < bs * 2 + 1; k++) (*buf)[(*len)++] = '\\';
+                bs = 0;
+                (*buf)[(*len)++] = '"';
+            } else {
+                for (size_t k = 0; k < bs; k++) (*buf)[(*len)++] = '\\';
+                bs = 0;
+                (*buf)[(*len)++] = arg[i];
+            }
+        }
+        for (size_t k = 0; k < bs * 2; k++) (*buf)[(*len)++] = '\\';
+        (*buf)[(*len)++] = '"';
+    }
+    (*buf)[*len] = '\0';
+    return true;
+}
+
+bool vss_exec_argv_capture(const char *const *argv,
+                           const char *stdin_data,
+                           size_t stdin_len,
+                           char **out_stdout,
+                           size_t *out_len,
+                           int *out_exit_code) {
+    if (out_stdout) *out_stdout = NULL;
+    if (out_len) *out_len = 0;
+    if (out_exit_code) *out_exit_code = -1;
+    if (!argv || !argv[0]) return false;
+
+    char *cmdline = NULL;
+    size_t cmdlen = 0, cmdcap = 0;
+    for (size_t i = 0; argv[i] != NULL; i++) {
+        if (!win_append_quoted_arg(&cmdline, &cmdlen, &cmdcap, argv[i], i > 0)) {
+            free(cmdline);
+            return false;
+        }
+    }
+
+    SECURITY_ATTRIBUTES sa;
+    ZeroMemory(&sa, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
+
+    HANDLE hStdinRead = NULL, hStdinWrite = NULL;
+    HANDLE hStdoutRead = NULL, hStdoutWrite = NULL;
+    if (!CreatePipe(&hStdinRead, &hStdinWrite, &sa, 0) ||
+        !CreatePipe(&hStdoutRead, &hStdoutWrite, &sa, 0)) {
+        if (hStdinRead) CloseHandle(hStdinRead);
+        if (hStdinWrite) CloseHandle(hStdinWrite);
+        if (hStdoutRead) CloseHandle(hStdoutRead);
+        if (hStdoutWrite) CloseHandle(hStdoutWrite);
+        free(cmdline);
+        return false;
+    }
+    SetHandleInformation(hStdinWrite, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(hStdoutRead, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE hNulErr = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, NULL);
+
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = hStdinRead;
+    si.hStdOutput = hStdoutWrite;
+    si.hStdError = (hNulErr != INVALID_HANDLE_VALUE) ? hNulErr : hStdoutWrite;
+
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    BOOL created = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE,
+                                  CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    free(cmdline);
+    CloseHandle(hStdinRead);
+    CloseHandle(hStdoutWrite);
+    if (hNulErr != INVALID_HANDLE_VALUE) CloseHandle(hNulErr);
+
+    if (!created) {
+        CloseHandle(hStdinWrite);
+        CloseHandle(hStdoutRead);
+        return false;
+    }
+
+    WinStdinFeedArgs feed_args;
+    VSS_Thread feed_thread = NULL;
+    bool has_feeder = false;
+    if (stdin_data && stdin_len > 0) {
+        feed_args.pipe_write = hStdinWrite;
+        feed_args.data = stdin_data;
+        feed_args.len = stdin_len;
+        if (vss_thread_create(&feed_thread, win_stdin_feed_fn, &feed_args)) {
+            has_feeder = true;
+        } else {
+            CloseHandle(hStdinWrite);
+        }
+    } else {
+        CloseHandle(hStdinWrite);
+    }
+
+    size_t cap = 4096;
+    size_t total = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf) {
+        for (;;) {
+            if (total + 4096 + 1 > cap) {
+                if (cap > (size_t)(64 * 1024 * 1024)) break;
+                size_t next_cap = cap * 2;
+                char *nb = (char *)realloc(buf, next_cap);
+                if (!nb) break;
+                buf = nb;
+                cap = next_cap;
+            }
+            DWORD got = 0;
+            if (!ReadFile(hStdoutRead, buf + total, 4096, &got, NULL) || got == 0) {
+                break;
+            }
+            total += (size_t)got;
+        }
+        buf[total] = '\0';
+    }
+    CloseHandle(hStdoutRead);
+
+    if (has_feeder) {
+        vss_thread_join(feed_thread);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (!buf) return false;
+    if (out_stdout) *out_stdout = buf;
+    else free(buf);
+    if (out_len) *out_len = total;
+    if (out_exit_code) *out_exit_code = (int)exit_code;
+    return true;
+}
+
 char *vss_get_home_dir(void) {
     const char *home = getenv("USERPROFILE");
     if (!home) {
@@ -387,7 +662,12 @@ uint64_t vss_file_mtime(const char *path) {
 #else
 // POSIX Implementation (Linux/macOS)
 #include <limits.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netdb.h>
@@ -397,6 +677,7 @@ uint64_t vss_file_mtime(const char *path) {
 #include <time.h>
 
 bool vss_network_init(void) {
+    signal(SIGPIPE, SIG_IGN);
     return true;
 }
 
@@ -413,26 +694,101 @@ VSS_Socket vss_socket_create(void) {
     return sock;
 }
 
-VSS_Socket vss_socket_connect(const char *host, int port) {
-    if (!host || port <= 0) return VSS_INVALID_SOCKET;
+bool vss_socket_set_timeout(VSS_Socket sock, int timeout_ms) {
+    if (sock < 0) return false;
+    struct timeval tv;
+    if (timeout_ms > 0) {
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+    } else {
+        tv.tv_sec = 0;
+        tv.tv_usec = 0;
+    }
+    bool ok_r = (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0);
+    bool ok_s = (setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0);
+    return ok_r && ok_s;
+}
+
+int vss_socket_local_port(VSS_Socket sock) {
+    if (sock < 0) return -1;
+    struct sockaddr_storage addr;
+    socklen_t len = (socklen_t)sizeof(addr);
+    if (getsockname(sock, (struct sockaddr *)&addr, &len) != 0) {
+        return -1;
+    }
+    if (addr.ss_family == AF_INET) {
+        return (int)ntohs(((struct sockaddr_in *)&addr)->sin_port);
+    }
+    if (addr.ss_family == AF_INET6) {
+        return (int)ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
+    }
+    return -1;
+}
+
+VSS_Socket vss_socket_connect_timeout(const char *host, int port, int timeout_ms) {
+    if (!host || port <= 0 || port > 65535) return VSS_INVALID_SOCKET;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
         return VSS_INVALID_SOCKET;
     }
-    int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sock >= 0) {
-        if (connect(sock, res->ai_addr, res->ai_addrlen) < 0) {
-            close(sock);
-            sock = VSS_INVALID_SOCKET;
+
+    int sock = VSS_INVALID_SOCKET;
+    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+        int cand = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (cand < 0) continue;
+
+        if (timeout_ms <= 0) {
+            if (connect(cand, rp->ai_addr, rp->ai_addrlen) == 0) {
+                sock = cand;
+                break;
+            }
+            close(cand);
+            continue;
         }
+
+        int flags = fcntl(cand, F_GETFL, 0);
+        if (flags < 0 || fcntl(cand, F_SETFL, flags | O_NONBLOCK) < 0) {
+            close(cand);
+            continue;
+        }
+        int rc = connect(cand, rp->ai_addr, rp->ai_addrlen);
+        bool connected = false;
+        if (rc == 0) {
+            connected = true;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd pfd;
+            pfd.fd = cand;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int prc = poll(&pfd, 1, timeout_ms);
+            if (prc > 0) {
+                int so_err = 0;
+                socklen_t slen = (socklen_t)sizeof(so_err);
+                if (getsockopt(cand, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                    connected = true;
+                }
+            }
+        }
+        if (connected) {
+            fcntl(cand, F_SETFL, flags);
+            vss_socket_set_timeout(cand, timeout_ms);
+            sock = cand;
+            break;
+        }
+        close(cand);
     }
+
     freeaddrinfo(res);
     return sock;
+}
+
+VSS_Socket vss_socket_connect(const char *host, int port) {
+    return vss_socket_connect_timeout(host, port, 0);
 }
 
 bool vss_socket_bind(VSS_Socket sock, int port) {
@@ -570,6 +926,128 @@ void vss_launch_browser(int port, const char *filename) {
 
 int vss_execute_cmd(const char *cmd) {
     return system(cmd);
+}
+
+typedef struct {
+    int fd_write;
+    const char *data;
+    size_t len;
+} PosixStdinFeedArgs;
+
+static void posix_stdin_feed_fn(void *arg) {
+    PosixStdinFeedArgs *fa = (PosixStdinFeedArgs *)arg;
+    size_t off = 0;
+    while (off < fa->len) {
+        ssize_t written = write(fa->fd_write, fa->data + off, fa->len - off);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (written == 0) break;
+        off += (size_t)written;
+    }
+    close(fa->fd_write);
+}
+
+bool vss_exec_argv_capture(const char *const *argv,
+                           const char *stdin_data,
+                           size_t stdin_len,
+                           char **out_stdout,
+                           size_t *out_len,
+                           int *out_exit_code) {
+    if (out_stdout) *out_stdout = NULL;
+    if (out_len) *out_len = 0;
+    if (out_exit_code) *out_exit_code = -1;
+    if (!argv || !argv[0]) return false;
+
+    int in_pipe[2] = { -1, -1 };
+    int out_pipe[2] = { -1, -1 };
+    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0) {
+        if (in_pipe[0] >= 0) close(in_pipe[0]);
+        if (in_pipe[1] >= 0) close(in_pipe[1]);
+        if (out_pipe[0] >= 0) close(out_pipe[0]);
+        if (out_pipe[1] >= 0) close(out_pipe[1]);
+        return false;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        return false;
+    }
+    if (pid == 0) {
+        dup2(in_pipe[0], STDIN_FILENO);
+        dup2(out_pipe[1], STDOUT_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+
+    PosixStdinFeedArgs feed_args;
+    VSS_Thread feed_thread;
+    bool has_feeder = false;
+    if (stdin_data && stdin_len > 0) {
+        feed_args.fd_write = in_pipe[1];
+        feed_args.data = stdin_data;
+        feed_args.len = stdin_len;
+        if (vss_thread_create(&feed_thread, posix_stdin_feed_fn, &feed_args)) {
+            has_feeder = true;
+        } else {
+            close(in_pipe[1]);
+        }
+    } else {
+        close(in_pipe[1]);
+    }
+
+    size_t cap = 4096;
+    size_t total = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf) {
+        for (;;) {
+            if (total + 4096 + 1 > cap) {
+                if (cap > (size_t)(64 * 1024 * 1024)) break;
+                size_t next_cap = cap * 2;
+                char *nb = (char *)realloc(buf, next_cap);
+                if (!nb) break;
+                buf = nb;
+                cap = next_cap;
+            }
+            ssize_t got = read(out_pipe[0], buf + total, 4096);
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (got == 0) break;
+            total += (size_t)got;
+        }
+        buf[total] = '\0';
+    }
+    close(out_pipe[0]);
+
+    if (has_feeder) {
+        vss_thread_join(feed_thread);
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+    if (!buf) return false;
+    if (out_stdout) *out_stdout = buf;
+    else free(buf);
+    if (out_len) *out_len = total;
+    if (out_exit_code) *out_exit_code = code;
+    return true;
 }
 
 char *vss_get_home_dir(void) {

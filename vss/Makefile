@@ -47,6 +47,7 @@ CORE_SRCS = src/ast.c \
             src/compiler.c \
             src/env.c \
             src/explorer.c \
+            src/http_client.c \
             src/json.c \
             src/lexer.c \
             src/object.c \

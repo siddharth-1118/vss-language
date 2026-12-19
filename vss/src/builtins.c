@@ -20,6 +20,7 @@
 #include "value.h"
 #include "env.h"
 #include "platform.h"
+#include "http_client.h"
 #include "json.h"
 #include "lexer.h"
 #include "parser.h"
@@ -1116,131 +1117,272 @@ static VSS_Value builtin_json_stringify(size_t arg_count, VSS_Value *args, bool 
     return res;
 }
 
-// HTTP Subprocess curl Builtin
+static bool http_map_set_owned(VSS_ValMap *m, const char *key, VSS_Value val) {
+    if (!m || !key) {
+        vss_value_release(val);
+        return false;
+    }
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_release(m->entries[i].value);
+            m->entries[i].value = val;
+            return true;
+        }
+    }
+    if (m->count >= m->capacity) {
+        size_t new_cap = (m->capacity == 0) ? 8 : m->capacity * 2;
+        VSS_ValMapEntry *next = (VSS_ValMapEntry *)realloc(
+            m->entries, sizeof(VSS_ValMapEntry) * new_cap);
+        if (!next) {
+            vss_value_release(val);
+            return false;
+        }
+        m->entries = next;
+        m->capacity = new_cap;
+    }
+    char *kcopy = safe_strdup(key);
+    if (!kcopy) {
+        vss_value_release(val);
+        return false;
+    }
+    m->entries[m->count].key = kcopy;
+    m->entries[m->count].value = val;
+    m->count++;
+    return true;
+}
+
+// Native HTTP/1.1 Client Builtins (TCP sockets for http://, safe argv-vector pipe for https://)
 static VSS_Value builtin_http_request(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
 #if defined(VSS_EXPLORER_WASM) || defined(__EMSCRIPTEN__)
     (void)arg_count; (void)args;
     *out_error = true; *out_error_msg = safe_strdup("HTTP requests are unavailable in explorer/WebAssembly mode");
     return vss_value_new_empty();
 #else
-    // args: [method, url, headers_map, body]
-    if (arg_count != 4 || args[0].type != VSS_VAL_STRING || args[1].type != VSS_VAL_STRING ||
-        args[2].type != VSS_VAL_MAP || args[3].type != VSS_VAL_STRING) {
-        *out_error = true; *out_error_msg = safe_strdup("http_request expects method, url, headers, and body"); return vss_value_new_empty();
+    // args: [method, url, headers_map, body, (optional) options_map]
+    if ((arg_count != 4 && arg_count != 5) ||
+        args[0].type != VSS_VAL_STRING ||
+        args[1].type != VSS_VAL_STRING ||
+        args[2].type != VSS_VAL_MAP ||
+        (args[3].type != VSS_VAL_STRING && args[3].type != VSS_VAL_BUFFER) ||
+        (arg_count == 5 && args[4].type != VSS_VAL_MAP && args[4].type != VSS_VAL_EMPTY)) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("http_request expects (method, url, headers_map, body[, options_map])");
+        return vss_value_new_empty();
     }
-    
+
     const char *method = args[0].as.string->chars;
     const char *url = args[1].as.string->chars;
-    VSS_ValMap *headers = args[2].as.map;
-    const char *body = args[3].as.string->chars;
-    
-    // Write body to a temporary file
-    FILE *f_body = fopen("vss_temp_req_body.txt", "wb");
-    if (f_body) {
-        fwrite(body, 1, strlen(body), f_body);
-        fclose(f_body);
-    }
-    
-    // Construct command
-    char cmd[4096];
-    sprintf(cmd, "curl -s -i -X %s --data-binary @vss_temp_req_body.txt ", method);
-    
-    // Append headers
-    for (size_t i = 0; i < headers->count; i++) {
-        char *val_str = vss_value_to_string(headers->entries[i].value);
-        char header_flag[512];
-        snprintf(header_flag, sizeof(header_flag), "-H \"%s: %s\" ", headers->entries[i].key, val_str);
-        strcat(cmd, header_flag);
-        free(val_str);
-    }
-    
-    // output body and header files
-    strcat(cmd, "-o vss_temp_res_body.txt -D vss_temp_res_headers.txt ");
-    // Append URL
-    strcat(cmd, "\"");
-    strcat(cmd, url);
-    strcat(cmd, "\"");
-    
-    vss_execute_cmd(cmd);
-    
-    remove("vss_temp_req_body.txt");
-    
-    // Read status code and headers
-    int status_code = 500;
-    VSS_Value headers_map = vss_value_new_map();
-    FILE *f_h = fopen("vss_temp_res_headers.txt", "r");
-    if (f_h) {
-        char line[512];
-        if (fgets(line, sizeof(line), f_h)) {
-            // Read HTTP/1.1 200 OK
-            sscanf(line, "%*s %d", &status_code);
+    VSS_ValMap *headers_in = args[2].as.map;
+
+    const char *body_ptr = "";
+    size_t body_len = 0;
+    if (args[3].type == VSS_VAL_STRING) {
+        body_ptr = args[3].as.string->chars ? args[3].as.string->chars : "";
+        body_len = strlen(body_ptr);
+    } else {
+        if (args[3].as.buffer->is_secret) {
+            *out_error = true;
+            *out_error_msg = safe_strdup("http_request cannot send SecretBuffer directly");
+            return vss_value_new_empty();
         }
-        while (fgets(line, sizeof(line), f_h)) {
-            char *colon = strchr(line, ':');
-            if (colon) {
-                *colon = '\0';
-                char *val = colon + 1;
-                while (*val && isspace((unsigned char)*val)) val++;
-                int v_len = strlen(val);
-                while (v_len > 0 && isspace((unsigned char)val[v_len-1])) {
-                    val[v_len-1] = '\0';
-                    v_len--;
-                }
-                
-                VSS_Value v_val = vss_value_new_string(val);
-                VSS_ValMap *m = headers_map.as.map;
-                m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
-                m->entries[m->count].key = safe_strdup(line);
-                m->entries[m->count].value = v_val;
-                vss_value_retain(v_val);
-                m->count++;
-                vss_value_release(v_val);
+        body_ptr = (const char *)args[3].as.buffer->data;
+        body_len = args[3].as.buffer->size;
+    }
+
+    VssHttpOptions opts;
+    opts.timeout_ms = 30000;
+    opts.follow_redirects = true;
+    opts.max_redirects = 5;
+    if (arg_count == 5 && args[4].type == VSS_VAL_MAP) {
+        VSS_ValMap *om = args[4].as.map;
+        for (size_t i = 0; i < om->count; i++) {
+            const char *ok = om->entries[i].key;
+            VSS_Value ov = om->entries[i].value;
+            if (strcmp(ok, "timeout_ms") == 0 && ov.type == VSS_VAL_NUMBER && isfinite(ov.as.number)) {
+                opts.timeout_ms = (int)ov.as.number;
+            } else if (strcmp(ok, "follow_redirects") == 0 && ov.type == VSS_VAL_BOOL) {
+                opts.follow_redirects = ov.as.boolean;
+            } else if (strcmp(ok, "max_redirects") == 0 && ov.type == VSS_VAL_NUMBER && isfinite(ov.as.number)) {
+                opts.max_redirects = (int)ov.as.number;
             }
         }
-        fclose(f_h);
     }
-    remove("vss_temp_res_headers.txt");
-    
-    // Read body
-    char *res_body_str = "";
-    FILE *f_b = fopen("vss_temp_res_body.txt", "rb");
-    if (f_b) {
-        fseek(f_b, 0, SEEK_END);
-        long sz = ftell(f_b);
-        rewind(f_b);
-        char *buf = malloc(sz + 1);
-        size_t rb = fread(buf, 1, sz, f_b);
-        buf[rb] = '\0';
-        fclose(f_b);
-        res_body_str = buf;
+
+    VssHttpHeader *req_headers = NULL;
+    size_t req_header_count = headers_in->count;
+    if (req_header_count > 0) {
+        req_headers = (VssHttpHeader *)calloc(req_header_count, sizeof(VssHttpHeader));
+        if (!req_headers) {
+            *out_error = true;
+            *out_error_msg = safe_strdup("Out of memory preparing HTTP headers");
+            return vss_value_new_empty();
+        }
+        for (size_t i = 0; i < req_header_count; i++) {
+            req_headers[i].key = safe_strdup(headers_in->entries[i].key);
+            req_headers[i].value = vss_value_to_string(headers_in->entries[i].value);
+            if (!req_headers[i].key || !req_headers[i].value) {
+                for (size_t j = 0; j <= i; j++) {
+                    free(req_headers[j].key);
+                    free(req_headers[j].value);
+                }
+                free(req_headers);
+                *out_error = true;
+                *out_error_msg = safe_strdup("Out of memory preparing HTTP headers");
+                return vss_value_new_empty();
+            }
+        }
     }
-    remove("vss_temp_res_body.txt");
-    
+
+    VssHttpResponse http_res;
+    char *http_err = NULL;
+    bool ok = vss_http_request(method, url, req_headers, req_header_count,
+                               body_ptr, body_len, &opts, &http_res, &http_err);
+
+    for (size_t i = 0; i < req_header_count; i++) {
+        free(req_headers[i].key);
+        free(req_headers[i].value);
+    }
+    free(req_headers);
+
+    if (!ok) {
+        *out_error = true;
+        *out_error_msg = http_err ? http_err : safe_strdup("HTTP request failed");
+        return vss_value_new_empty();
+    }
+
+    VSS_Value headers_map = vss_value_new_map();
+    if (!headers_map.as.map) {
+        vss_http_response_free(&http_res);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory allocating response headers map");
+        return vss_value_new_empty();
+    }
+    for (size_t i = 0; i < http_res.header_count; i++) {
+        VSS_Value hv = vss_value_new_string(http_res.headers[i].value ? http_res.headers[i].value : "");
+        if (!http_map_set_owned(headers_map.as.map, http_res.headers[i].key, hv)) {
+            vss_value_release(headers_map);
+            vss_http_response_free(&http_res);
+            *out_error = true;
+            *out_error_msg = safe_strdup("Out of memory storing response headers");
+            return vss_value_new_empty();
+        }
+    }
+
     VSS_Value response = vss_value_new_map();
-    VSS_ValMap *resp_m = response.as.map;
-    
-    VSS_Value status_val = vss_value_new_number(status_code);
-    VSS_Value body_val = vss_value_new_string(res_body_str);
-    if (strlen(res_body_str) > 0) free(res_body_str);
-    
-    resp_m->entries = realloc(resp_m->entries, sizeof(VSS_ValMapEntry) * 3);
-    resp_m->entries[0].key = safe_strdup("status");
-    resp_m->entries[0].value = status_val;
-    vss_value_retain(status_val);
-    resp_m->entries[1].key = safe_strdup("body");
-    resp_m->entries[1].value = body_val;
-    vss_value_retain(body_val);
-    resp_m->entries[2].key = safe_strdup("headers");
-    resp_m->entries[2].value = headers_map;
-    vss_value_retain(headers_map);
-    resp_m->count = 3;
-    
-    vss_value_release(status_val);
-    vss_value_release(body_val);
-    vss_value_release(headers_map);
-    
+    if (!response.as.map) {
+        vss_value_release(headers_map);
+        vss_http_response_free(&http_res);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory allocating response map");
+        return vss_value_new_empty();
+    }
+
+    bool map_ok =
+        http_map_set_owned(response.as.map, "status", vss_value_new_number((double)http_res.status_code)) &&
+        http_map_set_owned(response.as.map, "ok", vss_value_new_bool(http_res.status_code >= 200 && http_res.status_code < 300)) &&
+        http_map_set_owned(response.as.map, "body", vss_value_new_string(http_res.body ? http_res.body : "")) &&
+        http_map_set_owned(response.as.map, "headers", headers_map) &&
+        http_map_set_owned(response.as.map, "url", vss_value_new_string(http_res.final_url ? http_res.final_url : url));
+
+    if (!map_ok) {
+        vss_value_release(response);
+        vss_http_response_free(&http_res);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory building HTTP response map");
+        return vss_value_new_empty();
+    }
+
+    vss_http_response_free(&http_res);
     return response;
 #endif
+}
+
+static VSS_Value builtin_http_url_encode(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__http_url_encode expects a single string argument");
+        return vss_value_new_empty();
+    }
+    char *enc = vss_http_url_encode(args[0].as.string->chars);
+    if (!enc) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory in __http_url_encode");
+        return vss_value_new_empty();
+    }
+    VSS_Value v = vss_value_new_string(enc);
+    free(enc);
+    return v;
+}
+
+static VSS_Value builtin_http_url_decode(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__http_url_decode expects a single string argument");
+        return vss_value_new_empty();
+    }
+    char *dec = vss_http_url_decode(args[0].as.string->chars);
+    if (!dec) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory in __http_url_decode");
+        return vss_value_new_empty();
+    }
+    VSS_Value v = vss_value_new_string(dec);
+    free(dec);
+    return v;
+}
+
+static VSS_Value builtin_http_parse_url(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__http_parse_url expects a URL string argument");
+        return vss_value_new_empty();
+    }
+    VssParsedUrl parsed;
+    char *err_msg = NULL;
+    if (!vss_http_parse_url(args[0].as.string->chars, &parsed, &err_msg)) {
+        *out_error = true;
+        *out_error_msg = err_msg ? err_msg : safe_strdup("Invalid URL");
+        return vss_value_new_empty();
+    }
+    VSS_Value m = vss_value_new_map();
+    if (!m.as.map) {
+        vss_http_parsed_url_free(&parsed);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory in __http_parse_url");
+        return vss_value_new_empty();
+    }
+    const char *q = strchr(parsed.path_and_query, '?');
+    VSS_Value path_val = q
+        ? vss_value_new_string("")
+        : vss_value_new_string(parsed.path_and_query);
+    if (q) {
+        vss_value_release(path_val);
+        size_t plen = (size_t)(q - parsed.path_and_query);
+        char *pbuf = (char *)malloc(plen + 1);
+        if (pbuf) {
+            if (plen > 0) memcpy(pbuf, parsed.path_and_query, plen);
+            pbuf[plen] = '\0';
+            path_val = vss_value_new_string(pbuf);
+            free(pbuf);
+        } else {
+            path_val = vss_value_new_string("/");
+        }
+    }
+    VSS_Value query_val = vss_value_new_string(q ? (q + 1) : "");
+    bool ok =
+        http_map_set_owned(m.as.map, "scheme", vss_value_new_string(parsed.scheme)) &&
+        http_map_set_owned(m.as.map, "host", vss_value_new_string(parsed.host)) &&
+        http_map_set_owned(m.as.map, "port", vss_value_new_number((double)parsed.port)) &&
+        http_map_set_owned(m.as.map, "path", path_val) &&
+        http_map_set_owned(m.as.map, "query", query_val);
+    vss_http_parsed_url_free(&parsed);
+    if (!ok) {
+        vss_value_release(m);
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory in __http_parse_url");
+        return vss_value_new_empty();
+    }
+    return m;
 }
 
 // Database SQLite dynamic loader Builtins
@@ -3580,6 +3722,10 @@ static VSS_Value builtin_socket_listen(size_t arg_count, VSS_Value *args, bool *
         return vss_value_new_empty();
     }
     int port = (int)args[0].as.number;
+    if (port < 0 || port > 65535) {
+        *err = true; *msg = safe_strdup("__socket_listen port must be between 0 and 65535.");
+        return vss_value_new_empty();
+    }
     int backlog = (arg_count >= 2 && args[1].type == VSS_VAL_NUMBER) ? (int)args[1].as.number : 64;
     ensure_net_init();
     VSS_Socket sock = vss_socket_create();
@@ -3679,6 +3825,25 @@ static VSS_Value builtin_socket_close(size_t arg_count, VSS_Value *args, bool *e
     VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
     vss_socket_close(sock);
     return vss_value_new_bool(true);
+}
+
+static VSS_Value builtin_socket_set_timeout(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 2 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_set_timeout expects socket handle and timeout_ms.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
+    int timeout_ms = (int)args[1].as.number;
+    return vss_value_new_bool(vss_socket_set_timeout(sock, timeout_ms));
+}
+
+static VSS_Value builtin_socket_local_port(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__socket_local_port expects socket handle.");
+        return vss_value_new_empty();
+    }
+    VSS_Socket sock = (VSS_Socket)(uintptr_t)args[0].as.number;
+    return vss_value_new_number((double)vss_socket_local_port(sock));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6167,6 +6332,9 @@ void vss_register_builtins(VSS_Env *env) {
 
     // HTTP
     vss_env_define(env, "__http_request", vss_value_new_native(builtin_http_request));
+    vss_env_define(env, "__http_url_encode", vss_value_new_native(builtin_http_url_encode));
+    vss_env_define(env, "__http_url_decode", vss_value_new_native(builtin_http_url_decode));
+    vss_env_define(env, "__http_parse_url", vss_value_new_native(builtin_http_parse_url));
 
     // Database
     vss_env_define(env, "__db_open", vss_value_new_native(builtin_db_open));
@@ -6260,6 +6428,8 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__socket_send", vss_value_new_native(builtin_socket_send));
     vss_env_define(env, "__socket_recv", vss_value_new_native(builtin_socket_recv));
     vss_env_define(env, "__socket_close", vss_value_new_native(builtin_socket_close));
+    vss_env_define(env, "__socket_set_timeout", vss_value_new_native(builtin_socket_set_timeout));
+    vss_env_define(env, "__socket_local_port", vss_value_new_native(builtin_socket_local_port));
     vss_env_define(env, "__db_close", vss_value_new_native(builtin_db_close));
     vss_env_define(env, "__time_ms", vss_value_new_native(builtin_time_ms));
 
