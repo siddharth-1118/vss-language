@@ -1,0 +1,9 @@
+note Durable squares job (10,000 items, checkpoint every 100 items)
+durable task compute_squares needs ids
+    repeat each id in ids
+        emit id, id * id
+        checkpoint every 100 items
+    finish
+finish
+
+compute_squares(range(1, 10000))

@@ -1,0 +1,25 @@
+note VSS Native TCP Networking Standard Library
+
+task listen needs port, backlog becomes 64
+    send __socket_listen(port, backlog)
+finish
+
+task accept needs server_sock
+    send __socket_accept(server_sock)
+finish
+
+task connect needs host, port
+    send __socket_connect(host, port)
+finish
+
+task send_data needs sock, payload
+    send __socket_send(sock, payload)
+finish
+
+task recv_data needs sock, max_bytes becomes 8192
+    send __socket_recv(sock, max_bytes)
+finish
+
+task close needs sock
+    send __socket_close(sock)
+finish

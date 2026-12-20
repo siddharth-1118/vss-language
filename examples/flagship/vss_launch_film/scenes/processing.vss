@@ -1,0 +1,63 @@
+note Scene 3: EXECUTION (7.0s to 11.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/charts"
+grab "examples/flagship/vss_launch_film/particles"
+
+task render_processing needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make cyan becomes pal field "cyan"
+    make bright_cyan becomes pal field "bright_cyan"
+    make muted becomes pal field "muted"
+    make green becomes pal field "green"
+    make panel becomes pal field "panel"
+
+    particles.draw_subtle_nodes(fb, layout, gt, cyan, 0.35)
+
+    make t_in becomes animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.14))
+    make prog becomes 0.12 + (0.61 * animations.ease_in_out_cubic(animations.seg_t(lt, 0.0, 0.95)))
+    make pct becomes __math_floor(prog * 100)
+    make done_rec becomes __math_floor(prog * 1000000)
+
+    make card_w becomes layout field "usable_w"
+    when card_w above 1040
+        card_w becomes 1040
+    finish
+    make card_h becomes 540 * s
+    make card_x becomes cx - (card_w / 2.0)
+    make card_y becomes cy - (card_h / 2.0) - (20 * s)
+
+    fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 28, panel item 0, panel item 1, panel item 2, 0.94 * t_in)
+    fb.stroke_rounded_rect(card_x, card_y, card_w, card_h, 28, 2.0, cyan item 0, cyan item 1, cyan item 2, 0.45 * t_in)
+
+    note Header & percentage
+    typography.draw_left(fb, fonts field "mono", "PROCESSING RECORDS", card_x + (48 * s), card_y + (74 * s), 26 * s, muted, t_in, 2.0)
+    typography.draw_centered(fb, fonts field "display", "" + pct + "%", cx, card_y + (225 * s), 132 * s, white, t_in, 1.0)
+
+    note Progress bar
+    make bar_w becomes card_w - (96 * s)
+    make bar_x becomes cx - (bar_w / 2.0)
+    make bar_y becomes card_y + (280 * s)
+    charts.draw_progress_bar(fb, bar_x, bar_y, bar_w, 30 * s, prog, cyan, pal field "bg_navy", 0.30)
+
+    note Record counter
+    make count_str becomes animations.format_int_commas(done_rec) + " / 1,000,000"
+    typography.draw_centered(fb, fonts field "mono", count_str, cx, bar_y + (84 * s), 30 * s, bright_cyan, t_in, 0.5)
+
+    note Checkpoint saved indicator
+    make cp_pulse becomes 0.5 + (0.5 * __math_sin(gt * 6.0))
+    make cp_alpha becomes animations.seg_t(lt, 0.25, 0.40) * t_in
+    when cp_alpha above 0.02
+        typography.draw_pill_badge(fb, fonts field "mono", "CHECKPOINT SAVED", cx, card_y + (455 * s), 22 * s, pal field "bg_navy", green, green, cp_alpha * (0.7 + 0.3 * cp_pulse), 28 * s, 12 * s)
+    finish
+
+    note Honest illustration label
+    typography.draw_centered(fb, fonts field "mono", "Illustrated execution", cx, card_y + card_h + (56 * s), 20 * s, muted, 0.75 * t_in, 1.0)
+
+    prism.fx_vignette(fb, 0.35)
+finish

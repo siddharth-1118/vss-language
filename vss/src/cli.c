@@ -16,12 +16,17 @@
 #include "platform.h"
 #include "version.h"
 #include "cli.h"
+#ifndef VSS_NO_SYSTEMS
 #include "systems/type_check.h"
 #include "systems/mir.h"
 #include "systems/mir_cfg.h"
 #include "systems/mir_builder.h"
 #include "systems/ownership.h"
 #include "systems/borrow.h"
+#ifndef VSS_NO_CRANELIFT
+#include "systems/backend.h"
+#endif
+#endif
 #include "lexer.h"
 #include "parser.h"
 #include "compiler.h"
@@ -31,6 +36,9 @@
 #include "explorer.h"
 #include "json.h"
 #include "pqc.h"
+#include "durable.h"
+#include "recovery.h"
+#include "run_store.h"
 
 // Levenshtein distance helper
 static int min3(int a, int b, int c) {
@@ -211,10 +219,6 @@ static int run_file(const char *path) {
         // Run pre-compiled bytecode file
         if (fread(magic, 1, 4, f) == 4) { // discard magic
             main_func = vss_deserialize_function(f);
-            if (main_func && !main_func->source_path && path) {
-                main_func->source_path = malloc(strlen(path) + 1);
-                if (main_func->source_path) strcpy(main_func->source_path, path);
-            }
         }
         fclose(f);
     } else {
@@ -240,7 +244,22 @@ static int run_file(const char *path) {
             return 1;
         }
 
+        if (vss_durable_has_job(ast)) {
+            int d_rc = vss_recovery_run_new(path, source, ast, false);
+            vss_block_free(ast);
+            free(source);
+            vss_current_source = NULL;
+            return d_rc;
+        }
+
         if (vss_sys_source_has_systems_profile(source)) {
+#ifdef VSS_NO_SYSTEMS
+            fprintf(stderr, "\033[1;31mError:\033[0m 'profile systems' is not enabled in this build (built with VSS_NO_SYSTEMS).\n");
+            vss_block_free(ast);
+            free(source);
+            vss_current_source = NULL;
+            return 1;
+#else
             VSS_SysTypeChecker tc;
             vss_sys_checker_init(&tc, source);
             bool sys_ok = vss_sys_check_program(&tc, ast);
@@ -264,6 +283,7 @@ static int run_file(const char *path) {
                 return 1;
             }
             vss_sys_checker_free(&tc);
+#endif
         }
         
         if (!vss_semantic_analyze(ast)) {
@@ -273,7 +293,7 @@ static int run_file(const char *path) {
             return 1;
         }
         
-        main_func = vss_compile_program_with_path(ast, path);
+        main_func = vss_compile_program(ast);
         vss_block_free(ast);
         free(source);
         vss_current_source = NULL;
@@ -676,7 +696,7 @@ static int build_file_ex(const char *path, const char *out_override, bool releas
         return 1;
     }
 
-    VSS_ObjFunction *main_func = vss_compile_program_with_path(ast, path);
+    VSS_ObjFunction *main_func = vss_compile_program(ast);
     vss_block_free(ast);
     free(source);
     vss_current_source = NULL;
@@ -1341,7 +1361,12 @@ static int doctor_check(void) {
         "Linux"
 #endif
     );
-    printf("  Binary Path: %s\n", "Available globally via PATH");
+    char exe_dir[384] = {0};
+    if (vss_get_exe_dir(exe_dir, sizeof(exe_dir))) {
+        printf("  Executable Dir: %s\n", exe_dir);
+    } else {
+        printf("  Executable Dir: (unresolved)\n");
+    }
     
     // Check if gcc is available
     int gcc_avail = vss_execute_cmd(
@@ -1366,6 +1391,18 @@ static int doctor_check(void) {
         free(home);
     }
     
+    VssDurableDiagnostics ddiag;
+    vss_run_store_probe_diagnostics(&ddiag);
+    printf("  SQLite Availability:     %s\n", ddiag.sqlite_available ? "Available" : "Unavailable");
+    printf("  SQLite Version:          %s\n", ddiag.sqlite_version);
+    printf("  SQLite Backend Type:     %s\n", ddiag.backend_type);
+    printf("  Durable Runtime:         %s\n", ddiag.durable_available ? "Available" : "Unavailable");
+    printf("  Durable State Directory: %s\n", ddiag.state_dir);
+    printf("  Checkpoint Schema:       v%d\n", ddiag.checkpoint_format_version);
+    if (!ddiag.sqlite_available && ddiag.error_msg[0]) {
+        printf("  SQLite Error:            %s\n", ddiag.error_msg);
+    }
+
     printf("\033[1;32mDiagnostics Complete. All system parameters nominal.\033[0m\n");
     return 0;
 }
@@ -1375,6 +1412,14 @@ static void print_version(void) {
     printf("  Version:  \033[1;32m%s\033[0m\n", VSS_VERSION_STRING);
     printf("  Build:    %s\n", VSS_BUILD_TYPE);
     printf("  Platform: %s\n", VSS_PLATFORM_NAME);
+    printf("  Features: VM"
+#ifndef VSS_NO_SYSTEMS
+           ", Systems"
+#ifndef VSS_NO_CRANELIFT
+           ", Cranelift"
+#endif
+#endif
+           "\n");
 }
 
 static void print_help(void) {
@@ -1386,6 +1431,12 @@ static void print_help(void) {
     printf("  vss repl                   Start an interactive VSS REPL session\n");
     printf("  vss lsp                    Start the VSS Language Server (stdio JSON-RPC)\n");
     printf("  vss build <file.vss>       Compile a source file into .vssc bytecode\n");
+    printf("  vss history [--json]       List durable execution runs\n");
+    printf("  vss inspect <id> [--json]  Inspect durable run details\n");
+    printf("  vss verify <id> [--json]   Verify durable run state and output files\n");
+    printf("  vss recovery-plan <id> [--json]  Show recovery plan without modifying state\n");
+    printf("  vss resume <id> [--json]   Resume an interrupted durable run\n");
+    printf("  vss target-info            Show native compilation target info\n");
     printf("  vss new <ProjectName>      Create a new VSS template project folder\n");
     printf("  vss init                   Initialize VSS in the current directory\n");
     printf("  vss test                   Run test suites in the current directory\n");
@@ -2262,10 +2313,67 @@ int vss_run_cli(int argc, char **argv) {
         return 0;
     }
 
+    if (strcmp(cmd, "history") == 0) {
+        bool json_mode = (argc >= 3 && strcmp(argv[2], "--json") == 0);
+        return vss_recovery_history(json_mode);
+    }
+
+    if (strcmp(cmd, "inspect") == 0 || strcmp(cmd, "verify") == 0 ||
+        strcmp(cmd, "recovery-plan") == 0 || strcmp(cmd, "resume") == 0) {
+        bool json_mode = false;
+        const char *run_id_arg = NULL;
+        for (int ai = 2; ai < argc; ai++) {
+            if (strcmp(argv[ai], "--json") == 0) json_mode = true;
+            else if (!run_id_arg) run_id_arg = argv[ai];
+        }
+        if (!run_id_arg) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing run ID. Usage: vss %s <run-id> [--json]\n", cmd);
+            return 1;
+        }
+        if (strcmp(cmd, "inspect") == 0) return vss_recovery_inspect(run_id_arg, json_mode);
+        if (strcmp(cmd, "verify") == 0) return vss_recovery_verify(run_id_arg, json_mode);
+        if (strcmp(cmd, "recovery-plan") == 0) return vss_recovery_plan(run_id_arg, json_mode);
+        return vss_recovery_resume(run_id_arg, json_mode);
+    }
+
     if (strcmp(cmd, "run") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss run [--profile|--watch] <file>\n");
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss run [--profile|--watch|--json] <file>\n");
             return 1;
+        }
+        if (strcmp(argv[2], "--json") == 0) {
+            if (argc < 4) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument after --json.\n");
+                return 1;
+            }
+            char target[1024];
+            if (!resolve_vss_target(argv[3], target, sizeof(target))) {
+                fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", argv[3]);
+                return 1;
+            }
+            char *source = read_file_text(target);
+            if (!source) {
+                fprintf(stderr, "\033[1;31mError:\033[0m Could not read file '%s'\n", target);
+                return 1;
+            }
+            vss_current_source = source;
+            VSS_Lexer lexer;
+            vss_lexer_init(&lexer, source);
+            VSS_Parser parser;
+            vss_parser_init(&parser, &lexer);
+            VSS_Block ast = vss_parse_program(&parser);
+            int d_rc = 1;
+            if (!parser.had_error) {
+                if (vss_durable_has_job(ast)) {
+                    d_rc = vss_recovery_run_new(target, source, ast, true);
+                } else {
+                    fprintf(stderr, "\033[1;31mError:\033[0m '--json' is currently supported for durable jobs.\n");
+                }
+            }
+            vss_block_free(ast);
+            free(source);
+            vss_current_source = NULL;
+            return d_rc;
         }
         if (strcmp(argv[2], "--watch") == 0 || strcmp(argv[2], "-w") == 0) {
             const char *raw_target = (argc >= 4) ? argv[3] : (vss_file_exists("server.vss") ? "server.vss" : "main.vss");
@@ -2335,6 +2443,10 @@ int vss_run_cli(int argc, char **argv) {
     }
 
     if (strcmp(cmd, "check-systems") == 0) {
+#ifdef VSS_NO_SYSTEMS
+        fprintf(stderr, "\033[1;31mError:\033[0m 'check-systems' is not enabled in this build (built with VSS_NO_SYSTEMS).\n");
+        return 1;
+#else
         if (argc < 3) {
             fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss check-systems [--dump-mir] <file.vss>\n");
             return 1;
@@ -2401,6 +2513,152 @@ int vss_run_cli(int argc, char **argv) {
         free(source);
         vss_current_source = NULL;
         return exit_code;
+#endif
+    }
+
+    if (strcmp(cmd, "target-info") == 0) {
+#if defined(VSS_NO_SYSTEMS) || defined(VSS_NO_CRANELIFT)
+        fprintf(stderr, "\033[1;31mError:\033[0m Cranelift native backend is not enabled in this build.\n");
+        return 1;
+#else
+        VSS_TargetConfig host;
+        vss_backend_detect_host_target(&host);
+        printf("VSS Native Backend Target Info\n");
+        printf("  Host triple:   %s\n", host.triple);
+        printf("  Pointer width: %u-bit\n", (unsigned)(host.pointer_size * 8));
+        printf("  Cranelift:     %s\n", vss_backend_cranelift_version());
+        return 0;
+#endif
+    }
+
+    if (strcmp(cmd, "compile-native") == 0) {
+#if defined(VSS_NO_SYSTEMS) || defined(VSS_NO_CRANELIFT)
+        fprintf(stderr, "\033[1;31mError:\033[0m 'compile-native' is not enabled in this build (Cranelift backend disabled).\n");
+        return 1;
+#else
+        const char *file_arg = NULL;
+        const char *out_arg = NULL;
+        const char *target_arg = "host";
+        const char *backend_arg = "cranelift";
+        bool verbose = false;
+        bool force = false;
+        bool timings = false;
+
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+                out_arg = argv[++i];
+            } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+                target_arg = argv[++i];
+            } else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+                backend_arg = argv[++i];
+            } else if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0) {
+                verbose = true;
+            } else if (strcmp(argv[i], "--force") == 0) {
+                force = true;
+            } else if (strcmp(argv[i], "--timings") == 0) {
+                timings = true;
+            } else if (argv[i][0] == '-') {
+                fprintf(stderr, "\033[1;31mError:\033[0m Unknown flag '%s'. Usage: vss compile-native <file.vss> [-o <out.obj>] [--target <triple>] [--backend cranelift] [--verbose] [--force]\n", argv[i]);
+                return 1;
+            } else {
+                file_arg = argv[i];
+            }
+        }
+
+        if (!file_arg) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Missing file argument. Usage: vss compile-native <file.vss> [-o <out.obj>] [--target <triple>] [--backend cranelift] [--verbose] [--force]\n");
+            return 1;
+        }
+
+        char target_path[1024];
+        if (!resolve_vss_target(file_arg, target_path, sizeof(target_path))) {
+            fprintf(stderr, "\033[1;31mError:\033[0m File not found: '%s'\n", file_arg);
+            return 1;
+        }
+
+        char default_out[1024];
+        if (!out_arg) {
+            snprintf(default_out, sizeof(default_out), "%s", target_path);
+            char *dot = strrchr(default_out, '.');
+            if (dot) *dot = '\0';
+#ifdef _WIN32
+            strncat(default_out, ".obj", sizeof(default_out) - strlen(default_out) - 1);
+#else
+            strncat(default_out, ".o", sizeof(default_out) - strlen(default_out) - 1);
+#endif
+            out_arg = default_out;
+        }
+
+        char *source = read_file_text(target_path);
+        if (!source) {
+            fprintf(stderr, "\033[1;31mError:\033[0m Could not read file '%s'\n", target_path);
+            return 1;
+        }
+        double t0 = vss_time_ms();
+        vss_current_source = source;
+        VSS_Lexer lexer;
+        vss_lexer_init(&lexer, source);
+        VSS_Parser parser;
+        vss_parser_init(&parser, &lexer);
+        VSS_Block ast = vss_parse_program(&parser);
+
+        int exit_code = 0;
+        if (parser.had_error) {
+            exit_code = 1;
+        } else {
+            VSS_SysTypeChecker tc;
+            vss_sys_checker_init(&tc, source);
+            VSS_BackendCompileOptions opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.backend_name = backend_arg;
+            opts.output_path = out_arg;
+            opts.verbose = verbose;
+            opts.overwrite = force;
+
+            if (!vss_backend_parse_target(target_arg, &opts.target, &tc.diags)) {
+                vss_type_diag_print_all(&tc.diags);
+                exit_code = 1;
+            } else if (!vss_sys_check_program(&tc, ast)) {
+                vss_type_diag_print_all(&tc.diags);
+                exit_code = 1;
+            } else {
+                double t_fe = vss_time_ms();
+                VSS_MirProgram mir_prog;
+                if (!vss_mir_lower_program(&tc, ast, &mir_prog)) {
+                    vss_type_diag_print_all(&tc.diags);
+                    exit_code = 1;
+                } else if (!vss_ownership_analyze_program(&mir_prog, &tc.diags)) {
+                    vss_type_diag_print_all(&tc.diags);
+                    exit_code = 1;
+                } else if (!vss_borrow_check_program(&mir_prog, &tc.diags)) {
+                    vss_type_diag_print_all(&tc.diags);
+                    exit_code = 1;
+                } else {
+                    double t_mir = vss_time_ms();
+                    if (!vss_backend_compile_program(&mir_prog, &tc, &opts)) {
+                        vss_type_diag_print_all(&tc.diags);
+                        exit_code = 1;
+                    } else {
+                        double t_be = vss_time_ms();
+                        if (timings) {
+                            printf("TIMINGS frontend_ms=%.3f mir_safety_ms=%.3f codegen_emit_ms=%.3f\n",
+                                   t_fe - t0, t_mir - t_fe, t_be - t_mir);
+                        }
+                        if (verbose) {
+                            printf("Emitted native object '%s' for target '%s' via '%s'\n",
+                                   out_arg, opts.target.triple, backend_arg);
+                        }
+                    }
+                }
+                vss_mir_program_free(&mir_prog);
+            }
+            vss_sys_checker_free(&tc);
+        }
+        vss_block_free(ast);
+        free(source);
+        vss_current_source = NULL;
+        return exit_code;
+#endif
     }
 
     if (strcmp(cmd, "build") == 0) {
@@ -2646,8 +2904,8 @@ int vss_run_cli(int argc, char **argv) {
 
     // ── Priority 3: Unknown command with typo suggestions ────────────────────
     const char *commands[] = {
-        "run", "repl", "lsp", "build", "new", "init", "test", "format", "lint",
-        "hdl", "docs", "doctor", "clean", "package", "update", "help", "version"
+        "run", "history", "inspect", "verify", "recovery-plan", "resume", "repl", "lsp", "build", "new", "init", "test", "format", "lint",
+        "hdl", "docs", "doctor", "clean", "package", "target-info", "check-systems", "compile-native", "update", "help", "version"
     };
     int num_commands = (int)(sizeof(commands) / sizeof(char *));
     const char *suggestion = NULL;

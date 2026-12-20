@@ -1,0 +1,92 @@
+note 2-Second 1080x1920 30FPS Rendering Proof in Pure VSS + Prism
+
+grab "packages/prism"
+grab "packages/filesystem"
+
+task pad4 needs n
+    make s becomes "" + __math_floor(n)
+    during __string_length(s) below 4
+        s becomes "0" + s
+    finish
+    send s
+finish
+
+task ease_out_cubic needs t
+    make inv becomes 1 - t
+    send 1 - (inv * inv * inv)
+finish
+
+make w becomes 1080
+make h becomes 1920
+make fps becomes 30
+make total_frames becomes 60
+
+filesystem.create_directory("examples/flagship/vss_launch_film/output")
+filesystem.create_directory("examples/flagship/vss_launch_film/output/proof_frames")
+
+make font_display becomes prism.Font("examples/flagship/vss_launch_film/assets/fonts/Poppins-Bold.ttf")
+make font_mono becomes prism.Font("examples/flagship/vss_launch_film/assets/fonts/JetBrainsMono-Regular.ttf")
+make logo_raw becomes prism.load_image("assets/logo.jpg")
+make logo_sm becomes prism.resize_frame_fast(logo_raw, 180, 180)
+
+note Pre-render static background buffer once for buffer reuse
+make bg_cache becomes prism.FrameBuffer(w, h)
+bg_cache.draw_gradient(3, 5, 9, 7, 13, 24)
+make gx becomes 0
+during gx below w
+    bg_cache.draw_line_aa(gx, 0, gx, h, 1, 20, 35, 55, 0.25)
+    gx becomes gx + 120
+finish
+make gy becomes 0
+during gy below h
+    bg_cache.draw_line_aa(0, gy, w, gy, 1, 20, 35, 55, 0.25)
+    gy becomes gy + 120
+finish
+bg_cache.radial_glow(540, 760, 520, 0, 217, 255, 0.14)
+
+note Reuse single frame buffer across all 60 frames
+make fb becomes prism.FrameBuffer(w, h)
+make t0 becomes __time_ms()
+
+make fi becomes 0
+during fi below total_frames
+    make t becomes fi / (total_frames - 1)
+    make e becomes ease_out_cubic(t)
+    fb.copy_from(bg_cache)
+
+    note Card + Progress bar
+    fb.fill_rounded_rect(100, 680, 880, 520, 28, 16, 24, 38, 0.92)
+    fb.stroke_rounded_rect(100, 680, 880, 520, 28, 2, 0, 217, 255, 0.55)
+    fb.blit(logo_sm, 450, 420, e)
+
+    make title_y becomes 820 + ((1 - e) * 40)
+    font_display.draw(fb, "VSS", 445, title_y, 96, 248, 250, 252, e, 4)
+    font_mono.draw(fb, "BUILT TO RESUME.", 310, 920, 42, 0, 217, 255, e, 2)
+
+    note Progress bar
+    fb.fill_rounded_rect(180, 1030, 720, 28, 14, 7, 13, 24, 1.0)
+    make bar_w becomes 720 * e
+    when bar_w above 20
+        fb.fill_rounded_rect(180, 1030, bar_w, 28, 14, 0, 217, 255, 1.0)
+    finish
+
+    make pct becomes __math_floor(e * 100)
+    font_mono.draw(fb, "PROOF RENDER: " + pct + "%", 340, 1110, 32, 148, 163, 184, 1.0, 1)
+
+    prism.fx_vignette(fb, 0.35)
+    make out_path becomes "examples/flagship/vss_launch_film/output/proof_frames/frame_" + pad4(fi) + ".bmp"
+    prism.encode_bmp(fb, out_path)
+    fi becomes fi + 1
+finish
+
+make t1 becomes __time_ms()
+make elapsed_ms becomes t1 - t0
+say "Rendered " + total_frames + " frames (1080x1920) in " + elapsed_ms + " ms"
+
+note Audio proof (2s 48kHz stereo)
+make audio becomes prism.AudioBuffer(2.0, 48000)
+audio.add_tone(0.0, 2.0, 55, 55, 0.25, 0.25, 0, 0.1, 0.4)
+audio.add_tone(0.2, 0.6, 220, 440, 0.35, 0.35, 1, 0.02, 0.3)
+audio.add_echo(0.18, 0.3)
+audio.export_wav("examples/flagship/vss_launch_film/output/proof_audio.wav", 0.89)
+say "PROOF_COMPLETE"

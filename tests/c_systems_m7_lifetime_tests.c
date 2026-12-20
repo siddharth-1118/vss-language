@@ -434,11 +434,206 @@ static void test_reborrowing_and_large_loan_bitset(void) {
     printf("[PASS] M7 Reborrowing & >64 dynamic loan bitset: transitive provenance, E0310/E0314, 80-loan test\n");
 }
 
+static bool mir_fn_has_drop_before_goto_target(const VSS_MirFunction *fn, VSS_MirBlockId target_bb) {
+    for (size_t b = 0; b < fn->block_count; b++) {
+        const VSS_MirBasicBlock *bb = &fn->blocks[b];
+        if (bb->terminator.kind == VSS_MIR_TERM_GOTO && bb->terminator.as.goto_term.target == target_bb) {
+            for (size_t s = 0; s < bb->stmt_count; s++) {
+                if (bb->stmts[s].kind == VSS_MIR_STMT_DROP) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void test_m7_1_soundness_remediation(void) {
+    VSS_SysTypeChecker tc;
+    VSS_MirProgram prog;
+
+    /* 1. Phase 2: Move edit ref r1 -> r2, write *r1 -> E0301 */
+    const char *moved_edit_write =
+        "profile systems\n"
+        "make x: i64 = 10\n"
+        "make r1: edit i64 = edit x\n"
+        "make r2: edit i64 = r1\n"
+        "*r1 = 20\n"
+        "*r2 = 30\n";
+    assert(!run_m7_pipeline(moved_edit_write, &tc, &prog));
+    assert(vss_type_diag_has_code(&tc.diags, "E0301"));
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 2. Move edit ref r1 -> r2, write *r2 -> VALID */
+    const char *moved_edit_dst_ok =
+        "profile systems\n"
+        "make x: i64 = 10\n"
+        "make r1: edit i64 = edit x\n"
+        "make r2: edit i64 = r1\n"
+        "*r2 = 30\n";
+    bool ok2 = run_m7_pipeline(moved_edit_dst_ok, &tc, &prog);
+    if (!ok2) vss_type_diag_print_all(&tc.diags);
+    assert(ok2);
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 3. Multi-hop move r1 -> r2 -> r3, write *r2 -> E0301; write *r3 -> VALID */
+    const char *multi_hop_bad =
+        "profile systems\n"
+        "make x: i64 = 10\n"
+        "make r1: edit i64 = edit x\n"
+        "make r2: edit i64 = r1\n"
+        "make r3: edit i64 = r2\n"
+        "*r2 = 15\n"
+        "*r3 = 40\n";
+    assert(!run_m7_pipeline(multi_hop_bad, &tc, &prog));
+    assert(vss_type_diag_has_code(&tc.diags, "E0301"));
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 4. Branch-dependent move (maybe-moved) then *r1 = 20 -> E0301 */
+    const char *maybe_moved_write =
+        "profile systems\n"
+        "make x: i64 = 10\n"
+        "make flag: Bool = yes\n"
+        "make r1: edit i64 = edit x\n"
+        "when flag\n"
+        "    make r2: edit i64 = r1\n"
+        "    *r2 = 25\n"
+        "finish\n"
+        "*r1 = 20\n";
+    assert(!run_m7_pipeline(maybe_moved_write, &tc, &prog));
+    assert(vss_type_diag_has_code(&tc.diags, "E0301"));
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 5. Reassignment to moved reference r1 = edit y; *r1 = 50 -> VALID */
+    const char *reinit_moved_ref =
+        "profile systems\n"
+        "make x: i64 = 10\n"
+        "make y: i64 = 20\n"
+        "make r1: edit i64 = edit x\n"
+        "make r2: edit i64 = r1\n"
+        "r1 = edit y\n"
+        "*r1 = 50\n"
+        "*r2 = 60\n";
+    bool ok5 = run_m7_pipeline(reinit_moved_ref, &tc, &prog);
+    if (!ok5) vss_type_diag_print_all(&tc.diags);
+    assert(ok5);
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 6. Phase 3: Direct MIR field-projected ref assignment (holder.r1 = view x; holder.r2 = view y; x = 2) -> E0314 */
+    {
+        VSS_TypeArena arena;
+        vss_type_arena_init(&arena);
+        VSS_TypeDiagList diags;
+        vss_type_diag_init(&diags, "");
+        VSS_MirFunction *fn = vss_mir_function_new("proj_prov_test", arena.t_unit, 1, 1);
+        VSS_MirLocalId x = vss_mir_add_local(fn, "x", arena.t_i64, true, true, false, 0, 1, 1);
+        VSS_MirLocalId y = vss_mir_add_local(fn, "y", arena.t_i64, true, true, false, 0, 1, 1);
+        VSS_MirLocalId h = vss_mir_add_local(fn, "h", arena.t_i64, true, true, false, 0, 2, 1);
+        VSS_MirBlockId bb = vss_mir_add_block(fn, 1, 1);
+
+        VSS_MirStmt s1; memset(&s1, 0, sizeof(s1));
+        s1.kind = VSS_MIR_STMT_ASSIGN; s1.line = 2; s1.col = 1;
+        s1.as.assign.dest = vss_mir_place_local(h);
+        vss_mir_place_add_field(&s1.as.assign.dest, "r1", 0);
+        s1.as.assign.rvalue.kind = VSS_MIR_RVAL_REF;
+        s1.as.assign.rvalue.as.ref.is_mut = false;
+        s1.as.assign.rvalue.as.ref.place = vss_mir_place_local(x);
+        vss_mir_block_append_stmt(&fn->blocks[bb], s1);
+
+        VSS_MirStmt s2; memset(&s2, 0, sizeof(s2));
+        s2.kind = VSS_MIR_STMT_ASSIGN; s2.line = 3; s2.col = 1;
+        s2.as.assign.dest = vss_mir_place_local(h);
+        vss_mir_place_add_field(&s2.as.assign.dest, "r2", 1);
+        s2.as.assign.rvalue.kind = VSS_MIR_RVAL_REF;
+        s2.as.assign.rvalue.as.ref.is_mut = false;
+        s2.as.assign.rvalue.as.ref.place = vss_mir_place_local(y);
+        vss_mir_block_append_stmt(&fn->blocks[bb], s2);
+
+        VSS_MirStmt s3; memset(&s3, 0, sizeof(s3));
+        s3.kind = VSS_MIR_STMT_ASSIGN; s3.line = 4; s3.col = 1;
+        s3.as.assign.dest = vss_mir_place_local(x);
+        s3.as.assign.rvalue.kind = VSS_MIR_RVAL_USE;
+        s3.as.assign.rvalue.as.use = vss_mir_op_const_int(arena.t_i64, 99);
+        vss_mir_block_append_stmt(&fn->blocks[bb], s3);
+
+        VSS_MirStmt s4; memset(&s4, 0, sizeof(s4));
+        s4.kind = VSS_MIR_STMT_ASSIGN; s4.line = 5; s4.col = 1;
+        s4.as.assign.dest = vss_mir_place_local(y);
+        s4.as.assign.rvalue.kind = VSS_MIR_RVAL_USE;
+        s4.as.assign.rvalue.as.use = vss_mir_op_copy_or_move(vss_mir_place_local(h), arena.t_i64);
+        vss_mir_block_append_stmt(&fn->blocks[bb], s4);
+
+        VSS_MirTerminator rt; memset(&rt, 0, sizeof(rt));
+        rt.kind = VSS_MIR_TERM_RETURN;
+        vss_mir_block_set_terminator(&fn->blocks[bb], rt);
+
+        assert(!vss_borrow_check_function(fn, &diags));
+        assert(vss_type_diag_has_code(&diags, "E0314"));
+        vss_mir_function_free(fn);
+        vss_type_diag_free(&diags);
+        vss_type_arena_free(&arena);
+    }
+
+    /* 7. Phase 4: leave & skip emit scope drops in MIR */
+    const char *leave_skip_drops =
+        "profile systems\n"
+        "make i: i64 = 0\n"
+        "during i below 4\n"
+        "    make s1: Text = \"a\"\n"
+        "    when i same_as 1\n"
+        "        make s2: Text = \"b\"\n"
+        "        i = i + 1\n"
+        "        skip\n"
+        "    finish\n"
+        "    when i same_as 2\n"
+        "        leave\n"
+        "    finish\n"
+        "    i = i + 1\n"
+        "finish\n";
+    bool ok7 = run_m7_pipeline(leave_skip_drops, &tc, &prog);
+    if (!ok7) vss_type_diag_print_all(&tc.diags);
+    assert(ok7);
+    assert(prog.func_count >= 1);
+    assert(mir_fn_has_drop_before_goto_target(prog.functions[0], 1)); /* skip -> header bb1 */
+    assert(mir_fn_has_drop_before_goto_target(prog.functions[0], 3)); /* leave -> exit bb3 */
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    /* 8. Phase 5: view Text read via say *r -> VALID; multiple reads -> VALID; mut while borrowed -> E0314 */
+    const char *view_text_ok =
+        "profile systems\n"
+        "make s: Text = \"hello\"\n"
+        "make r: view Text = view s\n"
+        "say *r\n"
+        "say *r\n";
+    bool ok8 = run_m7_pipeline(view_text_ok, &tc, &prog);
+    if (!ok8) vss_type_diag_print_all(&tc.diags);
+    assert(ok8);
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    const char *view_text_move_bad =
+        "profile systems\n"
+        "make s: Text = \"hello\"\n"
+        "make r: view Text = view s\n"
+        "make t: Text = *r\n";
+    assert(!run_m7_pipeline(view_text_move_bad, &tc, &prog));
+    assert(vss_type_diag_has_code(&tc.diags, "E0312"));
+    vss_mir_program_free(&prog);
+    vss_sys_checker_free(&tc);
+
+    printf("[PASS] M7.1 Soundness remediation: moved edit ref, proj provenance, leave/skip drops, view Text reads\n");
+}
+
 int main(void) {
     test_nll_early_expiration_and_cfg();
     test_explicit_lifetimes_and_outlives();
     test_dropck_and_struct_lifetimes();
     test_reborrowing_and_large_loan_bitset();
-    printf("\nAll M7 Lifetime Analysis, NLL, Explicit 'a, & Drop-Check tests PASSED.\n");
+    test_m7_1_soundness_remediation();
+    printf("\nAll M7 Lifetime Analysis, NLL, Explicit 'a, Drop-Check & M7.1 Remediation tests PASSED.\n");
     return 0;
 }

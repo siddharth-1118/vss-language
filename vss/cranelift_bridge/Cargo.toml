@@ -1,0 +1,15 @@
+[package]
+name = "vss_cranelift_bridge"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "vss_cranelift_bridge"
+crate-type = ["staticlib"]
+
+[dependencies]
+cranelift-codegen = "0.138.1"
+cranelift-frontend = "0.138.1"
+cranelift-module = "0.138.1"
+cranelift-object = "0.138.1"
+target-lexicon = "0.13"

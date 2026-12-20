@@ -1,0 +1,46 @@
+note VSS Launch Film: Deterministic Atmospheric Grid & Subtle Particles
+
+task build_bg_cache needs layout, pal, accent_col
+    make w becomes layout field "w"
+    make h becomes layout field "h"
+    make bg becomes prism.FrameBuffer(w, h)
+    make c_top becomes pal field "bg_black"
+    make c_bot becomes pal field "bg_navy"
+    bg.draw_gradient(c_top item 0, c_top item 1, c_top item 2, c_bot item 0, c_bot item 1, c_bot item 2)
+
+    make step becomes __math_floor(120 * (layout field "scale"))
+    when step below 60
+        step becomes 60
+    finish
+
+    make gx becomes 0
+    during gx below w
+        bg.draw_line_aa(gx, 0, gx, h, 1.0, 24, 38, 58, 0.24)
+        gx becomes gx + step
+    finish
+    make gy becomes 0
+    during gy below h
+        bg.draw_line_aa(0, gy, w, gy, 1.0, 24, 38, 58, 0.24)
+        gy becomes gy + step
+    finish
+
+    bg.radial_glow(layout field "cx", layout field "cy", w * 0.65, accent_col item 0, accent_col item 1, accent_col item 2, 0.11)
+    send bg
+finish
+
+task draw_subtle_nodes needs fb, layout, time_sec, col, alpha becomes 0.45
+    when alpha below 0.02
+        send empty
+    finish
+    make w becomes layout field "w"
+    make h becomes layout field "h"
+    make i becomes 0
+    during i below 14
+        make seed becomes (i * 73) + 19
+        make px becomes ((seed * 197) % w) + (__math_sin(time_sec * 0.8 + i) * 18)
+        make py becomes ((seed * 313) % h) + (__math_cos(time_sec * 0.6 + i * 1.3) * 18)
+        make r becomes 2.2 + ((i % 3) * 1.1)
+        fb.fill_circle_alpha(px, py, r, col item 0, col item 1, col item 2, alpha * (0.4 + 0.4 * __math_sin(time_sec * 1.5 + i)))
+        i becomes i + 1
+    finish
+finish

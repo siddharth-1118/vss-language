@@ -1,3 +1,6 @@
 note Test read file
 make content becomes read "user_data/pages/system_style.css"
 say "Read style length: " + (size of content)
+when (size of content) at_most 0
+    raise "Expected non-empty user_data/pages/system_style.css"
+finish

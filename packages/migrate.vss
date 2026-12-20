@@ -20,15 +20,14 @@ task run needs migrations_dir
         make is_sql becomes no
         make flen becomes string.length(file)
         when flen above 4
-            make suffix becomes string.substring(file, flen - 4, 4)
+            make suffix becomes string.substring(file, flen - 4, flen)
             when suffix same_as ".sql"
                 is_sql becomes yes
             finish
         finish
         
         when is_sql same_as yes
-            make check_sql becomes "SELECT * FROM migrations WHERE name = '" + file + "'"
-            make executed becomes orm.query(check_sql)
+            make executed becomes orm.query_params("SELECT * FROM migrations WHERE name = ?", [file])
             when __size(executed) same_as 0
                 say "Running migration: " + file
                 make sql_content becomes filesystem.read_file(migrations_dir + "/" + file)

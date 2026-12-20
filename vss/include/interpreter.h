@@ -23,6 +23,5 @@ typedef struct {
 
 VSS_FlowResult vss_interpret(VSS_Block block, VSS_Env *env);
 void vss_register_builtins(VSS_Env *env);
-bool vss_lookup_builtin_method(VSS_Value receiver, const char *name, VSS_Value *out_bound);
 
 #endif

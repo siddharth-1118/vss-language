@@ -19,7 +19,7 @@ task parse
         finish
         
         when is_flag same_as yes
-            make raw_flag becomes string.substring(arg, 2, arg_len + -2)
+            make raw_flag becomes string.substring(arg, 2, arg_len)
             make parts becomes string.split(raw_flag, "=")
             make num_parts becomes __size(parts)
             when num_parts at_least 2

@@ -1,0 +1,1358 @@
+note VSS Hardware & HDL Package (packages/hdl.vss)
+note Supports Verilog (IEEE 1364-2001), SystemVerilog (IEEE 1800-2017), and VHDL (IEEE 1076-2008)
+note Includes cycle-accurate RTL simulation and IEEE 1364 VCD waveform export.
+
+note ============================================================================
+note 1. Bitwise & Hardware Width Primitives
+note ============================================================================
+
+task _str needs v
+    send "" + v
+finish
+
+task mask needs width
+    when width at_most 0
+        send 0
+    finish
+    when width at_least 32
+        send 4294967295
+    finish
+    send __bit_shl(1, width) - 1
+finish
+
+task bit_and needs a, b
+    send __bit_and(a, b)
+finish
+
+task bit_or needs a, b
+    send __bit_or(a, b)
+finish
+
+task bit_xor needs a, b
+    send __bit_xor(a, b)
+finish
+
+task bit_shl needs a, shift
+    send __bit_shl(a, shift)
+finish
+
+task bit_shr needs a, shift
+    send __bit_shr(a, shift)
+finish
+
+task bit_not needs a, width becomes 32
+    send __bit_not(a, width)
+finish
+
+task bit_slice needs val, msb, lsb
+    send __bit_slice(val, msb, lsb)
+finish
+
+task bit_popcount needs val
+    send __bit_popcount(val)
+finish
+
+task bit_concat needs hi_val, lo_val, lo_width
+    make shifted becomes __bit_shl(hi_val, lo_width)
+    make lo_masked becomes __bit_and(lo_val, mask(lo_width))
+    send __bit_or(shifted, lo_masked)
+finish
+
+task to_bin needs val, width becomes 8
+    make out becomes ""
+    make i becomes width - 1
+    during i at_least 0
+        make b becomes __bit_and(__bit_shr(val, i), 1)
+        when b same_as 1
+            out becomes out + "1"
+        otherwise
+            out becomes out + "0"
+        finish
+        i becomes i - 1
+    finish
+    send out
+finish
+
+task to_hex needs val, width becomes 8
+    make nibbles becomes (width + 3) / 4
+    make n_int becomes 0
+    during (n_int + 1) at_most nibbles
+        n_int becomes n_int + 1
+    finish
+    when n_int below 1
+        n_int becomes 1
+    finish
+    make hex_chars becomes "0123456789ABCDEF"
+    make out becomes ""
+    make i becomes n_int - 1
+    during i at_least 0
+        make nib becomes __bit_and(__bit_shr(val, i * 4), 15)
+        out becomes out + (hex_chars item nib)
+        i becomes i - 1
+    finish
+    send out
+finish
+
+task to_signed needs val, width becomes 8
+    make m becomes mask(width)
+    make v becomes __bit_and(val, m)
+    make sign_bit becomes __bit_shl(1, width - 1)
+    when __bit_and(v, sign_bit) not_same_as 0
+        send v - (m + 1)
+    finish
+    send v
+finish
+
+note ============================================================================
+note 2. Target-Neutral RTL Expression & Statement Builders
+note ============================================================================
+
+task expr_raw needs verilog_expr, sv_expr, vhdl_expr
+    make e becomes map []
+    set e field "kind" becomes "raw"
+    set e field "v" becomes verilog_expr
+    set e field "sv" becomes sv_expr
+    set e field "vhdl" becomes vhdl_expr
+    send e
+finish
+
+task lit needs val, width becomes 1
+    make e becomes map []
+    set e field "kind" becomes "lit"
+    set e field "val" becomes val
+    set e field "width" becomes width
+    send e
+finish
+
+task cond_eq needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "eq"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task cond_neq needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "neq"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task cond_and needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "cand"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task cond_or needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "cor"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_add needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "add"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_sub needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "sub"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_and needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "band"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_or needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "bor"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_xor needs lhs, rhs
+    make e becomes map []
+    set e field "kind" becomes "binop"
+    set e field "op" becomes "bxor"
+    set e field "lhs" becomes lhs
+    set e field "rhs" becomes rhs
+    send e
+finish
+
+task expr_not needs operand
+    make e becomes map []
+    set e field "kind" becomes "unop"
+    set e field "op" becomes "bnot"
+    set e field "operand" becomes operand
+    send e
+finish
+
+task stmt_assign needs target, value_expr
+    make s becomes map []
+    set s field "kind" becomes "assign"
+    set s field "target" becomes target
+    set s field "expr" becomes value_expr
+    send s
+finish
+
+task stmt_if needs cond, then_stmts, else_stmts becomes []
+    make s becomes map []
+    set s field "kind" becomes "if"
+    set s field "cond" becomes cond
+    set s field "then" becomes then_stmts
+    set s field "else" becomes else_stmts
+    send s
+finish
+
+task case_branch needs match_expr, stmts
+    make b becomes map []
+    set b field "match" becomes match_expr
+    set b field "stmts" becomes stmts
+    send b
+finish
+
+task stmt_case needs sel, branches, default_stmts becomes []
+    make s becomes map []
+    set s field "kind" becomes "case"
+    set s field "sel" becomes sel
+    set s field "branches" becomes branches
+    set s field "default" becomes default_stmts
+    send s
+finish
+
+task stmt_comment needs text
+    make s becomes map []
+    set s field "kind" becomes "comment"
+    set s field "text" becomes text
+    send s
+finish
+
+note ============================================================================
+note 3. Internal Expression & Statement Renderers
+note ============================================================================
+
+task _render_expr needs expr, lang
+    when __type(expr) same_as "string"
+        send expr
+    finish
+    when __type(expr) same_as "number"
+        send _str(expr)
+    finish
+    when __type(expr) not_same_as "map"
+        send _str(expr)
+    finish
+
+    make kind becomes expr field "kind"
+    when kind same_as "raw"
+        when lang same_as "verilog"
+            send expr field "v"
+        orwhen lang same_as "sv"
+            send expr field "sv"
+        otherwise
+            send expr field "vhdl"
+        finish
+    finish
+
+    when kind same_as "lit"
+        make val becomes expr field "val"
+        make width becomes expr field "width"
+        when lang same_as "vhdl"
+            when width same_as 1
+                when val same_as 0
+                    send "'0'"
+                otherwise
+                    send "'1'"
+                finish
+            finish
+            send "\"" + to_bin(val, width) + "\""
+        otherwise
+            send _str(width) + "'d" + _str(val)
+        finish
+    finish
+
+    when kind same_as "unop"
+        make op becomes expr field "op"
+        make inner becomes _render_expr(expr field "operand", lang)
+        when op same_as "bnot"
+            when lang same_as "vhdl"
+                send "(not " + inner + ")"
+            otherwise
+                send "(~" + inner + ")"
+            finish
+        finish
+        send inner
+    finish
+
+    when kind same_as "binop"
+        make op becomes expr field "op"
+        make l becomes _render_expr(expr field "lhs", lang)
+        make r becomes _render_expr(expr field "rhs", lang)
+        when op same_as "eq"
+            when lang same_as "vhdl"
+                send "(" + l + " = " + r + ")"
+            otherwise
+                send "(" + l + " == " + r + ")"
+            finish
+        orwhen op same_as "neq"
+            when lang same_as "vhdl"
+                send "(" + l + " /= " + r + ")"
+            otherwise
+                send "(" + l + " != " + r + ")"
+            finish
+        orwhen op same_as "cand"
+            when lang same_as "vhdl"
+                send "(" + l + " and " + r + ")"
+            otherwise
+                send "(" + l + " && " + r + ")"
+            finish
+        orwhen op same_as "cor"
+            when lang same_as "vhdl"
+                send "(" + l + " or " + r + ")"
+            otherwise
+                send "(" + l + " || " + r + ")"
+            finish
+        orwhen op same_as "band"
+            when lang same_as "vhdl"
+                send "(" + l + " and " + r + ")"
+            otherwise
+                send "(" + l + " & " + r + ")"
+            finish
+        orwhen op same_as "bor"
+            when lang same_as "vhdl"
+                send "(" + l + " or " + r + ")"
+            otherwise
+                send "(" + l + " | " + r + ")"
+            finish
+        orwhen op same_as "bxor"
+            when lang same_as "vhdl"
+                send "(" + l + " xor " + r + ")"
+            otherwise
+                send "(" + l + " ^ " + r + ")"
+            finish
+        orwhen op same_as "add"
+            when lang same_as "vhdl"
+                send "std_logic_vector(unsigned(" + l + ") + unsigned(" + r + "))"
+            otherwise
+                send "(" + l + " + " + r + ")"
+            finish
+        orwhen op same_as "sub"
+            when lang same_as "vhdl"
+                send "std_logic_vector(unsigned(" + l + ") - unsigned(" + r + "))"
+            otherwise
+                send "(" + l + " - " + r + ")"
+            finish
+        finish
+    finish
+
+    send ""
+finish
+
+task _indent needs level
+    make out becomes ""
+    make i becomes 0
+    during i below level
+        out becomes out + "    "
+        i becomes i + 1
+    finish
+    send out
+finish
+
+task _render_stmts needs stmts, lang, indent_lvl, is_seq
+    make out becomes ""
+    make pad becomes _indent(indent_lvl)
+    repeat each s in stmts
+        make kind becomes s field "kind"
+        when kind same_as "comment"
+            when lang same_as "vhdl"
+                out becomes out + pad + "-- " + (s field "text") + "\n"
+            otherwise
+                out becomes out + pad + "// " + (s field "text") + "\n"
+            finish
+        orwhen kind same_as "assign"
+            make tgt becomes s field "target"
+            make rhs becomes _render_expr(s field "expr", lang)
+            when lang same_as "vhdl"
+                out becomes out + pad + tgt + " <= " + rhs + ";\n"
+            otherwise
+                when is_seq same_as yes
+                    out becomes out + pad + tgt + " <= " + rhs + ";\n"
+                otherwise
+                    out becomes out + pad + tgt + " = " + rhs + ";\n"
+                finish
+            finish
+        orwhen kind same_as "if"
+            make cond_str becomes _render_expr(s field "cond", lang)
+            make then_list becomes s field "then"
+            make else_list becomes s field "else"
+            when lang same_as "vhdl"
+                out becomes out + pad + "if " + cond_str + " then\n"
+                out becomes out + _render_stmts(then_list, lang, indent_lvl + 1, is_seq)
+                when __size(else_list) above 0
+                    out becomes out + pad + "else\n"
+                    out becomes out + _render_stmts(else_list, lang, indent_lvl + 1, is_seq)
+                finish
+                out becomes out + pad + "end if;\n"
+            otherwise
+                out becomes out + pad + "if (" + cond_str + ") begin\n"
+                out becomes out + _render_stmts(then_list, lang, indent_lvl + 1, is_seq)
+                when __size(else_list) above 0
+                    out becomes out + pad + "end else begin\n"
+                    out becomes out + _render_stmts(else_list, lang, indent_lvl + 1, is_seq)
+                finish
+                out becomes out + pad + "end\n"
+            finish
+        orwhen kind same_as "case"
+            make sel_str becomes _render_expr(s field "sel", lang)
+            make branches becomes s field "branches"
+            make def_list becomes s field "default"
+            when lang same_as "vhdl"
+                out becomes out + pad + "case " + sel_str + " is\n"
+                repeat each b in branches
+                    make m_str becomes _render_expr(b field "match", lang)
+                    out becomes out + pad + "    when " + m_str + " =>\n"
+                    out becomes out + _render_stmts(b field "stmts", lang, indent_lvl + 2, is_seq)
+                finish
+                when __size(def_list) above 0
+                    out becomes out + pad + "    when others =>\n"
+                    out becomes out + _render_stmts(def_list, lang, indent_lvl + 2, is_seq)
+                finish
+                out becomes out + pad + "end case;\n"
+            otherwise
+                out becomes out + pad + "case (" + sel_str + ")\n"
+                repeat each b in branches
+                    make m_str becomes _render_expr(b field "match", lang)
+                    out becomes out + pad + "    " + m_str + ": begin\n"
+                    out becomes out + _render_stmts(b field "stmts", lang, indent_lvl + 2, is_seq)
+                    out becomes out + pad + "    end\n"
+                finish
+                when __size(def_list) above 0
+                    out becomes out + pad + "    default: begin\n"
+                    out becomes out + _render_stmts(def_list, lang, indent_lvl + 2, is_seq)
+                    out becomes out + pad + "    end\n"
+                finish
+                out becomes out + pad + "endcase\n"
+            finish
+        finish
+    finish
+    send out
+finish
+
+note ============================================================================
+note 4. HardwareModule Object (Verilog, SystemVerilog, VHDL Codegen)
+note ============================================================================
+
+object HardwareModule
+    field name
+    field params
+    field localparams
+    field ports
+    field signals
+    field enums
+    field assigns
+    field combs
+    field seqs
+    field instances
+    field assertions
+    field covers
+
+    task create needs mod_name
+        mine.name becomes mod_name
+        mine.params becomes []
+        mine.localparams becomes []
+        mine.ports becomes []
+        mine.signals becomes []
+        mine.enums becomes []
+        mine.assigns becomes []
+        mine.combs becomes []
+        mine.seqs becomes []
+        mine.instances becomes []
+        mine.assertions becomes []
+        mine.covers becomes []
+    finish
+
+    task param needs pname, default_val, width becomes 32
+        make p becomes map []
+        set p field "name" becomes pname
+        set p field "default" becomes default_val
+        set p field "width" becomes width
+        put p into mine.params
+        send mine
+    finish
+
+    task localparam needs pname, val, width becomes 32
+        make p becomes map []
+        set p field "name" becomes pname
+        set p field "val" becomes val
+        set p field "width" becomes width
+        put p into mine.localparams
+        send mine
+    finish
+
+    task _add_port needs pname, dir, width, is_reg
+        make p becomes map []
+        set p field "name" becomes pname
+        set p field "dir" becomes dir
+        set p field "width" becomes width
+        set p field "is_reg" becomes is_reg
+        put p into mine.ports
+        send mine
+    finish
+
+    task input needs pname, width becomes 1
+        send mine._add_port(pname, "in", width, no)
+    finish
+
+    task output needs pname, width becomes 1
+        send mine._add_port(pname, "out", width, no)
+    finish
+
+    task output_reg needs pname, width becomes 1
+        send mine._add_port(pname, "out", width, yes)
+    finish
+
+    task inout needs pname, width becomes 1
+        send mine._add_port(pname, "inout", width, no)
+    finish
+
+    task clock needs pname becomes "clk"
+        send mine.input(pname, 1)
+    finish
+
+    task reset needs pname becomes "rst", active_low becomes no
+        send mine.input(pname, 1)
+    finish
+
+    task wire needs sname, width becomes 1
+        make s becomes map []
+        set s field "name" becomes sname
+        set s field "kind" becomes "wire"
+        set s field "width" becomes width
+        set s field "init" becomes 0
+        put s into mine.signals
+        send mine
+    finish
+
+    task reg needs sname, width becomes 1, init_val becomes 0
+        make s becomes map []
+        set s field "name" becomes sname
+        set s field "kind" becomes "reg"
+        set s field "width" becomes width
+        set s field "init" becomes init_val
+        put s into mine.signals
+        send mine
+    finish
+
+    task enum_type needs tname, states
+        make e becomes map []
+        set e field "name" becomes tname
+        set e field "states" becomes states
+        put e into mine.enums
+        send mine
+    finish
+
+    task assign needs target, expr
+        make a becomes map []
+        set a field "target" becomes target
+        set a field "expr" becomes expr
+        put a into mine.assigns
+        send mine
+    finish
+
+    task comb needs block_name, stmts
+        make c becomes map []
+        set c field "name" becomes block_name
+        set c field "stmts" becomes stmts
+        put c into mine.combs
+        send mine
+    finish
+
+    task seq needs block_name, clk_name, rst_name, active_low, rst_stmts, body_stmts
+        make q becomes map []
+        set q field "name" becomes block_name
+        set q field "clk" becomes clk_name
+        set q field "rst" becomes rst_name
+        set q field "active_low" becomes active_low
+        set q field "rst_stmts" becomes rst_stmts
+        set q field "body_stmts" becomes body_stmts
+        put q into mine.seqs
+        send mine
+    finish
+
+    task instance needs mod_type, inst_name, param_map, port_map
+        make inst becomes map []
+        set inst field "mod_type" becomes mod_type
+        set inst field "inst_name" becomes inst_name
+        set inst field "params" becomes param_map
+        set inst field "ports" becomes port_map
+        put inst into mine.instances
+        send mine
+    finish
+
+    task assert_prop needs prop_name, clk_name, cond, msg becomes "Assertion failed"
+        make a becomes map []
+        set a field "name" becomes prop_name
+        set a field "clk" becomes clk_name
+        set a field "cond" becomes cond
+        set a field "msg" becomes msg
+        put a into mine.assertions
+        send mine
+    finish
+
+    task cover_prop needs prop_name, clk_name, cond
+        make c becomes map []
+        set c field "name" becomes prop_name
+        set c field "clk" becomes clk_name
+        set c field "cond" becomes cond
+        put c into mine.covers
+        send mine
+    finish
+
+    note --- Emit Verilog (IEEE 1364-2001) ---
+    task to_verilog needs
+        make out becomes "// Generated by VSS Hardware Toolchain (Verilog IEEE 1364-2001)\n"
+        out becomes out + "module " + mine.name
+
+        when __size(mine.params) above 0
+            out becomes out + " #(\n"
+            make i becomes 0
+            during i below __size(mine.params)
+                make p becomes mine.params item i
+                make comma becomes ","
+                when i same_as (__size(mine.params) - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "    parameter " + (p field "name") + " = " + _str(p field "default") + comma + "\n"
+                i becomes i + 1
+            finish
+            out becomes out + ")"
+        finish
+
+        out becomes out + " (\n"
+        make i becomes 0
+        during i below __size(mine.ports)
+            make p becomes mine.ports item i
+            make dir becomes p field "dir"
+            make w becomes p field "width"
+            make is_reg becomes p field "is_reg"
+            make dir_kw becomes "input "
+            when dir same_as "out"
+                when is_reg same_as yes
+                    dir_kw becomes "output reg "
+                otherwise
+                    dir_kw becomes "output "
+                finish
+            orwhen dir same_as "inout"
+                dir_kw becomes "inout "
+            finish
+            make range_str becomes ""
+            when w above 1
+                range_str becomes "[" + _str(w - 1) + ":0] "
+            finish
+            make comma becomes ","
+            when i same_as (__size(mine.ports) - 1)
+                comma becomes ""
+            finish
+            out becomes out + "    " + dir_kw + range_str + (p field "name") + comma + "\n"
+            i becomes i + 1
+        finish
+        out becomes out + ");\n\n"
+
+        repeat each lp in mine.localparams
+            out becomes out + "    localparam " + (lp field "name") + " = " + _str(lp field "val") + ";\n"
+        finish
+        repeat each en in mine.enums
+            make states becomes en field "states"
+            make idx becomes 0
+            repeat each st in states
+                out becomes out + "    localparam " + st + " = " + _str(idx) + ";\n"
+                idx becomes idx + 1
+            finish
+        finish
+        when (__size(mine.localparams) + __size(mine.enums)) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each s in mine.signals
+            make w becomes s field "width"
+            make range_str becomes ""
+            when w above 1
+                range_str becomes "[" + _str(w - 1) + ":0] "
+            finish
+            out becomes out + "    " + (s field "kind") + " " + range_str + (s field "name") + ";\n"
+        finish
+        when __size(mine.signals) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each a in mine.assigns
+            out becomes out + "    assign " + (a field "target") + " = " + _render_expr(a field "expr", "verilog") + ";\n"
+        finish
+        when __size(mine.assigns) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each inst in mine.instances
+            out becomes out + "    " + (inst field "mod_type")
+            make pm becomes inst field "params"
+            make pkeys becomes __map_keys(pm)
+            when __size(pkeys) above 0
+                out becomes out + " #(\n"
+                make kidx becomes 0
+                during kidx below __size(pkeys)
+                    make k becomes pkeys item kidx
+                    make comma becomes ","
+                    when kidx same_as (__size(pkeys) - 1)
+                        comma becomes ""
+                    finish
+                    out becomes out + "        ." + k + "(" + _render_expr(pm field k, "verilog") + ")" + comma + "\n"
+                    kidx becomes kidx + 1
+                finish
+                out becomes out + "    )"
+            finish
+            out becomes out + " " + (inst field "inst_name") + " (\n"
+            make portm becomes inst field "ports"
+            make portkeys becomes __map_keys(portm)
+            make pkidx becomes 0
+            during pkidx below __size(portkeys)
+                make pk becomes portkeys item pkidx
+                make comma becomes ","
+                when pkidx same_as (__size(portkeys) - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "        ." + pk + "(" + (portm field pk) + ")" + comma + "\n"
+                pkidx becomes pkidx + 1
+            finish
+            out becomes out + "    );\n\n"
+        finish
+
+        repeat each c in mine.combs
+            out becomes out + "    // " + (c field "name") + "\n"
+            out becomes out + "    always @(*) begin\n"
+            out becomes out + _render_stmts(c field "stmts", "verilog", 2, no)
+            out becomes out + "    end\n\n"
+        finish
+
+        repeat each q in mine.seqs
+            make clk becomes q field "clk"
+            make rst becomes q field "rst"
+            make alow becomes q field "active_low"
+            out becomes out + "    // " + (q field "name") + "\n"
+            when rst not_same_as ""
+                make edge becomes "posedge"
+                when alow same_as yes
+                    edge becomes "negedge"
+                finish
+                out becomes out + "    always @(posedge " + clk + " or " + edge + " " + rst + ") begin\n"
+                make rst_cond becomes rst
+                when alow same_as yes
+                    rst_cond becomes "!" + rst
+                finish
+                out becomes out + "        if (" + rst_cond + ") begin\n"
+                out becomes out + _render_stmts(q field "rst_stmts", "verilog", 3, yes)
+                out becomes out + "        end else begin\n"
+                out becomes out + _render_stmts(q field "body_stmts", "verilog", 3, yes)
+                out becomes out + "        end\n"
+            otherwise
+                out becomes out + "    always @(posedge " + clk + ") begin\n"
+                out becomes out + _render_stmts(q field "body_stmts", "verilog", 2, yes)
+            finish
+            out becomes out + "    end\n\n"
+        finish
+
+        out becomes out + "endmodule\n"
+        send out
+    finish
+
+    note --- Emit SystemVerilog (IEEE 1800-2017) ---
+    task to_systemverilog needs
+        make out becomes "// Generated by VSS Hardware Toolchain (SystemVerilog IEEE 1800-2017)\n"
+        out becomes out + "module " + mine.name
+
+        when __size(mine.params) above 0
+            out becomes out + " #(\n"
+            make i becomes 0
+            during i below __size(mine.params)
+                make p becomes mine.params item i
+                make comma becomes ","
+                when i same_as (__size(mine.params) - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "    parameter int " + (p field "name") + " = " + _str(p field "default") + comma + "\n"
+                i becomes i + 1
+            finish
+            out becomes out + ")"
+        finish
+
+        out becomes out + " (\n"
+        make i becomes 0
+        during i below __size(mine.ports)
+            make p becomes mine.ports item i
+            make dir becomes p field "dir"
+            make w becomes p field "width"
+            make dir_kw becomes "input  logic "
+            when dir same_as "out"
+                dir_kw becomes "output logic "
+            orwhen dir same_as "inout"
+                dir_kw becomes "inout  logic "
+            finish
+            make range_str becomes ""
+            when w above 1
+                range_str becomes "[" + _str(w - 1) + ":0] "
+            finish
+            make comma becomes ","
+            when i same_as (__size(mine.ports) - 1)
+                comma becomes ""
+            finish
+            out becomes out + "    " + dir_kw + range_str + (p field "name") + comma + "\n"
+            i becomes i + 1
+        finish
+        out becomes out + ");\n\n"
+
+        repeat each lp in mine.localparams
+            out becomes out + "    localparam int " + (lp field "name") + " = " + _str(lp field "val") + ";\n"
+        finish
+        repeat each en in mine.enums
+            make states becomes en field "states"
+            make nstates becomes __size(states)
+            make bits_needed becomes 1
+            make cap becomes 2
+            during cap below nstates
+                bits_needed becomes bits_needed + 1
+                cap becomes cap * 2
+            finish
+            make braces becomes __json_stringify(map [])
+            make lb becomes braces item 0
+            make rb becomes braces item 1
+            out becomes out + "    typedef enum logic [" + _str(bits_needed - 1) + ":0] " + lb + "\n"
+            make sidx becomes 0
+            during sidx below nstates
+                make comma becomes ","
+                when sidx same_as (nstates - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "        " + (states item sidx) + comma + "\n"
+                sidx becomes sidx + 1
+            finish
+            out becomes out + "    " + rb + " " + (en field "name") + "_t;\n\n"
+        finish
+
+        repeat each s in mine.signals
+            make w becomes s field "width"
+            make range_str becomes ""
+            when w above 1
+                range_str becomes "[" + _str(w - 1) + ":0] "
+            finish
+            out becomes out + "    logic " + range_str + (s field "name") + ";\n"
+        finish
+        when __size(mine.signals) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each a in mine.assigns
+            out becomes out + "    assign " + (a field "target") + " = " + _render_expr(a field "expr", "sv") + ";\n"
+        finish
+        when __size(mine.assigns) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each inst in mine.instances
+            out becomes out + "    " + (inst field "mod_type")
+            make pm becomes inst field "params"
+            make pkeys becomes __map_keys(pm)
+            when __size(pkeys) above 0
+                out becomes out + " #(\n"
+                make kidx becomes 0
+                during kidx below __size(pkeys)
+                    make k becomes pkeys item kidx
+                    make comma becomes ","
+                    when kidx same_as (__size(pkeys) - 1)
+                        comma becomes ""
+                    finish
+                    out becomes out + "        ." + k + "(" + _render_expr(pm field k, "sv") + ")" + comma + "\n"
+                    kidx becomes kidx + 1
+                finish
+                out becomes out + "    )"
+            finish
+            out becomes out + " " + (inst field "inst_name") + " (\n"
+            make portm becomes inst field "ports"
+            make portkeys becomes __map_keys(portm)
+            make pkidx becomes 0
+            during pkidx below __size(portkeys)
+                make pk becomes portkeys item pkidx
+                make comma becomes ","
+                when pkidx same_as (__size(portkeys) - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "        ." + pk + "(" + (portm field pk) + ")" + comma + "\n"
+                pkidx becomes pkidx + 1
+            finish
+            out becomes out + "    );\n\n"
+        finish
+
+        repeat each c in mine.combs
+            out becomes out + "    // " + (c field "name") + "\n"
+            out becomes out + "    always_comb begin\n"
+            out becomes out + _render_stmts(c field "stmts", "sv", 2, no)
+            out becomes out + "    end\n\n"
+        finish
+
+        repeat each q in mine.seqs
+            make clk becomes q field "clk"
+            make rst becomes q field "rst"
+            make alow becomes q field "active_low"
+            out becomes out + "    // " + (q field "name") + "\n"
+            when rst not_same_as ""
+                make edge becomes "posedge"
+                when alow same_as yes
+                    edge becomes "negedge"
+                finish
+                out becomes out + "    always_ff @(posedge " + clk + " or " + edge + " " + rst + ") begin\n"
+                make rst_cond becomes rst
+                when alow same_as yes
+                    rst_cond becomes "!" + rst
+                finish
+                out becomes out + "        if (" + rst_cond + ") begin\n"
+                out becomes out + _render_stmts(q field "rst_stmts", "sv", 3, yes)
+                out becomes out + "        end else begin\n"
+                out becomes out + _render_stmts(q field "body_stmts", "sv", 3, yes)
+                out becomes out + "        end\n"
+            otherwise
+                out becomes out + "    always_ff @(posedge " + clk + ") begin\n"
+                out becomes out + _render_stmts(q field "body_stmts", "sv", 2, yes)
+            finish
+            out becomes out + "    end\n\n"
+        finish
+
+        when (__size(mine.assertions) + __size(mine.covers)) above 0
+            out becomes out + "    // SystemVerilog Verification Assertions & Coverage\n"
+            out becomes out + "    `ifndef SYNTHESIS\n"
+            repeat each a in mine.assertions
+                make cond_s becomes _render_expr(a field "cond", "sv")
+                out becomes out + "    " + (a field "name") + ": assert property (@(posedge " + (a field "clk") + ") " + cond_s + ") else $error(\"" + (a field "msg") + "\");\n"
+            finish
+            repeat each cov in mine.covers
+                make cond_s becomes _render_expr(cov field "cond", "sv")
+                out becomes out + "    " + (cov field "name") + ": cover property (@(posedge " + (cov field "clk") + ") " + cond_s + ");\n"
+            finish
+            out becomes out + "    `endif\n\n"
+        finish
+
+        out becomes out + "endmodule\n"
+        send out
+    finish
+
+    note --- Emit VHDL (IEEE 1076-2008) ---
+    task to_vhdl needs
+        make out becomes "-- Generated by VSS Hardware Toolchain (VHDL IEEE 1076-2008)\n"
+        out becomes out + "library IEEE;\n"
+        out becomes out + "use IEEE.STD_LOGIC_1164.ALL;\n"
+        out becomes out + "use IEEE.NUMERIC_STD.ALL;\n\n"
+
+        out becomes out + "entity " + mine.name + " is\n"
+        when __size(mine.params) above 0
+            out becomes out + "    generic (\n"
+            make i becomes 0
+            during i below __size(mine.params)
+                make p becomes mine.params item i
+                make semi becomes ";"
+                when i same_as (__size(mine.params) - 1)
+                    semi becomes ""
+                finish
+                out becomes out + "        " + (p field "name") + " : integer := " + _str(p field "default") + semi + "\n"
+                i becomes i + 1
+            finish
+            out becomes out + "    );\n"
+        finish
+
+        when __size(mine.ports) above 0
+            out becomes out + "    port (\n"
+            make i becomes 0
+            during i below __size(mine.ports)
+                make p becomes mine.ports item i
+                make dir becomes p field "dir"
+                make w becomes p field "width"
+                make dir_kw becomes "in"
+                when dir same_as "out"
+                    dir_kw becomes "out"
+                orwhen dir same_as "inout"
+                    dir_kw becomes "inout"
+                finish
+                make type_str becomes "std_logic"
+                when w above 1
+                    type_str becomes "std_logic_vector(" + _str(w - 1) + " downto 0)"
+                finish
+                make semi becomes ";"
+                when i same_as (__size(mine.ports) - 1)
+                    semi becomes ""
+                finish
+                out becomes out + "        " + (p field "name") + " : " + dir_kw + " " + type_str + semi + "\n"
+                i becomes i + 1
+            finish
+            out becomes out + "    );\n"
+        finish
+        out becomes out + "end entity " + mine.name + ";\n\n"
+
+        out becomes out + "architecture rtl of " + mine.name + " is\n"
+        repeat each lp in mine.localparams
+            out becomes out + "    constant " + (lp field "name") + " : integer := " + _str(lp field "val") + ";\n"
+        finish
+        repeat each en in mine.enums
+            make states becomes en field "states"
+            out becomes out + "    type " + (en field "name") + "_t is ("
+            make sidx becomes 0
+            during sidx below __size(states)
+                when sidx above 0
+                    out becomes out + ", "
+                finish
+                out becomes out + (states item sidx)
+                sidx becomes sidx + 1
+            finish
+            out becomes out + ");\n"
+        finish
+        repeat each s in mine.signals
+            make w becomes s field "width"
+            make type_str becomes "std_logic"
+            when w above 1
+                type_str becomes "std_logic_vector(" + _str(w - 1) + " downto 0)"
+            finish
+            out becomes out + "    signal " + (s field "name") + " : " + type_str + ";\n"
+        finish
+        out becomes out + "begin\n\n"
+
+        repeat each a in mine.assigns
+            out becomes out + "    " + (a field "target") + " <= " + _render_expr(a field "expr", "vhdl") + ";\n"
+        finish
+        when __size(mine.assigns) above 0
+            out becomes out + "\n"
+        finish
+
+        repeat each inst in mine.instances
+            out becomes out + "    " + (inst field "inst_name") + " : entity work." + (inst field "mod_type") + "\n"
+            make pm becomes inst field "params"
+            make pkeys becomes __map_keys(pm)
+            when __size(pkeys) above 0
+                out becomes out + "        generic map (\n"
+                make kidx becomes 0
+                during kidx below __size(pkeys)
+                    make k becomes pkeys item kidx
+                    make comma becomes ","
+                    when kidx same_as (__size(pkeys) - 1)
+                        comma becomes ""
+                    finish
+                    out becomes out + "            " + k + " => " + _render_expr(pm field k, "vhdl") + comma + "\n"
+                    kidx becomes kidx + 1
+                finish
+                out becomes out + "        )\n"
+            finish
+            out becomes out + "        port map (\n"
+            make portm becomes inst field "ports"
+            make portkeys becomes __map_keys(portm)
+            make pkidx becomes 0
+            during pkidx below __size(portkeys)
+                make pk becomes portkeys item pkidx
+                make comma becomes ","
+                when pkidx same_as (__size(portkeys) - 1)
+                    comma becomes ""
+                finish
+                out becomes out + "            " + pk + " => " + (portm field pk) + comma + "\n"
+                pkidx becomes pkidx + 1
+            finish
+            out becomes out + "        );\n\n"
+        finish
+
+        repeat each c in mine.combs
+            out becomes out + "    -- " + (c field "name") + "\n"
+            out becomes out + "    " + (c field "name") + " : process(all)\n"
+            out becomes out + "    begin\n"
+            out becomes out + _render_stmts(c field "stmts", "vhdl", 2, no)
+            out becomes out + "    end process;\n\n"
+        finish
+
+        repeat each q in mine.seqs
+            make clk becomes q field "clk"
+            make rst becomes q field "rst"
+            make alow becomes q field "active_low"
+            out becomes out + "    -- " + (q field "name") + "\n"
+            when rst not_same_as ""
+                make rst_lvl becomes "'1'"
+                when alow same_as yes
+                    rst_lvl becomes "'0'"
+                finish
+                out becomes out + "    " + (q field "name") + " : process(" + clk + ", " + rst + ")\n"
+                out becomes out + "    begin\n"
+                out becomes out + "        if " + rst + " = " + rst_lvl + " then\n"
+                out becomes out + _render_stmts(q field "rst_stmts", "vhdl", 3, yes)
+                out becomes out + "        elsif rising_edge(" + clk + ") then\n"
+                out becomes out + _render_stmts(q field "body_stmts", "vhdl", 3, yes)
+                out becomes out + "        end if;\n"
+            otherwise
+                out becomes out + "    " + (q field "name") + " : process(" + clk + ")\n"
+                out becomes out + "    begin\n"
+                out becomes out + "        if rising_edge(" + clk + ") then\n"
+                out becomes out + _render_stmts(q field "body_stmts", "vhdl", 3, yes)
+                out becomes out + "        end if;\n"
+            finish
+            out becomes out + "    end process;\n\n"
+        finish
+
+        out becomes out + "end architecture rtl;\n"
+        send out
+    finish
+
+    note --- Emit Testbenches ---
+    task to_verilog_tb needs clk_name becomes "clk", rst_name becomes "rst", cycles becomes 20
+        make tb_name becomes mine.name + "_tb"
+        make out becomes "// Generated by VSS Hardware Toolchain (Verilog/SystemVerilog Testbench)\n"
+        out becomes out + "`timescale 1ns/1ps\n\n"
+        out becomes out + "module " + tb_name + ";\n"
+
+        repeat each p in mine.ports
+            make pname becomes p field "name"
+            make w becomes p field "width"
+            make dir becomes p field "dir"
+            make range_str becomes ""
+            when w above 1
+                range_str becomes "[" + _str(w - 1) + ":0] "
+            finish
+            when dir same_as "in"
+                out becomes out + "    reg " + range_str + pname + ";\n"
+            otherwise
+                out becomes out + "    wire " + range_str + pname + ";\n"
+            finish
+        finish
+        out becomes out + "\n"
+
+        out becomes out + "    " + mine.name + " dut (\n"
+        make i becomes 0
+        during i below __size(mine.ports)
+            make p becomes mine.ports item i
+            make pname becomes p field "name"
+            make comma becomes ","
+            when i same_as (__size(mine.ports) - 1)
+                comma becomes ""
+            finish
+            out becomes out + "        ." + pname + "(" + pname + ")" + comma + "\n"
+            i becomes i + 1
+        finish
+        out becomes out + "    );\n\n"
+
+        when clk_name not_same_as ""
+            out becomes out + "    initial " + clk_name + " = 0;\n"
+            out becomes out + "    always #5 " + clk_name + " = ~" + clk_name + ";\n\n"
+        finish
+
+        out becomes out + "    initial begin\n"
+        out becomes out + "        $dumpfile(\"" + mine.name + ".vcd\");\n"
+        out becomes out + "        $dumpvars(0, " + tb_name + ");\n"
+        repeat each p in mine.ports
+            when (p field "dir") same_as "in" and (p field "name") not_same_as clk_name
+                when (p field "name") same_as rst_name
+                    out becomes out + "        " + rst_name + " = 1;\n"
+                otherwise
+                    out becomes out + "        " + (p field "name") + " = 0;\n"
+                finish
+            finish
+        finish
+        when rst_name not_same_as ""
+            out becomes out + "        #20 " + rst_name + " = 0;\n"
+        finish
+        out becomes out + "        #" + _str(cycles * 10) + " $finish;\n"
+        out becomes out + "    end\n"
+        out becomes out + "endmodule\n"
+        send out
+    finish
+
+    task emit_all needs out_dir
+        make v_code becomes mine.to_verilog()
+        make sv_code becomes mine.to_systemverilog()
+        make vhd_code becomes mine.to_vhdl()
+        __write(v_code, out_dir + "/" + mine.name + ".v")
+        __write(sv_code, out_dir + "/" + mine.name + ".sv")
+        __write(vhd_code, out_dir + "/" + mine.name + ".vhd")
+        send yes
+    finish
+finish
+
+note ============================================================================
+note 5. Cycle-Accurate RTL Simulator & VCD Waveform Exporter
+note ============================================================================
+
+object Simulator
+    field mod
+    field state
+    field widths
+    field cycle
+    field trace
+    field vcd_ids
+    field step_callback
+
+    task create needs hw_mod
+        mine.mod becomes hw_mod
+        mine.state becomes map []
+        mine.widths becomes map []
+        mine.cycle becomes 0
+        mine.trace becomes []
+        mine.vcd_ids becomes map []
+        mine.step_callback becomes empty
+
+        make sym_idx becomes 0
+        make syms becomes "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+        repeat each p in hw_mod.ports
+            make pname becomes p field "name"
+            set mine.state field pname becomes 0
+            set mine.widths field pname becomes (p field "width")
+            set mine.vcd_ids field pname becomes (syms item sym_idx)
+            sym_idx becomes sym_idx + 1
+        finish
+
+        repeat each s in hw_mod.signals
+            make sname becomes s field "name"
+            set mine.state field sname becomes (s field "init")
+            set mine.widths field sname becomes (s field "width")
+            set mine.vcd_ids field sname becomes (syms item sym_idx)
+            sym_idx becomes sym_idx + 1
+        finish
+    finish
+
+    task set_input needs sig_name, val
+        make w becomes 32
+        when sig_name in mine.widths
+            w becomes mine.widths field sig_name
+        finish
+        make masked becomes __bit_and(val, mask(w))
+        set mine.state field sig_name becomes masked
+        send mine
+    finish
+
+    task get needs sig_name
+        when sig_name in mine.state
+            send mine.state field sig_name
+        finish
+        send 0
+    finish
+
+    task set_reg needs sig_name, val
+        send mine.set_input(sig_name, val)
+    finish
+
+    task on_cycle needs cb
+        mine.step_callback becomes cb
+        send mine
+    finish
+
+    task _record_snapshot needs
+        make snap becomes map []
+        set snap field "_cycle" becomes mine.cycle
+        make keys becomes __map_keys(mine.state)
+        repeat each k in keys
+            set snap field k becomes (mine.state field k)
+        finish
+        put snap into mine.trace
+    finish
+
+    task step needs
+        when mine.cycle same_as 0 and __size(mine.trace) same_as 0
+            mine._record_snapshot()
+        finish
+        when mine.step_callback not_same_as empty
+            mine.step_callback(mine)
+        finish
+        mine.cycle becomes mine.cycle + 1
+        mine._record_snapshot()
+        send mine
+    finish
+
+    task run needs num_cycles
+        make i becomes 0
+        during i below num_cycles
+            mine.step()
+            i becomes i + 1
+        finish
+        send mine
+    finish
+
+    task assert_eq needs sig_name, expected, msg becomes "Simulation assertion failed"
+        make actual becomes mine.get(sig_name)
+        when actual not_same_as expected
+            raise msg + " (signal=" + sig_name + ", expected=" + _str(expected) + ", actual=" + _str(actual) + ", cycle=" + _str(mine.cycle) + ")"
+        finish
+        send yes
+    finish
+
+    task to_vcd needs timescale becomes "1ns"
+        make out becomes "$date\n   Generated by VSS Hardware Simulator\n$end\n"
+        out becomes out + "$version\n   VSS HDL 1.0\n$end\n"
+        out becomes out + "$timescale " + timescale + " $end\n"
+        out becomes out + "$scope module " + mine.mod.name + " $end\n"
+
+        make keys becomes __map_keys(mine.widths)
+        repeat each k in keys
+            make w becomes mine.widths field k
+            make vid becomes mine.vcd_ids field k
+            out becomes out + "$var wire " + _str(w) + " " + vid + " " + k + " $end\n"
+        finish
+        out becomes out + "$upscope $end\n"
+        out becomes out + "$enddefinitions $end\n"
+
+        repeat each snap in mine.trace
+            make cyc becomes snap field "_cycle"
+            out becomes out + "#" + _str(cyc * 10) + "\n"
+            repeat each k in keys
+                make w becomes mine.widths field k
+                make vid becomes mine.vcd_ids field k
+                make val becomes snap field k
+                when w same_as 1
+                    out becomes out + _str(__bit_and(val, 1)) + vid + "\n"
+                otherwise
+                    out becomes out + "b" + to_bin(val, w) + " " + vid + "\n"
+                finish
+            finish
+        finish
+        send out
+    finish
+
+    task export_vcd needs filepath, timescale becomes "1ns"
+        make vcd_text becomes mine.to_vcd(timescale)
+        __write(vcd_text, filepath)
+        send yes
+    finish
+finish
+
+note ============================================================================
+note 6. Package Entry Points
+note ============================================================================
+
+task module needs mod_name
+    send HardwareModule(mod_name)
+finish
+
+task sim needs hw_mod
+    send Simulator(hw_mod)
+finish

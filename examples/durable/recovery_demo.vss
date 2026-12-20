@@ -1,0 +1,17 @@
+note Recovery demo: deterministic classification & arithmetic
+durable task classify_ids needs ids
+    repeat each id in ids
+        make cls becomes 0
+        when (id % 15) same_as 0
+            cls becomes 3
+        orwhen (id % 3) same_as 0
+            cls becomes 1
+        orwhen (id % 5) same_as 0
+            cls becomes 2
+        finish
+        emit id, cls
+        checkpoint every 100 items
+    finish
+finish
+
+classify_ids(range(1, 1000))

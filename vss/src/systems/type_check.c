@@ -8,6 +8,11 @@
 static void register_builtin_types_and_fns(VSS_SysTypeChecker *tc) {
     vss_type_env_define(&tc->env, "Option", VSS_SYM_TYPE, tc->arena.t_option_base, false, 0, 0);
     vss_type_env_define(&tc->env, "Result", VSS_SYM_TYPE, tc->arena.t_result_base, false, 0, 0);
+    vss_type_env_define(&tc->env, "Shared", VSS_SYM_TYPE, tc->arena.t_shared_base, false, 0, 0);
+    vss_type_env_define(&tc->env, "SyncShared", VSS_SYM_TYPE, tc->arena.t_sync_shared_base, false, 0, 0);
+    vss_type_env_define(&tc->env, "Mutex", VSS_SYM_TYPE, tc->arena.t_mutex_base, false, 0, 0);
+    vss_type_env_define(&tc->env, "Channel", VSS_SYM_TYPE, tc->arena.t_channel_base, false, 0, 0);
+    vss_type_env_define(&tc->env, "JoinHandle", VSS_SYM_TYPE, tc->arena.t_join_handle_base, false, 0, 0);
 }
 
 void vss_sys_checker_init(VSS_SysTypeChecker *tc, const char *source_text) {
@@ -559,7 +564,29 @@ VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
                                    "Array/slice index must be an integer, got '%s'.", ibuf);
                 return tc->arena.t_error;
             }
-            if (seq_t->kind == VSS_SYS_TYPE_ARRAY) return seq_t->as.array.elem;
+            if (seq_t->kind == VSS_SYS_TYPE_ARRAY) {
+                VSS_Expr *idx_expr = expr->as.item_access.index;
+                bool has_const = false;
+                long long const_idx = 0;
+                if (idx_expr->kind == VSS_EXPR_NUMBER && !idx_expr->is_float_literal) {
+                    has_const = true;
+                    const_idx = (long long)idx_expr->as.number;
+                } else if (idx_expr->kind == VSS_EXPR_UNARY &&
+                           idx_expr->as.unary.op == VSS_TOKEN_MINUS &&
+                           idx_expr->as.unary.operand &&
+                           idx_expr->as.unary.operand->kind == VSS_EXPR_NUMBER &&
+                           !idx_expr->as.unary.operand->is_float_literal) {
+                    has_const = true;
+                    const_idx = -(long long)idx_expr->as.unary.operand->as.number;
+                }
+                if (has_const && (const_idx < 0 || (size_t)const_idx >= seq_t->as.array.len)) {
+                    vss_type_diag_emit(&tc->diags, "E0215", expr->line, expr->column, NULL, NULL,
+                                       "Array index %lld is out of bounds for array of length %zu.",
+                                       const_idx, seq_t->as.array.len);
+                    return tc->arena.t_error;
+                }
+                return seq_t->as.array.elem;
+            }
             if (seq_t->kind == VSS_SYS_TYPE_SLICE) return seq_t->as.slice.elem;
             char sbuf[128];
             vss_sys_type_to_string(seq_t, sbuf, sizeof(sbuf));
@@ -655,6 +682,227 @@ VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
                     VSS_SysType *inner = vss_sys_check_expr(tc, expr->as.call.args[0]);
                     if (inner->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
                     return vss_sys_type_option(&tc->arena, inner);
+                }
+                if (strcmp(fn_name, "shared_new") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "shared_new(...) expects 1 argument, got %zu.", expr->as.call.count);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *inner = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (inner->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    inner = vss_sys_type_resolve_defaults(&tc->arena, inner);
+                    return vss_sys_type_shared(&tc->arena, inner);
+                }
+                if (strcmp(fn_name, "sync_shared_new") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "sync_shared_new(...) expects 1 argument, got %zu.", expr->as.call.count);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *inner = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (inner->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    inner = vss_sys_type_resolve_defaults(&tc->arena, inner);
+                    if (!vss_sys_type_is_send(inner) || !vss_sys_type_is_sync(inner) || vss_sys_type_contains_ref(inner)) {
+                        char tbuf[128];
+                        vss_sys_type_to_string(inner, tbuf, sizeof(tbuf));
+                        vss_type_diag_emit(&tc->diags, "E0601", expr->line, expr->column, "Send + Sync (no borrowed refs)", tbuf,
+                                           "Type '%s' does not implement Send + Sync (or contains non-'static reference) for SyncShared[T].", tbuf);
+                        return tc->arena.t_error;
+                    }
+                    return vss_sys_type_sync_shared(&tc->arena, inner);
+                }
+                if (strcmp(fn_name, "sync_shared_clone") == 0 ||
+                    strcmp(fn_name, "sync_shared_get") == 0 ||
+                    strcmp(fn_name, "sync_shared_inner") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "%s(...) expects 1 argument, got %zu.", fn_name, expr->as.call.count);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *at = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (at->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (at->kind == VSS_SYS_TYPE_REF && !at->as.ref.is_mut) at = at->as.ref.inner;
+                    if (at->kind != VSS_SYS_TYPE_GENERIC_APP || at->as.generic_app.base != tc->arena.t_sync_shared_base ||
+                        at->as.generic_app.arg_count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "view SyncShared[T]", NULL,
+                                           "%s(...) expects 'view SyncShared[T]'.", fn_name);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *inner = at->as.generic_app.args[0];
+                    if (strcmp(fn_name, "sync_shared_clone") == 0) {
+                        return vss_sys_type_sync_shared(&tc->arena, inner);
+                    }
+                    if (strcmp(fn_name, "sync_shared_inner") == 0) {
+                        return vss_sys_type_ref(&tc->arena, inner, false);
+                    }
+                    if (!vss_sys_type_is_copy(inner)) {
+                        char tbuf[128];
+                        vss_sys_type_to_string(inner, tbuf, sizeof(tbuf));
+                        vss_type_diag_emit(&tc->diags, "E0303", expr->line, expr->column, "Copy", tbuf,
+                                           "Cannot copy non-Copy value of type '%s' out of SyncShared[T].", tbuf);
+                        return tc->arena.t_error;
+                    }
+                    return inner;
+                }
+                if (strcmp(fn_name, "mutex_new") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "mutex_new(...) expects 1 argument, got %zu.", expr->as.call.count);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *inner = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (inner->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    inner = vss_sys_type_resolve_defaults(&tc->arena, inner);
+                    if (!vss_sys_type_is_send(inner) || vss_sys_type_contains_ref(inner)) {
+                        char tbuf[128];
+                        vss_sys_type_to_string(inner, tbuf, sizeof(tbuf));
+                        vss_type_diag_emit(&tc->diags, "E0601", expr->line, expr->column, "Send (no borrowed refs)", tbuf,
+                                           "Type '%s' does not implement Send (or contains non-'static reference) for Mutex[T].", tbuf);
+                        return tc->arena.t_error;
+                    }
+                    return vss_sys_type_mutex(&tc->arena, inner);
+                }
+                if (strcmp(fn_name, "mutex_get") == 0 || strcmp(fn_name, "mutex_set") == 0 || strcmp(fn_name, "mutex_add") == 0) {
+                    size_t exp_argc = (strcmp(fn_name, "mutex_get") == 0) ? 1 : 2;
+                    if (expr->as.call.count != exp_argc) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "%s(...) expects %zu argument(s).", fn_name, exp_argc);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *mt = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (mt->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (mt->kind == VSS_SYS_TYPE_REF && !mt->as.ref.is_mut) mt = mt->as.ref.inner;
+                    if (mt->kind != VSS_SYS_TYPE_GENERIC_APP || mt->as.generic_app.base != tc->arena.t_mutex_base ||
+                        mt->as.generic_app.arg_count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "view Mutex[T]", NULL,
+                                           "%s(...) expects 'view Mutex[T]'.", fn_name);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *inner = mt->as.generic_app.args[0];
+                    if (strcmp(fn_name, "mutex_get") == 0) {
+                        if (!vss_sys_type_is_copy(inner)) {
+                            vss_type_diag_emit(&tc->diags, "E0303", expr->line, expr->column, "Copy", NULL,
+                                               "mutex_get requires Copy inner type.");
+                            return tc->arena.t_error;
+                        }
+                        return inner;
+                    }
+                    VSS_SysType *vt = vss_sys_check_expr(tc, expr->as.call.args[1]);
+                    if (vt->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (!vss_sys_type_unify(&tc->arena, inner, vt)) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, NULL, NULL,
+                                           "Value type mismatch in %s(...).", fn_name);
+                        return tc->arena.t_error;
+                    }
+                    return (strcmp(fn_name, "mutex_add") == 0) ? inner : tc->arena.t_unit;
+                }
+                if (strcmp(fn_name, "channel_new_i64") == 0 || strcmp(fn_name, "channel_new_text") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "%s(cap) expects 1 argument.", fn_name);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *ct = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (ct->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (!vss_sys_type_is_integer(ct)) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "i64", NULL,
+                                           "Channel capacity must be an integer.");
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *elem = (strcmp(fn_name, "channel_new_text") == 0) ? tc->arena.t_text : tc->arena.t_i64;
+                    return vss_sys_type_channel(&tc->arena, elem);
+                }
+                if (strcmp(fn_name, "channel_send") == 0 || strcmp(fn_name, "channel_recv") == 0 || strcmp(fn_name, "channel_close") == 0) {
+                    size_t exp_argc = (strcmp(fn_name, "channel_send") == 0) ? 2 : 1;
+                    if (expr->as.call.count != exp_argc) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "%s(...) expects %zu argument(s).", fn_name, exp_argc);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *cht = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (cht->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (cht->kind == VSS_SYS_TYPE_REF && !cht->as.ref.is_mut) cht = cht->as.ref.inner;
+                    if (cht->kind != VSS_SYS_TYPE_GENERIC_APP || cht->as.generic_app.base != tc->arena.t_channel_base ||
+                        cht->as.generic_app.arg_count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "view Channel[T]", NULL,
+                                           "%s(...) expects 'view Channel[T]'.", fn_name);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *elem = cht->as.generic_app.args[0];
+                    if (strcmp(fn_name, "channel_send") == 0) {
+                        VSS_SysType *vt = vss_sys_check_expr(tc, expr->as.call.args[1]);
+                        if (vt->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                        if (!vss_sys_type_unify(&tc->arena, elem, vt)) {
+                            vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, NULL, NULL,
+                                               "Channel send value type mismatch.");
+                            return tc->arena.t_error;
+                        }
+                        if (!vss_sys_type_is_send(elem)) {
+                            vss_type_diag_emit(&tc->diags, "E0601", expr->line, expr->column, "Send", NULL,
+                                               "Channel element type does not implement Send.");
+                            return tc->arena.t_error;
+                        }
+                        return tc->arena.t_bool;
+                    }
+                    if (strcmp(fn_name, "channel_recv") == 0) return elem;
+                    return tc->arena.t_unit;
+                }
+                if (strcmp(fn_name, "thread_spawn") == 0) {
+                    if (expr->as.call.count != 2) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "thread_spawn(task_fn, arg) expects 2 arguments.");
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *fnt = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    VSS_SysType *argt = vss_sys_check_expr(tc, expr->as.call.args[1]);
+                    if (fnt->kind == VSS_SYS_TYPE_ERROR || argt->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (fnt->kind != VSS_SYS_TYPE_FN || fnt->as.fn.param_count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "task(T) -> R", NULL,
+                                           "thread_spawn expects a single-argument task.");
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *param_t = fnt->as.fn.params[0];
+                    if (!vss_sys_type_unify(&tc->arena, param_t, argt)) {
+                        char pbuf[128], abuf[128];
+                        vss_sys_type_to_string(param_t, pbuf, sizeof(pbuf));
+                        vss_sys_type_to_string(argt, abuf, sizeof(abuf));
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, pbuf, abuf,
+                                           "thread_spawn argument has type '%s', expected '%s'.", abuf, pbuf);
+                        return tc->arena.t_error;
+                    }
+                    if (!vss_sys_type_is_send(param_t) || vss_sys_type_contains_ref(param_t)) {
+                        char tbuf[128];
+                        vss_sys_type_to_string(param_t, tbuf, sizeof(tbuf));
+                        vss_type_diag_emit(&tc->diags, "E0601", expr->line, expr->column, "Send (no borrowed refs)", tbuf,
+                                           "Cannot transfer '%s' across thread boundary: type is !Send or contains non-'static reference.", tbuf);
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *ret_t = fnt->as.fn.ret;
+                    if (!vss_sys_type_is_send(ret_t) || vss_sys_type_contains_ref(ret_t)) {
+                        char tbuf[128];
+                        vss_sys_type_to_string(ret_t, tbuf, sizeof(tbuf));
+                        vss_type_diag_emit(&tc->diags, "E0601", expr->line, expr->column, "Send", tbuf,
+                                           "Thread return type '%s' does not implement Send.", tbuf);
+                        return tc->arena.t_error;
+                    }
+                    return vss_sys_type_join_handle(&tc->arena, ret_t);
+                }
+                if (strcmp(fn_name, "thread_join") == 0) {
+                    if (expr->as.call.count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0206", expr->line, expr->column, NULL, NULL,
+                                           "thread_join(handle) expects 1 argument.");
+                        return tc->arena.t_error;
+                    }
+                    VSS_SysType *ht = vss_sys_check_expr(tc, expr->as.call.args[0]);
+                    if (ht->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
+                    if (ht->kind != VSS_SYS_TYPE_GENERIC_APP || ht->as.generic_app.base != tc->arena.t_join_handle_base ||
+                        ht->as.generic_app.arg_count != 1) {
+                        vss_type_diag_emit(&tc->diags, "E0201", expr->line, expr->column, "JoinHandle[T]", NULL,
+                                           "thread_join expects a JoinHandle[T].");
+                        return tc->arena.t_error;
+                    }
+                    return ht->as.generic_app.args[0];
                 }
             }
             VSS_SysType *callee_t = vss_sys_check_expr(tc, expr->as.call.callee);

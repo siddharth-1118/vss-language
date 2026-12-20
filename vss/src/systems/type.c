@@ -98,6 +98,12 @@ void vss_type_arena_init(VSS_TypeArena *arena) {
 
     const char *res_params[2] = {"T", "E"};
     arena->t_result_base = vss_sys_type_choices(arena, "Result", res_params, 2);
+
+    arena->t_shared_base = vss_sys_type_shape(arena, "Shared", opt_params, 1);
+    arena->t_sync_shared_base = vss_sys_type_shape(arena, "SyncShared", opt_params, 1);
+    arena->t_mutex_base = vss_sys_type_shape(arena, "Mutex", opt_params, 1);
+    arena->t_channel_base = vss_sys_type_shape(arena, "Channel", opt_params, 1);
+    arena->t_join_handle_base = vss_sys_type_shape(arena, "JoinHandle", opt_params, 1);
 }
 
 void vss_type_arena_free(VSS_TypeArena *arena) {
@@ -323,6 +329,31 @@ VSS_SysType *vss_sys_type_option(VSS_TypeArena *arena, VSS_SysType *inner) {
 VSS_SysType *vss_sys_type_result(VSS_TypeArena *arena, VSS_SysType *ok_type, VSS_SysType *err_type) {
     VSS_SysType *args[2] = {ok_type, err_type};
     return vss_sys_type_generic_app(arena, arena->t_result_base, args, 2);
+}
+
+VSS_SysType *vss_sys_type_shared(VSS_TypeArena *arena, VSS_SysType *inner) {
+    VSS_SysType *args[1] = {inner};
+    return vss_sys_type_generic_app(arena, arena->t_shared_base, args, 1);
+}
+
+VSS_SysType *vss_sys_type_sync_shared(VSS_TypeArena *arena, VSS_SysType *inner) {
+    VSS_SysType *args[1] = {inner};
+    return vss_sys_type_generic_app(arena, arena->t_sync_shared_base, args, 1);
+}
+
+VSS_SysType *vss_sys_type_mutex(VSS_TypeArena *arena, VSS_SysType *inner) {
+    VSS_SysType *args[1] = {inner};
+    return vss_sys_type_generic_app(arena, arena->t_mutex_base, args, 1);
+}
+
+VSS_SysType *vss_sys_type_channel(VSS_TypeArena *arena, VSS_SysType *inner) {
+    VSS_SysType *args[1] = {inner};
+    return vss_sys_type_generic_app(arena, arena->t_channel_base, args, 1);
+}
+
+VSS_SysType *vss_sys_type_join_handle(VSS_TypeArena *arena, VSS_SysType *inner) {
+    VSS_SysType *args[1] = {inner};
+    return vss_sys_type_generic_app(arena, arena->t_join_handle_base, args, 1);
 }
 
 VSS_SysType *vss_sys_type_ref_with_region(VSS_TypeArena *arena,
@@ -570,9 +601,15 @@ bool vss_sys_type_is_copy(const VSS_SysType *t) {
         case VSS_SYS_TYPE_TEXT:
         case VSS_SYS_TYPE_SLICE:
         case VSS_SYS_TYPE_SHAPE:
-        case VSS_SYS_TYPE_CHOICES:
         case VSS_SYS_TYPE_GENERIC_PARAM:
             return false;
+        case VSS_SYS_TYPE_CHOICES:
+            for (size_t i = 0; i < t->as.choices.variant_count; i++) {
+                for (size_t j = 0; j < t->as.choices.variants[i].payload_count; j++) {
+                    if (!vss_sys_type_is_copy(t->as.choices.variants[i].payload_types[j])) return false;
+                }
+            }
+            return true;
         case VSS_SYS_TYPE_ARRAY:
             return vss_sys_type_is_copy(t->as.array.elem);
         case VSS_SYS_TYPE_TUPLE:
@@ -595,6 +632,181 @@ bool vss_sys_type_is_copy(const VSS_SysType *t) {
             return true;
     }
     return false;
+}
+
+static bool is_named_generic_base(const VSS_SysType *base, const char *name) {
+    if (!base || !name) return false;
+    if (base->kind == VSS_SYS_TYPE_SHAPE && base->as.shape.name) {
+        return strcmp(base->as.shape.name, name) == 0;
+    }
+    if (base->kind == VSS_SYS_TYPE_CHOICES && base->as.choices.name) {
+        return strcmp(base->as.choices.name, name) == 0;
+    }
+    return false;
+}
+
+static bool type_is_send_depth(const VSS_SysType *t, int depth);
+static bool type_is_sync_depth(const VSS_SysType *t, int depth);
+
+static bool type_is_send_depth(const VSS_SysType *t, int depth) {
+    if (!t || depth > 64) return false;
+    switch (t->kind) {
+        case VSS_SYS_TYPE_UNIT:
+        case VSS_SYS_TYPE_BOOL:
+        case VSS_SYS_TYPE_I8:
+        case VSS_SYS_TYPE_I16:
+        case VSS_SYS_TYPE_I32:
+        case VSS_SYS_TYPE_I64:
+        case VSS_SYS_TYPE_U8:
+        case VSS_SYS_TYPE_U16:
+        case VSS_SYS_TYPE_U32:
+        case VSS_SYS_TYPE_U64:
+        case VSS_SYS_TYPE_F32:
+        case VSS_SYS_TYPE_F64:
+        case VSS_SYS_TYPE_CHAR:
+        case VSS_SYS_TYPE_TEXT:
+        case VSS_SYS_TYPE_INT_LIT:
+        case VSS_SYS_TYPE_FLOAT_LIT:
+        case VSS_SYS_TYPE_FN:
+        case VSS_SYS_TYPE_LIFETIME:
+            return true;
+        case VSS_SYS_TYPE_ARRAY:
+            return type_is_send_depth(t->as.array.elem, depth + 1);
+        case VSS_SYS_TYPE_TUPLE:
+            for (size_t i = 0; i < t->as.tuple.count; i++) {
+                if (!type_is_send_depth(t->as.tuple.elems[i], depth + 1)) return false;
+            }
+            return true;
+        case VSS_SYS_TYPE_SHAPE:
+            for (size_t i = 0; i < t->as.shape.field_count; i++) {
+                if (!type_is_send_depth(t->as.shape.fields[i].type, depth + 1)) return false;
+            }
+            return true;
+        case VSS_SYS_TYPE_CHOICES:
+            for (size_t i = 0; i < t->as.choices.variant_count; i++) {
+                for (size_t j = 0; j < t->as.choices.variants[i].payload_count; j++) {
+                    if (!type_is_send_depth(t->as.choices.variants[i].payload_types[j], depth + 1)) return false;
+                }
+            }
+            return true;
+        case VSS_SYS_TYPE_REF:
+            /* view T is Send iff T: Sync; edit T is Send iff T: Send (and lifetime checked at spawn) */
+            if (!t->as.ref.is_mut) {
+                return type_is_sync_depth(t->as.ref.inner, depth + 1);
+            }
+            return type_is_send_depth(t->as.ref.inner, depth + 1);
+        case VSS_SYS_TYPE_GENERIC_APP: {
+            const VSS_SysType *base = t->as.generic_app.base;
+            if (is_named_generic_base(base, "Shared")) {
+                return false; /* Non-atomic RC is strictly !Send */
+            }
+            if (is_named_generic_base(base, "SyncShared")) {
+                return t->as.generic_app.arg_count == 1 &&
+                       type_is_send_depth(t->as.generic_app.args[0], depth + 1) &&
+                       type_is_sync_depth(t->as.generic_app.args[0], depth + 1);
+            }
+            if (is_named_generic_base(base, "Mutex") ||
+                is_named_generic_base(base, "Channel") ||
+                is_named_generic_base(base, "JoinHandle")) {
+                return t->as.generic_app.arg_count == 1 &&
+                       type_is_send_depth(t->as.generic_app.args[0], depth + 1);
+            }
+            if (is_named_generic_base(base, "Option") ||
+                is_named_generic_base(base, "Result")) {
+                for (size_t i = 0; i < t->as.generic_app.arg_count; i++) {
+                    if (!type_is_send_depth(t->as.generic_app.args[i], depth + 1)) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
+bool vss_sys_type_is_send(const VSS_SysType *t) {
+    return type_is_send_depth(t, 0);
+}
+
+bool vss_sys_type_is_sync(const VSS_SysType *t) {
+    return type_is_sync_depth(t, 0);
+}
+
+static bool type_is_sync_depth(const VSS_SysType *t, int depth) {
+    if (!t || depth > 64) return false;
+    switch (t->kind) {
+        case VSS_SYS_TYPE_UNIT:
+        case VSS_SYS_TYPE_BOOL:
+        case VSS_SYS_TYPE_I8:
+        case VSS_SYS_TYPE_I16:
+        case VSS_SYS_TYPE_I32:
+        case VSS_SYS_TYPE_I64:
+        case VSS_SYS_TYPE_U8:
+        case VSS_SYS_TYPE_U16:
+        case VSS_SYS_TYPE_U32:
+        case VSS_SYS_TYPE_U64:
+        case VSS_SYS_TYPE_F32:
+        case VSS_SYS_TYPE_F64:
+        case VSS_SYS_TYPE_CHAR:
+        case VSS_SYS_TYPE_TEXT:
+        case VSS_SYS_TYPE_INT_LIT:
+        case VSS_SYS_TYPE_FLOAT_LIT:
+        case VSS_SYS_TYPE_FN:
+        case VSS_SYS_TYPE_LIFETIME:
+            return true;
+        case VSS_SYS_TYPE_ARRAY:
+            return type_is_sync_depth(t->as.array.elem, depth + 1);
+        case VSS_SYS_TYPE_TUPLE:
+            for (size_t i = 0; i < t->as.tuple.count; i++) {
+                if (!type_is_sync_depth(t->as.tuple.elems[i], depth + 1)) return false;
+            }
+            return true;
+        case VSS_SYS_TYPE_SHAPE:
+            for (size_t i = 0; i < t->as.shape.field_count; i++) {
+                if (!type_is_sync_depth(t->as.shape.fields[i].type, depth + 1)) return false;
+            }
+            return true;
+        case VSS_SYS_TYPE_CHOICES:
+            for (size_t i = 0; i < t->as.choices.variant_count; i++) {
+                for (size_t j = 0; j < t->as.choices.variants[i].payload_count; j++) {
+                    if (!type_is_sync_depth(t->as.choices.variants[i].payload_types[j], depth + 1)) return false;
+                }
+            }
+            return true;
+        case VSS_SYS_TYPE_REF:
+            /* edit T is NEVER Sync; view T is Sync iff T: Sync */
+            if (t->as.ref.is_mut) return false;
+            return type_is_sync_depth(t->as.ref.inner, depth + 1);
+        case VSS_SYS_TYPE_GENERIC_APP: {
+            const VSS_SysType *base = t->as.generic_app.base;
+            if (is_named_generic_base(base, "Shared") ||
+                is_named_generic_base(base, "JoinHandle")) {
+                return false;
+            }
+            if (is_named_generic_base(base, "SyncShared")) {
+                return t->as.generic_app.arg_count == 1 &&
+                       type_is_send_depth(t->as.generic_app.args[0], depth + 1) &&
+                       type_is_sync_depth(t->as.generic_app.args[0], depth + 1);
+            }
+            if (is_named_generic_base(base, "Mutex") ||
+                is_named_generic_base(base, "Channel")) {
+                /* Mutual exclusion / synchronized queue makes Mutex[T] and Channel[T] Sync iff T: Send */
+                return t->as.generic_app.arg_count == 1 &&
+                       type_is_send_depth(t->as.generic_app.args[0], depth + 1);
+            }
+            if (is_named_generic_base(base, "Option") ||
+                is_named_generic_base(base, "Result")) {
+                for (size_t i = 0; i < t->as.generic_app.arg_count; i++) {
+                    if (!type_is_sync_depth(t->as.generic_app.args[i], depth + 1)) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
 }
 
 bool vss_sys_type_is_cast_valid(const VSS_SysType *from, const VSS_SysType *to) {

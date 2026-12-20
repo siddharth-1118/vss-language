@@ -1,0 +1,165 @@
+note VSS Hardware & HDL Test Suite (Verilog, SystemVerilog, VHDL + RTL Simulator)
+
+grab "hdl"
+
+note 1. Test Hardware Bitwise Primitives
+when hdl.mask(4) not_same_as 15
+    raise "mask(4) failed"
+finish
+when hdl.bit_not(10, 4) not_same_as 5
+    raise "bit_not(10, 4) failed"
+finish
+when hdl.bit_slice(173, 7, 4) not_same_as 10
+    raise "bit_slice(0xAD, 7, 4) failed"
+finish
+when hdl.bit_popcount(173) not_same_as 5
+    raise "bit_popcount(0xAD) failed"
+finish
+when hdl.bit_concat(10, 5, 4) not_same_as 165
+    raise "bit_concat(0xA, 0x5, 4) failed"
+finish
+when hdl.to_bin(10, 4) not_same_as "1010"
+    raise "to_bin(10, 4) failed"
+finish
+when hdl.to_hex(173, 8) not_same_as "AD"
+    raise "to_hex(173, 8) failed"
+finish
+when hdl.to_signed(255, 8) not_same_as -1
+    raise "to_signed(255, 8) failed"
+finish
+
+note 2. Build a Parameterized Hardware Counter + FSM Module
+make m becomes hdl.module("pwm_counter")
+m.param("WIDTH", 8, 32)
+m.localparam("MAX_VAL", 255, 8)
+m.enum_type("state", ["IDLE", "RUN", "DONE"])
+m.clock("clk")
+m.reset("rst", no)
+m.input("enable", 1)
+m.output_reg("count", 8)
+m.output("is_zero", 1)
+m.wire("next_count", 8)
+
+m.assign("is_zero", hdl.cond_eq("count", hdl.lit(0, 8)))
+
+m.comb("next_count_logic", [
+    hdl.stmt_if(
+        hdl.cond_eq("enable", hdl.lit(1, 1)),
+        [hdl.stmt_assign("next_count", hdl.expr_add("count", hdl.lit(1, 8)))],
+        [hdl.stmt_assign("next_count", "count")]
+    )
+])
+
+m.seq(
+    "counter_reg",
+    "clk",
+    "rst",
+    no,
+    [hdl.stmt_assign("count", hdl.lit(0, 8))],
+    [hdl.stmt_assign("count", "next_count")]
+)
+
+m.assert_prop("p_no_overflow_on_rst", "clk", "rst ? (count == 0) : 1'b1", "Count must be 0 during reset")
+m.cover_prop("c_hit_max", "clk", "count == 8'd255")
+
+note 3. Verify Verilog (IEEE 1364-2001) Output
+make v_src becomes m.to_verilog()
+when (__string_find(v_src, "module pwm_counter") below 0)
+    raise "Verilog missing module declaration"
+finish
+when (__string_find(v_src, "parameter WIDTH = 8") below 0)
+    raise "Verilog missing parameter"
+finish
+when (__string_find(v_src, "output reg [7:0] count") below 0)
+    raise "Verilog missing output reg"
+finish
+when (__string_find(v_src, "always @(*) begin") below 0)
+    raise "Verilog missing always @(*)"
+finish
+when (__string_find(v_src, "always @(posedge clk or posedge rst) begin") below 0)
+    raise "Verilog missing sequential always block"
+finish
+
+note 4. Verify SystemVerilog (IEEE 1800-2017) Output
+make sv_src becomes m.to_systemverilog()
+when (__string_find(sv_src, "output logic [7:0] count") below 0)
+    raise "SystemVerilog missing output logic"
+finish
+when (__string_find(sv_src, "typedef enum logic [1:0]") below 0)
+    raise "SystemVerilog missing typedef enum"
+finish
+when (__string_find(sv_src, "always_comb begin") below 0)
+    raise "SystemVerilog missing always_comb"
+finish
+when (__string_find(sv_src, "always_ff @(posedge clk or posedge rst) begin") below 0)
+    raise "SystemVerilog missing always_ff"
+finish
+when (__string_find(sv_src, "assert property (@(posedge clk)") below 0)
+    raise "SystemVerilog missing SVA assert property"
+finish
+when (__string_find(sv_src, "cover property (@(posedge clk)") below 0)
+    raise "SystemVerilog missing SVA cover property"
+finish
+
+note 5. Verify VHDL (IEEE 1076-2008) Output
+make vhdl_src becomes m.to_vhdl()
+when (__string_find(vhdl_src, "library IEEE;") below 0)
+    raise "VHDL missing library IEEE"
+finish
+when (__string_find(vhdl_src, "entity pwm_counter is") below 0)
+    raise "VHDL missing entity"
+finish
+when (__string_find(vhdl_src, "count : out std_logic_vector(7 downto 0)") below 0)
+    raise "VHDL missing std_logic_vector port"
+finish
+when (__string_find(vhdl_src, "architecture rtl of pwm_counter is") below 0)
+    raise "VHDL missing architecture"
+finish
+when (__string_find(vhdl_src, "elsif rising_edge(clk) then") below 0)
+    raise "VHDL missing rising_edge(clk)"
+finish
+
+note 6. Verify Verilog Testbench Output
+make tb_src becomes m.to_verilog_tb("clk", "rst", 10)
+when (__string_find(tb_src, "$dumpfile(\"pwm_counter.vcd\")") below 0)
+    raise "Testbench missing $dumpfile"
+finish
+
+note 7. Verify Cycle-Accurate RTL Simulation & VCD Export
+make rtl_sim becomes hdl.sim(m)
+task counter_eval needs s
+    when s.get("rst") same_as 1
+        s.set_reg("count", 0)
+    orwhen s.get("enable") same_as 1
+        s.set_reg("count", s.get("count") + 1)
+    finish
+    when s.get("count") same_as 0
+        s.set_reg("is_zero", 1)
+    otherwise
+        s.set_reg("is_zero", 0)
+    finish
+finish
+rtl_sim.on_cycle(counter_eval)
+
+rtl_sim.set_input("rst", 1)
+rtl_sim.set_input("enable", 0)
+rtl_sim.step()
+rtl_sim.assert_eq("count", 0, "Reset should hold count at 0")
+rtl_sim.assert_eq("is_zero", 1, "is_zero should be 1 when count is 0")
+
+rtl_sim.set_input("rst", 0)
+rtl_sim.set_input("enable", 1)
+rtl_sim.run(5)
+rtl_sim.assert_eq("count", 5, "Counter should reach 5 after 5 enabled cycles")
+rtl_sim.assert_eq("is_zero", 0, "is_zero should be 0 when count is 5")
+
+make vcd becomes rtl_sim.to_vcd("1ns")
+when (__string_find(vcd, "$scope module pwm_counter $end") below 0)
+    raise "VCD missing module scope"
+finish
+when (__string_find(vcd, "#50") below 0)
+    raise "VCD missing cycle timestamp #50"
+finish
+
+say "Verilog / SystemVerilog / VHDL codegen + RTL simulator OK"
+say "ALL_HDL_TESTS_PASSED"

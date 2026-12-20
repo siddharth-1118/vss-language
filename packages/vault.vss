@@ -1,5 +1,5 @@
-note VSS Vault Standard Library - Protected Secret Manager
-note Prevents accidental API key leaks in logs, stdout, and git commits.
+note VSS Vault Standard Library - Local JSON Secret Store & Output Masker
+note NOTE: Stores secrets in local .vss_vault JSON (not encrypted at rest). Prevents accidental leaks in logs/stdout.
 
 grab filesystem
 grab json
@@ -17,7 +17,7 @@ task mask needs secret_val
     
     make head becomes string.substring(secret_val, 0, 4)
     make start_idx becomes str_len + -4
-    make tail becomes string.substring(secret_val, start_idx, 4)
+    make tail becomes string.substring(secret_val, start_idx, str_len)
     send head + "..." + tail
 finish
 
@@ -40,7 +40,7 @@ task store needs key, val
     when val_len at_least 8
         make head becomes string.substring(val, 0, 4)
         make start_idx becomes val_len + -4
-        make tail becomes string.substring(val, start_idx, 4)
+        make tail becomes string.substring(val, start_idx, val_len)
         make masked_val becomes head + "..." + tail
     finish
     

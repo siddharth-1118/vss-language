@@ -3,7 +3,6 @@
 #include <string.h>
 #include <stdarg.h>
 #include "semantic.h"
-#include "platform.h"
 #include "explorer.h"
 
 extern VSS_THREAD_LOCAL const char *vss_current_source;
@@ -513,49 +512,6 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
-        case VSS_STMT_MATCH: {
-            if (vss_explorer_is_active() && stmt->as.match_stmt.expr) {
-                const char *inf = infer_type(stmt->as.match_stmt.expr, scope);
-                vss_explorer_record_type_check("match", "target", "any", inf, true,
-                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
-            }
-            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
-                SemScope sub;
-                sub.vars = NULL;
-                sub.parent = scope;
-                VSS_PatternBindings bindings = {0};
-                vss_match_pattern_collect_bindings(stmt->as.match_stmt.arms[i].pattern, &bindings);
-                for (size_t b = 0; b < bindings.count; b++) {
-                    scope_define(&sub, bindings.names[b], bindings.types[b], false);
-                }
-                vss_pattern_bindings_free(&bindings);
-                if (vss_explorer_is_active() && stmt->as.match_stmt.arms[i].guard) {
-                    const char *ginf = infer_type(stmt->as.match_stmt.arms[i].guard, &sub);
-                    vss_explorer_record_type_check("match_guard", "guard", "boolean", ginf, true,
-                                                   stmt->id, stmt->token_id, stmt->line, stmt->column);
-                }
-                for (size_t j = 0; j < stmt->as.match_stmt.arms[i].block.count; j++) {
-                    if (!check_stmt(stmt->as.match_stmt.arms[i].block.statements[j], &sub)) {
-                        scope_free(&sub);
-                        return false;
-                    }
-                }
-                scope_free(&sub);
-            }
-            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
-                SemScope sub;
-                sub.vars = NULL;
-                sub.parent = scope;
-                for (size_t j = 0; j < stmt->as.match_stmt.otherwise_branch.count; j++) {
-                    if (!check_stmt(stmt->as.match_stmt.otherwise_branch.statements[j], &sub)) {
-                        scope_free(&sub);
-                        return false;
-                    }
-                }
-                scope_free(&sub);
-            }
-            break;
-        }
         case VSS_STMT_RAISE: {
             infer_type(stmt->as.raise_stmt.expression, scope);
             break;
@@ -571,22 +527,19 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
                 }
             }
             scope_free(&sub_try);
-
-            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
-                VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
-                SemScope sub_rescue;
-                sub_rescue.vars = NULL;
-                sub_rescue.parent = scope;
-                scope_define(&sub_rescue, rc->problem_var,
-                             rc->error_type ? rc->error_type : "text", true);
-                for (size_t j = 0; j < rc->body.count; j++) {
-                    if (!check_stmt(rc->body.statements[j], &sub_rescue)) {
-                        scope_free(&sub_rescue);
-                        return false;
-                    }
+            
+            SemScope sub_rescue;
+            sub_rescue.vars = NULL;
+            sub_rescue.parent = scope;
+            scope_define(&sub_rescue, stmt->as.attempt.problem_var,
+                         stmt->as.attempt.error_type ? stmt->as.attempt.error_type : "text", true);
+            for (size_t j = 0; j < stmt->as.attempt.rescue_body.count; j++) {
+                if (!check_stmt(stmt->as.attempt.rescue_body.statements[j], &sub_rescue)) {
+                    scope_free(&sub_rescue);
+                    return false;
                 }
-                scope_free(&sub_rescue);
             }
+            scope_free(&sub_rescue);
 
             if (stmt->as.attempt.always_body.count > 0) {
                 SemScope sub_always;
@@ -659,22 +612,19 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
-        case VSS_STMT_GRAB: {
-            char bind_buf[256];
-            if (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0') {
-                snprintf(bind_buf, sizeof(bind_buf), "%s", stmt->as.grab.alias);
-            } else {
-                vss_derive_module_binding_name(stmt->as.grab.module_name, bind_buf, sizeof(bind_buf));
-            }
-            if (bind_buf[0] != '\0') {
-                scope_define(scope, bind_buf, "any", false);
-                if (vss_explorer_is_active()) {
-                    vss_explorer_record_symbol("module", bind_buf, stmt->as.grab.module_name,
-                                               stmt->id, stmt->token_id, stmt->line, stmt->column);
-                }
-            }
+        case VSS_STMT_EMIT:
+            infer_type(stmt->as.emit.key_expr, scope);
+            infer_type(stmt->as.emit.val_expr, scope);
             break;
-        }
+        case VSS_STMT_CHECKPOINT:
+            infer_type(stmt->as.checkpoint.interval_expr, scope);
+            break;
+        case VSS_STMT_STEP:
+            if (stmt->as.step.out_var) scope_define(scope, stmt->as.step.out_var, "any", false);
+            break;
+        case VSS_STMT_RETRY:
+            infer_type(stmt->as.retry.max_attempts_expr, scope);
+            break;
         default:
             break;
     }

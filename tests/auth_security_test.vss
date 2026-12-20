@@ -1,0 +1,219 @@
+note VSS Auth Security Regression Tests (Phase 12 Priority 1)
+grab auth
+grab orm
+grab crypto
+
+orm.connect(":memory:")
+auth.setup()
+
+note 1. Configure valid work factors and reject weak work factors
+make cfg_bad becomes auth.configure(1024, 1, 1, 3600)
+when cfg_bad not_same_as no
+    say "FAIL: weak Argon2id m_cost should be rejected"
+    __system_exit(1)
+finish
+
+make cfg_ok becomes auth.configure(8192, 2, 1, 3600)
+when cfg_ok not_same_as yes
+    say "FAIL: valid Argon2id config should succeed"
+    __system_exit(1)
+finish
+
+note 2. Register two users with identical passwords -> unique salts & Argon2id PHC format
+make r1 becomes auth.register("alice", "CorrectHorseBatteryStaple!")
+make r2 becomes auth.register("bob", "CorrectHorseBatteryStaple!")
+when r1 not_same_as yes
+    say "FAIL: user registration failed (r1)"
+    __system_exit(1)
+finish
+when r2 not_same_as yes
+    say "FAIL: user registration failed (r2)"
+    __system_exit(1)
+finish
+
+make dup becomes auth.register("alice", "AnotherPassword123")
+when dup not_same_as no
+    say "FAIL: duplicate username should be rejected"
+    __system_exit(1)
+finish
+
+make row_alice becomes (orm.query_params("SELECT username, password_hash FROM users WHERE username = ?", ["alice"])) item 0
+make row_bob becomes (orm.query_params("SELECT username, password_hash FROM users WHERE username = ?", ["bob"])) item 0
+make hash_alice becomes row_alice field "password_hash"
+make hash_bob becomes row_bob field "password_hash"
+
+when __string_substring(hash_alice, 0, 14) not_same_as "$argon2id$v=19"
+    say "FAIL: alice hash is not Argon2id PHC format"
+    __system_exit(1)
+finish
+when hash_alice same_as hash_bob
+    say "FAIL: identical passwords produced identical hashes (salt reuse!)"
+    __system_exit(1)
+finish
+
+note 3. Login success, wrong password rejection, and SQL injection resistance
+make tok_alice becomes auth.login("alice", "CorrectHorseBatteryStaple!")
+when tok_alice same_as empty
+    say "FAIL: valid login did not return token"
+    __system_exit(1)
+finish
+when __size(tok_alice) not_same_as 64
+    say "FAIL: valid login token length is not 64"
+    __system_exit(1)
+finish
+
+make bad_login becomes auth.login("alice", "WrongPassword")
+when bad_login not_same_as empty
+    say "FAIL: wrong password should not log in"
+    __system_exit(1)
+finish
+
+make sqli1 becomes auth.login("' OR '1'='1", "anything")
+make sqli2 becomes auth.login("alice' --", "anything")
+make sqli_sess becomes auth.validate_session("' OR '1'='1")
+when sqli1 not_same_as empty
+    say "FAIL: SQL injection attempt 1 was not rejected"
+    __system_exit(1)
+finish
+when sqli2 not_same_as empty
+    say "FAIL: SQL injection attempt 2 was not rejected"
+    __system_exit(1)
+finish
+when sqli_sess not_same_as empty
+    say "FAIL: SQL injection attempt 3 was not rejected"
+    __system_exit(1)
+finish
+
+note 4. Session validation and logout
+make sess_user becomes auth.validate_session(tok_alice)
+when sess_user not_same_as "alice"
+    say "FAIL: validate_session did not return alice"
+    __system_exit(1)
+finish
+
+auth.logout(tok_alice)
+make after_logout becomes auth.validate_session(tok_alice)
+when after_logout not_same_as empty
+    say "FAIL: session still valid after logout"
+    __system_exit(1)
+finish
+
+note 5. Session expiration enforcement
+make exp_sess becomes map []
+make exp_tok becomes crypto.random_hex(32)
+set exp_sess field "token" becomes crypto.sha3_256(exp_tok)
+set exp_sess field "username" becomes "alice"
+set exp_sess field "expires_at" becomes "1000000000"
+orm.insert("sessions", exp_sess, ["token", "username", "expires_at"])
+make exp_res becomes auth.validate_session(exp_tok)
+when exp_res not_same_as empty
+    say "FAIL: expired session was accepted"
+    __system_exit(1)
+finish
+
+note 6. Legacy SHA3-256 -> Argon2id safe migration (without lockout or silent reinterpretation)
+make legacy_u becomes map []
+set legacy_u field "username" becomes "legacy_user"
+set legacy_u field "password_hash" becomes crypto.sha3_256("LegacyPass!99")
+orm.insert("users", legacy_u, ["username", "password_hash"])
+
+make legacy_bad becomes auth.login("legacy_user", "WrongPass")
+when legacy_bad not_same_as empty
+    say "FAIL: legacy user wrong password accepted"
+    __system_exit(1)
+finish
+
+make legacy_tok becomes auth.login("legacy_user", "LegacyPass!99")
+when legacy_tok same_as empty
+    say "FAIL: legacy user valid password rejected (lockout!)"
+    __system_exit(1)
+finish
+
+make migrated_row becomes (orm.query_params("SELECT username, password_hash FROM users WHERE username = ?", ["legacy_user"])) item 0
+make migrated_hash becomes migrated_row field "password_hash"
+when __string_substring(migrated_hash, 0, 14) not_same_as "$argon2id$v=19"
+    say "FAIL: legacy user was not migrated to Argon2id on login"
+    __system_exit(1)
+finish
+
+make post_mig_tok becomes auth.login("legacy_user", "LegacyPass!99")
+when post_mig_tok same_as empty
+    say "FAIL: migrated user could not log in with Argon2id"
+    __system_exit(1)
+finish
+
+note 7. Unknown/corrupted hash format must never be silently reinterpreted
+make bad_u becomes map []
+set bad_u field "username" becomes "corrupt_user"
+set bad_u field "password_hash" becomes "$bcrypt$2b$12$notvalid"
+orm.insert("users", bad_u, ["username", "password_hash"])
+make bad_u_tok becomes auth.login("corrupt_user", "anything")
+when bad_u_tok not_same_as empty
+    say "FAIL: unknown hash format was not rejected"
+    __system_exit(1)
+finish
+
+note 8. Exact session expiration boundary (expires_at == now_ts must be rejected)
+make bnd_sess becomes map []
+make bnd_tok becomes crypto.random_hex(32)
+make bnd_now becomes __time_format(__time_now(), "%Y%m%d%H%M%S")
+set bnd_sess field "token" becomes crypto.sha3_256(bnd_tok)
+set bnd_sess field "username" becomes "alice"
+set bnd_sess field "expires_at" becomes bnd_now
+orm.insert("sessions", bnd_sess, ["token", "username", "expires_at"])
+make bnd_res becomes auth.validate_session(bnd_tok)
+when bnd_res not_same_as empty
+    say "FAIL: session at exact expiration boundary was accepted"
+    __system_exit(1)
+finish
+
+note 9. Atomic CAS migration guard (UPDATE ... WHERE username = ? AND password_hash = ?)
+make cas_u becomes map []
+make cas_old_hash becomes crypto.sha3_256("OldLegacyPass")
+make cas_new_hash becomes crypto.argon2id_hash("NewConcurrentPass", 8192, 1, 1)
+set cas_u field "username" becomes "cas_user"
+set cas_u field "password_hash" becomes cas_new_hash
+orm.insert("users", cas_u, ["username", "password_hash"])
+note Simulate stale legacy migration attempt with cas_old_hash -> must NOT overwrite cas_new_hash
+orm.execute_params("UPDATE users SET password_hash = ? WHERE username = ? AND password_hash = ?", ["OVERWRITTEN", "cas_user", cas_old_hash])
+make cas_row becomes (orm.query_params("SELECT password_hash FROM users WHERE username = ?", ["cas_user"])) item 0
+when (cas_row field "password_hash") not_same_as cas_new_hash
+    say "FAIL: stale CAS migration overwrote newer credential!"
+    __system_exit(1)
+finish
+
+note 10. Phase 16 AUTH-02/AUTH-03/AUTH-05: hashed session storage, login password length limit, config upper bounds
+make tok_check becomes auth.login("alice", "CorrectHorseBatteryStaple!")
+when tok_check same_as empty
+    say "FAIL: alice re-login failed"
+    __system_exit(1)
+finish
+make raw_sess_rows becomes orm.query_params("SELECT token FROM sessions WHERE token = ?", [tok_check])
+when __size(raw_sess_rows) not_same_as 0
+    say "FAIL: raw session token stored in database (AUTH-02)!"
+    __system_exit(1)
+finish
+make hashed_sess_rows becomes orm.query_params("SELECT token FROM sessions WHERE token = ?", [crypto.sha3_256(tok_check)])
+when __size(hashed_sess_rows) not_same_as 1
+    say "FAIL: hashed session token missing in database (AUTH-02)!"
+    __system_exit(1)
+finish
+
+make long_pw becomes "A"
+make li becomes 0
+during li below 11
+    long_pw becomes long_pw + long_pw
+    li becomes li + 1
+finish
+make long_login becomes auth.login("alice", long_pw)
+when long_login not_same_as empty
+    say "FAIL: login accepted >1024-byte password (AUTH-03)!"
+    __system_exit(1)
+finish
+
+when auth.configure(524288, 2, 1, 3600) not_same_as no
+    say "FAIL: auth.configure accepted excessive m_cost (AUTH-05)!"
+    __system_exit(1)
+finish
+
+say "ALL AUTH SECURITY REGRESSION TESTS PASSED"

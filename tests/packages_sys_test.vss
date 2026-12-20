@@ -5,6 +5,8 @@ grab ffi
 grab process
 grab ipc
 
+make failures becomes 0
+
 say "=========================================="
 say "Testing 'buffer' Package Import..."
 say "=========================================="
@@ -13,6 +15,7 @@ make b_len becomes buffer.length(b)
 say "Buffer length via package: " + b_len
 when b_len not_same_as 18
     say "FAIL: buffer.length"
+    failures becomes failures + 1
 finish
 
 make b_slice becomes buffer.slice(b, 4, 8)
@@ -20,6 +23,7 @@ make slice_text becomes buffer.to_text(b_slice)
 say "Sliced buffer text: " + slice_text
 when slice_text not_same_as "CHROMIUM"
     say "FAIL: buffer.slice"
+    failures becomes failures + 1
 finish
 
 say "=========================================="
@@ -31,6 +35,7 @@ make my_pid becomes ffi.invoke(pid_fn, "int")
 say "Current PID via ffi.invoke: " + my_pid
 when my_pid at_most 0
     say "FAIL: ffi.invoke"
+    failures becomes failures + 1
 finish
 ffi.close_lib(k32)
 
@@ -44,6 +49,7 @@ make msg_str becomes buffer.to_text(msg_buf)
 say "IPC roundtrip message: " + msg_str
 when msg_str not_same_as "RENDER_FRAME_ACK"
     say "FAIL: ipc.pipe_receive"
+    failures becomes failures + 1
 finish
 ipc.pipe_close(chan)
 
@@ -54,6 +60,12 @@ make exit_code becomes process.execute("cmd.exe /c exit 0")
 say "Process exit code: " + exit_code
 when exit_code not_same_as 0
     say "FAIL: process.execute"
+    failures becomes failures + 1
+finish
+
+when failures above 0
+    say "FAIL: " + failures + " check(s) failed"
+    __system_exit(1)
 finish
 
 say "=========================================="

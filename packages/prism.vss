@@ -88,134 +88,57 @@ object FrameBuffer
     finish
 
     task clear needs r, g, b
-        make total becomes mine.width * mine.height
-        make cr becomes _clamp_u8(r)
-        make cg becomes _clamp_u8(g)
-        make cb becomes _clamp_u8(b)
-        make i becomes 0
-        make idx becomes 0
-        during i below total
-            idx becomes i * 3
-            __buffer_set_u8(mine.data, idx, cr)
-            __buffer_set_u8(mine.data, idx + 1, cg)
-            __buffer_set_u8(mine.data, idx + 2, cb)
-            i becomes i + 1
-        finish
+        __prism_clear(mine.data, mine.width, mine.height, r, g, b)
+    finish
+
+    task copy_from needs src
+        __prism_copy_buf(mine.data, src.data)
     finish
 
     task clone needs
         make copy becomes FrameBuffer(mine.width, mine.height)
-        make total becomes mine.width * mine.height * 3
-        make i becomes 0
-        during i below total
-            __buffer_set_u8(copy.data, i, __buffer_get_u8(mine.data, i))
-            i becomes i + 1
-        finish
+        __prism_copy_buf(copy.data, mine.data)
         send copy
     finish
 
     task draw_gradient needs r1, g1, b1, r2, g2, b2
-        make y becomes 0
-        make x becomes 0
-        make t becomes 0
-        make r becomes 0
-        make g becomes 0
-        make b becomes 0
-        make idx becomes 0
-        during y below mine.height
-            t becomes y / mine.height
-            r becomes _clamp_u8(r1 + ((r2 - r1) * t))
-            g becomes _clamp_u8(g1 + ((g2 - g1) * t))
-            b becomes _clamp_u8(b1 + ((b2 - b1) * t))
-            x becomes 0
-            during x below mine.width
-                idx becomes ((y * mine.width) + x) * 3
-                __buffer_set_u8(mine.data, idx, r)
-                __buffer_set_u8(mine.data, idx + 1, g)
-                __buffer_set_u8(mine.data, idx + 2, b)
-                x becomes x + 1
-            finish
-            y becomes y + 1
-        finish
+        __prism_draw_gradient(mine.data, mine.width, mine.height, r1, g1, b1, r2, g2, b2, yes)
     finish
 
     task fill_rect needs rx, ry, rw, rh, r, g, b
-        make x0 becomes __math_floor(rx)
-        make y0 becomes __math_floor(ry)
-        make x1 becomes __math_floor(rx + rw)
-        make y1 becomes __math_floor(ry + rh)
-        when x0 below 0
-            x0 becomes 0
-        finish
-        when y0 below 0
-            y0 becomes 0
-        finish
-        when x1 above mine.width
-            x1 becomes mine.width
-        finish
-        when y1 above mine.height
-            y1 becomes mine.height
-        finish
-        make cr becomes _clamp_u8(r)
-        make cg becomes _clamp_u8(g)
-        make cb becomes _clamp_u8(b)
-        make y becomes y0
-        make x becomes 0
-        make idx becomes 0
-        during y below y1
-            x becomes x0
-            during x below x1
-                idx becomes ((y * mine.width) + x) * 3
-                __buffer_set_u8(mine.data, idx, cr)
-                __buffer_set_u8(mine.data, idx + 1, cg)
-                __buffer_set_u8(mine.data, idx + 2, cb)
-                x becomes x + 1
-            finish
-            y becomes y + 1
-        finish
+        __prism_fill_rect(mine.data, mine.width, mine.height, rx, ry, rw, rh, r, g, b, 1.0)
+    finish
+
+    task fill_rect_alpha needs rx, ry, rw, rh, r, g, b, alpha
+        __prism_fill_rect(mine.data, mine.width, mine.height, rx, ry, rw, rh, r, g, b, alpha)
+    finish
+
+    task fill_rounded_rect needs rx, ry, rw, rh, rad, r, g, b, alpha
+        __prism_fill_rounded_rect(mine.data, mine.width, mine.height, rx, ry, rw, rh, rad, r, g, b, alpha)
+    finish
+
+    task stroke_rounded_rect needs rx, ry, rw, rh, rad, thick, r, g, b, alpha
+        __prism_stroke_rounded_rect(mine.data, mine.width, mine.height, rx, ry, rw, rh, rad, thick, r, g, b, alpha)
     finish
 
     task fill_circle needs cx, cy, radius, r, g, b
-        make r2 becomes radius * radius
-        make x0 becomes __math_floor(cx - radius)
-        make y0 becomes __math_floor(cy - radius)
-        make x1 becomes __math_ceil(cx + radius)
-        make y1 becomes __math_ceil(cy + radius)
-        when x0 below 0
-            x0 becomes 0
-        finish
-        when y0 below 0
-            y0 becomes 0
-        finish
-        when x1 above mine.width
-            x1 becomes mine.width
-        finish
-        when y1 above mine.height
-            y1 becomes mine.height
-        finish
-        make cr becomes _clamp_u8(r)
-        make cg becomes _clamp_u8(g)
-        make cb becomes _clamp_u8(b)
-        make y becomes y0
-        make x becomes 0
-        make dx becomes 0
-        make dy becomes 0
-        make idx becomes 0
-        during y below y1
-            dy becomes y - cy
-            x becomes x0
-            during x below x1
-                dx becomes x - cx
-                when ((dx * dx) + (dy * dy)) below (r2 + 1)
-                    idx becomes ((y * mine.width) + x) * 3
-                    __buffer_set_u8(mine.data, idx, cr)
-                    __buffer_set_u8(mine.data, idx + 1, cg)
-                    __buffer_set_u8(mine.data, idx + 2, cb)
-                finish
-                x becomes x + 1
-            finish
-            y becomes y + 1
-        finish
+        __prism_fill_circle(mine.data, mine.width, mine.height, cx, cy, radius, r, g, b, 1.0)
+    finish
+
+    task fill_circle_alpha needs cx, cy, radius, r, g, b, alpha
+        __prism_fill_circle(mine.data, mine.width, mine.height, cx, cy, radius, r, g, b, alpha)
+    finish
+
+    task draw_line_aa needs x0, y0, x1, y1, thick, r, g, b, alpha
+        __prism_draw_line(mine.data, mine.width, mine.height, x0, y0, x1, y1, thick, r, g, b, alpha)
+    finish
+
+    task radial_glow needs cx, cy, radius, r, g, b, intensity
+        __prism_radial_glow(mine.data, mine.width, mine.height, cx, cy, radius, r, g, b, intensity)
+    finish
+
+    task blit needs src_fb, ox, oy, alpha
+        __prism_blit_rgb(mine.data, mine.width, mine.height, src_fb.data, src_fb.width, src_fb.height, ox, oy, alpha)
     finish
 
     task draw_line needs x0, y0, x1, y1, r, g, b
@@ -251,34 +174,7 @@ finish
 note === VFX Pipeline Functions ===
 
 task fx_vignette needs frame, strength
-    make w becomes frame.width
-    make h becomes frame.height
-    make cx becomes w / 2
-    make cy becomes h / 2
-    make max_d2 becomes (cx * cx) + (cy * cy)
-    make y becomes 0
-    make x becomes 0
-    make dx becomes 0
-    make dy becomes 0
-    make factor becomes 1
-    make idx becomes 0
-    during y below h
-        dy becomes y - cy
-        x becomes 0
-        during x below w
-            dx becomes x - cx
-            factor becomes 1 - (strength * (((dx * dx) + (dy * dy)) / max_d2))
-            when factor below 0.1
-                factor becomes 0.1
-            finish
-            idx becomes ((y * w) + x) * 3
-            __buffer_set_u8(frame.data, idx, _clamp_u8(__buffer_get_u8(frame.data, idx) * factor))
-            __buffer_set_u8(frame.data, idx + 1, _clamp_u8(__buffer_get_u8(frame.data, idx + 1) * factor))
-            __buffer_set_u8(frame.data, idx + 2, _clamp_u8(__buffer_get_u8(frame.data, idx + 2) * factor))
-            x becomes x + 1
-        finish
-        y becomes y + 1
-    finish
+    __prism_fx_vignette(frame.data, frame.width, frame.height, strength)
     send frame
 finish
 
@@ -317,36 +213,7 @@ task fx_chromatic_aberration needs frame, shift
 finish
 
 task fx_glitch needs frame, seed, intensity
-    make src becomes frame.clone()
-    make w becomes frame.width
-    make h becomes frame.height
-    make y becomes 0
-    make x becomes 0
-    make band becomes 0
-    make offset becomes 0
-    make sx becomes 0
-    make idx becomes 0
-    make sidx becomes 0
-    during y below h
-        band becomes __math_floor(y / 6)
-        offset becomes (((band * 37) + (seed * 13)) % (intensity * 2 + 1)) - intensity
-        when ((band + seed) % 5) not_same_as 0
-            offset becomes 0
-        finish
-        when offset not_same_as 0
-            x becomes 0
-            during x below w
-                sx becomes (x + offset + w) % w
-                idx becomes ((y * w) + x) * 3
-                sidx becomes ((y * w) + sx) * 3
-                __buffer_set_u8(frame.data, idx, __buffer_get_u8(src.data, sidx))
-                __buffer_set_u8(frame.data, idx + 1, __buffer_get_u8(src.data, sidx + 1))
-                __buffer_set_u8(frame.data, idx + 2, __buffer_get_u8(src.data, sidx + 2))
-                x becomes x + 1
-            finish
-        finish
-        y becomes y + 1
-    finish
+    __prism_fx_glitch(frame.data, frame.width, frame.height, seed, intensity)
     send frame
 finish
 
@@ -401,17 +268,7 @@ finish
 
 task fx_transition_crossfade needs frame_a, frame_b, t
     make out becomes FrameBuffer(frame_a.width, frame_a.height)
-    make total becomes frame_a.width * frame_a.height * 3
-    make inv_t becomes 1 - t
-    make i becomes 0
-    make va becomes 0
-    make vb becomes 0
-    during i below total
-        va becomes __buffer_get_u8(frame_a.data, i)
-        vb becomes __buffer_get_u8(frame_b.data, i)
-        __buffer_set_u8(out.data, i, _clamp_u8((va * inv_t) + (vb * t)))
-        i becomes i + 1
-    finish
+    __prism_fx_crossfade(out.data, frame_a.data, frame_b.data, t)
     send out
 finish
 
@@ -474,45 +331,7 @@ finish
 note === 24-bit BMP Image Encoder ===
 
 task encode_bmp needs frame, out_path
-    make w becomes frame.width
-    make h becomes frame.height
-    make row_pad becomes (4 - ((w * 3) % 4)) % 4
-    make stride becomes (w * 3) + row_pad
-    make pixel_bytes becomes stride * h
-    make file_size becomes 54 + pixel_bytes
-    make buf becomes __buffer_alloc(file_size)
-
-    __buffer_set_u8(buf, 0, 66)
-    __buffer_set_u8(buf, 1, 77)
-    _write_u32_le(buf, 2, file_size)
-    _write_u32_le(buf, 10, 54)
-    _write_u32_le(buf, 14, 40)
-    _write_u32_le(buf, 18, w)
-    _write_u32_le(buf, 22, h)
-    _write_u16_le(buf, 26, 1)
-    _write_u16_le(buf, 28, 24)
-    _write_u32_le(buf, 34, pixel_bytes)
-
-    make y becomes 0
-    make x becomes 0
-    make src_y becomes 0
-    make sidx becomes 0
-    make didx becomes 0
-    during y below h
-        src_y becomes (h - 1) - y
-        x becomes 0
-        during x below w
-            sidx becomes ((src_y * w) + x) * 3
-            didx becomes 54 + (y * stride) + (x * 3)
-            __buffer_set_u8(buf, didx, __buffer_get_u8(frame.data, sidx + 2))
-            __buffer_set_u8(buf, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
-            __buffer_set_u8(buf, didx + 2, __buffer_get_u8(frame.data, sidx))
-            x becomes x + 1
-        finish
-        y becomes y + 1
-    finish
-    __write_bytes(buf, out_path)
-    send file_size
+    send __prism_encode_bmp(frame.data, frame.width, frame.height, out_path)
 finish
 
 note === Playable RIFF/AVI Video Encoder (DIB BGR24 + Optional Muxed PCM Audio) ===
@@ -1573,119 +1392,7 @@ task _crc32_buf needs buf, start, len
 finish
 
 task encode_png needs frame, out_path
-    make w becomes frame.width
-    make h becomes frame.height
-    make raw_row becomes 1 + (w * 3)
-    make raw_len becomes raw_row * h
-    note Split into <= 65535-byte uncompressed DEFLATE blocks (here 1 block if raw_len <= 65535)
-    make max_blk becomes 65535
-    make num_blocks becomes __math_ceil(raw_len / max_blk)
-    when num_blocks below 1
-        num_blocks becomes 1
-    finish
-    make zlib_len becomes 2 + (num_blocks * 5) + raw_len + 4
-    make total_len becomes 8 + (12 + 13) + (12 + zlib_len) + 12
-    make buf becomes __buffer_alloc(total_len)
-
-    note PNG signature
-    __buffer_set_u8(buf, 0, 137)
-    __buffer_set_u8(buf, 1, 80)
-    __buffer_set_u8(buf, 2, 78)
-    __buffer_set_u8(buf, 3, 71)
-    __buffer_set_u8(buf, 4, 13)
-    __buffer_set_u8(buf, 5, 10)
-    __buffer_set_u8(buf, 6, 26)
-    __buffer_set_u8(buf, 7, 10)
-
-    note IHDR chunk at offset 8
-    _write_u32_be(buf, 8, 13)
-    _write_fourcc(buf, 12, 73, 72, 68, 82)
-    _write_u32_be(buf, 16, w)
-    _write_u32_be(buf, 20, h)
-    __buffer_set_u8(buf, 24, 8)
-    __buffer_set_u8(buf, 25, 2)
-    __buffer_set_u8(buf, 26, 0)
-    __buffer_set_u8(buf, 27, 0)
-    __buffer_set_u8(buf, 28, 0)
-    _write_u32_be(buf, 29, _crc32_buf(buf, 12, 17))
-
-    note Build raw scanline buffer first to compute Adler-32 cleanly
-    make raw becomes __buffer_alloc(raw_len)
-    make y becomes 0
-    make x becomes 0
-    make sidx becomes 0
-    make ridx becomes 0
-    make a1 becomes 1
-    make a2 becomes 0
-    during y below h
-        ridx becomes y * raw_row
-        __buffer_set_u8(raw, ridx, 0)
-        x becomes 0
-        during x below w
-            sidx becomes ((y * w) + x) * 3
-            __buffer_set_u8(raw, ridx + 1 + (x * 3), __buffer_get_u8(frame.data, sidx))
-            __buffer_set_u8(raw, ridx + 2 + (x * 3), __buffer_get_u8(frame.data, sidx + 1))
-            __buffer_set_u8(raw, ridx + 3 + (x * 3), __buffer_get_u8(frame.data, sidx + 2))
-            x becomes x + 1
-        finish
-        y becomes y + 1
-    finish
-
-    make ai becomes 0
-    during ai below raw_len
-        a1 becomes (a1 + __buffer_get_u8(raw, ai)) % 65521
-        a2 becomes (a2 + a1) % 65521
-        ai becomes ai + 1
-    finish
-    make adler becomes (a2 * 65536) + a1
-
-    note IDAT chunk at offset 33
-    make idat_off becomes 33
-    _write_u32_be(buf, idat_off, zlib_len)
-    _write_fourcc(buf, idat_off + 4, 73, 68, 65, 84)
-    make zoff becomes idat_off + 8
-    __buffer_set_u8(buf, zoff, 120)
-    __buffer_set_u8(buf, zoff + 1, 1)
-    zoff becomes zoff + 2
-
-    make rem becomes raw_len
-    make rpos becomes 0
-    make blk_len becomes 0
-    make bfinal becomes 0
-    make bi becomes 0
-    during rem above 0
-        blk_len becomes rem
-        when blk_len above max_blk
-            blk_len becomes max_blk
-        finish
-        bfinal becomes 0
-        when blk_len same_as rem
-            bfinal becomes 1
-        finish
-        __buffer_set_u8(buf, zoff, bfinal)
-        _write_u16_le(buf, zoff + 1, blk_len)
-        _write_u16_le(buf, zoff + 3, 65535 - blk_len)
-        zoff becomes zoff + 5
-        bi becomes 0
-        during bi below blk_len
-            __buffer_set_u8(buf, zoff + bi, __buffer_get_u8(raw, rpos + bi))
-            bi becomes bi + 1
-        finish
-        zoff becomes zoff + blk_len
-        rpos becomes rpos + blk_len
-        rem becomes rem - blk_len
-    finish
-    _write_u32_be(buf, zoff, adler)
-    _write_u32_be(buf, idat_off + 8 + zlib_len, _crc32_buf(buf, idat_off + 4, 4 + zlib_len))
-
-    note IEND chunk
-    make iend_off becomes idat_off + 12 + zlib_len
-    _write_u32_be(buf, iend_off, 0)
-    _write_fourcc(buf, iend_off + 4, 73, 69, 78, 68)
-    _write_u32_be(buf, iend_off + 8, _crc32_buf(buf, iend_off + 4, 4))
-
-    __write_bytes(buf, out_path)
-    send total_len
+    send __prism_encode_png(frame.data, frame.width, frame.height, out_path)
 finish
 
 note === Animated GIF89a Encoder (6x6x6 Web Palette + Uncompressed LZW Blocks) ===
@@ -2750,6 +2457,63 @@ task encode_mp4 needs frames, fps, out_path
     __write_bytes(buf, out_path)
     send total_sz
 finish
+
+note === TrueType Font, Image Loading & Fast Stereo Audio Buffer ===
+
+object Font
+    field id
+
+    task create needs ttf_path
+        mine.id becomes __prism_font_load(ttf_path)
+    finish
+
+    task measure needs text, px_height, spacing becomes 0
+        send __prism_text_measure(mine.id, text, px_height, spacing)
+    finish
+
+    task draw needs frame, text, x, y, px_height, r, g, b, alpha becomes 1.0, spacing becomes 0
+        __prism_draw_text(frame.data, frame.width, frame.height, mine.id, text, x, y, px_height, r, g, b, alpha, spacing)
+        send frame
+    finish
+finish
+
+task load_image needs path
+    make info becomes __prism_load_image(path)
+    make fb becomes FrameBuffer(info item 0, info item 1)
+    fb.data becomes info item 2
+    send fb
+finish
+
+task resize_frame_fast needs frame, new_w, new_h
+    make out becomes FrameBuffer(new_w, new_h)
+    out.data becomes __prism_resize_rgb(frame.data, frame.width, frame.height, new_w, new_h)
+    send out
+finish
+
+object AudioBuffer
+    field sample_rate
+    field num_frames
+    field data
+
+    task create needs duration_sec, sr becomes 48000
+        mine.sample_rate becomes sr
+        mine.num_frames becomes __math_floor(duration_sec * sr)
+        mine.data becomes __prism_audio_alloc(mine.num_frames)
+    finish
+
+    task add_tone needs start_sec, dur_sec, f0, f1, amp_l, amp_r, wave_type becomes 0, attack_sec becomes 0.01, release_sec becomes 0.05
+        __prism_audio_add_tone(mine.data, mine.sample_rate, start_sec, dur_sec, f0, f1, amp_l, amp_r, wave_type, attack_sec, release_sec)
+    finish
+
+    task add_echo needs delay_sec, decay
+        __prism_audio_echo(mine.data, mine.sample_rate, delay_sec, decay)
+    finish
+
+    task export_wav needs out_path, target_peak becomes 0.89
+        send __prism_audio_export_wav(mine.data, mine.sample_rate, target_peak, out_path)
+    finish
+finish
+
 
 
 

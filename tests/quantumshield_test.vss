@@ -1,0 +1,141 @@
+note VSS QuantumShield Comprehensive Integration & Negative Test Suite
+grab quantum
+grab pqc_pure
+
+note 1. NIST FIPS 180-4 & FIPS 202 Hash Vectors
+when quantum.hash_sha256("") not_same_as "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    say "FAIL sha256"
+    __system_exit(1)
+finish
+when quantum.hash_sha384("abc") not_same_as "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    say "FAIL sha384"
+    __system_exit(1)
+finish
+when quantum.hash_sha512("") not_same_as "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+    say "FAIL sha512"
+    __system_exit(1)
+finish
+when quantum.hash_sha3_256("") not_same_as "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    say "FAIL sha3_256"
+    __system_exit(1)
+finish
+when quantum.hash_shake128("", 32) not_same_as "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
+    say "FAIL shake128"
+    __system_exit(1)
+finish
+when quantum.hash_shake256("", 32) not_same_as "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+    say "FAIL shake256"
+    __system_exit(1)
+finish
+say "PASS: QuantumShield Hash & XOF NIST vectors"
+
+note 2. OS CSPRNG boundary checks
+make r32 becomes quantum.random_bytes_hex(32)
+when (size of r32) not_same_as 64
+    say "FAIL random_bytes_hex length"
+    __system_exit(1)
+finish
+make rand_err becomes no
+attempt
+    make bad_r becomes quantum.random_bytes_hex(0)
+rescue err
+    rand_err becomes yes
+finish
+when rand_err not_same_as yes
+    say "FAIL random_bytes_hex(0) did not fail"
+    __system_exit(1)
+finish
+say "PASS: QuantumShield OS CSPRNG & boundary validation"
+
+note 3. FIPS 203 ML-KEM (512, 768, 1024)
+make kem_levels becomes [512, 768, 1024]
+make li becomes 0
+during li below 3
+    make lvl becomes kem_levels item li
+    make kp becomes quantum.kem_generate_keypair(lvl)
+    make enc becomes quantum.kem_encapsulate(kp.public_key, lvl)
+    make ss2 becomes quantum.kem_decapsulate(enc.ciphertext, kp.secret_key, lvl)
+    when ss2 not_same_as enc.shared_secret
+        say "FAIL ML-KEM roundtrip"
+        __system_exit(1)
+    finish
+    li becomes li + 1
+finish
+
+note Negative: Pure-VSS & C99 modulus rejection
+make kp768 becomes quantum.kem_generate_keypair(768)
+make bad_pk768 becomes "ff0f"
+make pk_i becomes 4
+during pk_i below (size of kp768.public_key)
+    bad_pk768 becomes bad_pk768 + (kp768.public_key item pk_i)
+    pk_i becomes pk_i + 1
+finish
+make c99_mod_err becomes no
+attempt
+    make _e1 becomes quantum.kem_encapsulate(bad_pk768, 768)
+rescue err
+    c99_mod_err becomes yes
+finish
+make pure_mod_err becomes no
+attempt
+    make _e2 becomes pqc_pure.kem_encaps(bad_pk768)
+rescue err
+    pure_mod_err becomes yes
+finish
+when c99_mod_err not_same_as yes or pure_mod_err not_same_as yes
+    say "FAIL ML-KEM modulus check"
+    __system_exit(1)
+finish
+say "PASS: FIPS 203 ML-KEM-512/768/1024 + modulus validation"
+
+note 4. FIPS 204 ML-DSA (44, 65, 87)
+make dsa_levels becomes [44, 65, 87]
+make di becomes 0
+during di below 3
+    make dlvl becomes dsa_levels item di
+    make dkp becomes quantum.signature_generate_keypair(dlvl)
+    make sig becomes quantum.signature_sign("QuantumShield FIPS 204", dkp.secret_key, dlvl, "ctx1")
+    when quantum.signature_verify("QuantumShield FIPS 204", sig, dkp.public_key, dlvl, "ctx1") not_same_as yes
+        say "FAIL ML-DSA verify"
+        __system_exit(1)
+    finish
+    when quantum.signature_verify("QuantumShield FIPS 204 tampered", sig, dkp.public_key, dlvl, "ctx1") not_same_as no
+        say "FAIL ML-DSA tamper check"
+        __system_exit(1)
+    finish
+    when quantum.signature_verify("QuantumShield FIPS 204", sig, dkp.public_key, dlvl, "wrong") not_same_as no
+        say "FAIL ML-DSA context check"
+        __system_exit(1)
+    finish
+    di becomes di + 1
+finish
+say "PASS: FIPS 204 ML-DSA-44/65/87"
+
+note 5. FIPS 205 SLH-DSA (SHAKE-128f, SHA2-128f)
+make slh_params becomes ["shake-128f", "sha2-128f"]
+make si becomes 0
+during si below 2
+    make sp becomes slh_params item si
+    make skp becomes quantum.slhdsa_generate_keypair(sp)
+    make ssig becomes quantum.slhdsa_sign("QuantumShield FIPS 205", skp.secret_key, sp, "doc")
+    when quantum.slhdsa_verify("QuantumShield FIPS 205", ssig, skp.public_key, sp, "doc") not_same_as yes
+        say "FAIL SLH-DSA verify"
+        __system_exit(1)
+    finish
+    when quantum.slhdsa_verify("QuantumShield FIPS 205 bad", ssig, skp.public_key, sp, "doc") not_same_as no
+        say "FAIL SLH-DSA tamper check"
+        __system_exit(1)
+    finish
+    si becomes si + 1
+finish
+say "PASS: FIPS 205 SLH-DSA (shake-128f, sha2-128f)"
+
+note 6. Hybrid Key Establishment (X25519 + ML-KEM-768)
+make hkp becomes quantum.hybrid_generate_keypair()
+make henc becomes quantum.hybrid_encapsulate(hkp.public_key)
+make hss becomes quantum.hybrid_decapsulate(henc.ciphertext, hkp.secret_key)
+when hss not_same_as henc.shared_secret
+    say "FAIL Hybrid KEM roundtrip"
+    __system_exit(1)
+finish
+say "PASS: Hybrid X25519 + ML-KEM-768 key establishment"

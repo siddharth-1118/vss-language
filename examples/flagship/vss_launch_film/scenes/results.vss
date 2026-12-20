@@ -1,0 +1,56 @@
+note Scene 9: THE PROOF (34.0s to 39.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/charts"
+
+task render_results needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.clear(3, 5, 9)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make green becomes pal field "green"
+    make cyan becomes pal field "cyan"
+    make muted becomes pal field "muted"
+
+    fb.radial_glow(cx, cy - (120 * s), 480 * s, green item 0, green item 1, green item 2, 0.10)
+
+    make t_hero becomes 0.20 + (0.80 * animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.18)))
+    make total_rec_str becomes animations.format_int_commas(bench field "total_records")
+    typography.draw_centered(fb, fonts field "mono_bold", total_rec_str, cx, cy - (210 * s), 116 * s, white, t_hero, 2.0)
+    typography.draw_centered(fb, fonts field "mono", "RECORDS VERIFIED", cx, cy - (142 * s), 30 * s, cyan, t_hero, 5.0)
+
+    note Three verified zero-defect rows with animated checkmarks
+    make missing_cnt becomes bench field "missing_count"
+    make dup_cnt becomes bench field "duplicate_count"
+    make err_cnt becomes bench field "incorrect_value_count"
+
+    make labels becomes [
+        "" + missing_cnt + " MISSING RECORDS",
+        "" + dup_cnt + " DUPLICATE RECORDS",
+        "" + err_cnt + " INCORRECT RESULTS"
+    ]
+
+    make row_w becomes 620 * s
+    make start_x becomes cx - (row_w / 2.0)
+    make row_y becomes cy - (25 * s)
+    make i becomes 0
+    during i below 3
+        make rt becomes animations.ease_out_cubic(animations.seg_t(lt, 0.20 + (i * 0.12), 0.36 + (i * 0.12)))
+        make chk_t becomes animations.seg_t(lt, 0.24 + (i * 0.12), 0.44 + (i * 0.12))
+        when rt above 0.02
+            charts.draw_checkmark(fb, start_x + (32 * s), row_y - (14 * s), 44 * s, green, chk_t, rt)
+            typography.draw_left(fb, fonts field "display", labels item i, start_x + (82 * s), row_y, 38 * s, green, rt, 1.5)
+        finish
+        row_y becomes row_y + (84 * s)
+        i becomes i + 1
+    finish
+
+    note Honest benchmark qualification
+    make t_qual becomes animations.ease_out_cubic(animations.seg_t(lt, 0.56, 0.74))
+    typography.draw_centered(fb, fonts field "mono", "100 interruptions. One completed job.", cx, cy + (268 * s), 26 * s, white, t_qual, 0.8)
+    typography.draw_centered(fb, fonts field "mono", "Local deterministic workload · Process termination test", cx, cy + (314 * s), 20 * s, muted, t_qual, 0.5)
+
+    prism.fx_vignette(fb, 0.35)
+finish

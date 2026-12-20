@@ -1,0 +1,72 @@
+note VSS Launch Film: Progress Bars, 10x10 Matrix & Verification Checkmarks
+
+task draw_progress_bar needs fb, x, y, w, h, progress, fill_col, bg_col, glow_alpha becomes 0.25
+    make p becomes progress
+    when p below 0
+        p becomes 0.0
+    finish
+    when p above 1
+        p becomes 1.0
+    finish
+    make rad becomes h / 2.0
+    fb.fill_rounded_rect(x, y, w, h, rad, bg_col item 0, bg_col item 1, bg_col item 2, 1.0)
+    fb.stroke_rounded_rect(x, y, w, h, rad, 1.5, 45, 65, 92, 0.8)
+
+    make fw becomes w * p
+    when fw above 4
+        when fw below h
+            fw becomes h
+        finish
+        when glow_alpha above 0.01
+            fb.radial_glow(x + fw, y + (h / 2.0), h * 2.2, fill_col item 0, fill_col item 1, fill_col item 2, glow_alpha)
+        finish
+        fb.fill_rounded_rect(x, y, fw, h, rad, fill_col item 0, fill_col item 1, fill_col item 2, 1.0)
+    finish
+finish
+
+task draw_checkmark needs fb, cx, cy, sz, col, t, alpha becomes 1.0
+    when t below 0.01 or alpha below 0.01
+        send empty
+    finish
+    make r becomes sz * 0.5
+    fb.fill_circle_alpha(cx, cy, r, col item 0, col item 1, col item 2, 0.16 * alpha)
+    fb.draw_line_aa(cx - (sz * 0.22), cy + (sz * 0.02), cx - (sz * 0.04), cy + (sz * 0.20), sz * 0.11, col item 0, col item 1, col item 2, alpha)
+    when t above 0.4
+        make t2 becomes (t - 0.4) / 0.6
+        when t2 above 1.0
+            t2 becomes 1.0
+        finish
+        make ex becomes (cx - (sz * 0.04)) + ((sz * 0.30) * t2)
+        make ey becomes (cy + (sz * 0.20)) - ((sz * 0.42) * t2)
+        fb.draw_line_aa(cx - (sz * 0.04), cy + (sz * 0.20), ex, ey, sz * 0.11, col item 0, col item 1, col item 2, alpha)
+    finish
+finish
+
+task draw_stress_matrix needs fb, x, y, cell_sz, gap, completed_count, active_flash_idx, pal, alpha becomes 1.0
+    make muted_bg becomes [28, 39, 58]
+    make green_col becomes pal field "green"
+    make red_col becomes pal field "red"
+    make border_col becomes [45, 62, 88]
+
+    make row becomes 0
+    during row below 10
+        make col_i becomes 0
+        during col_i below 10
+            make idx becomes (row * 10) + col_i
+            make cx becomes x + (col_i * (cell_sz + gap))
+            make cy becomes y + (row * (cell_sz + gap))
+            make rad becomes cell_sz * 0.22
+
+            when idx same_as active_flash_idx
+                fb.fill_rounded_rect(cx, cy, cell_sz, cell_sz, rad, red_col item 0, red_col item 1, red_col item 2, 0.95 * alpha)
+            orwhen idx below completed_count
+                fb.fill_rounded_rect(cx, cy, cell_sz, cell_sz, rad, green_col item 0, green_col item 1, green_col item 2, 0.90 * alpha)
+            otherwise
+                fb.fill_rounded_rect(cx, cy, cell_sz, cell_sz, rad, muted_bg item 0, muted_bg item 1, muted_bg item 2, 0.85 * alpha)
+                fb.stroke_rounded_rect(cx, cy, cell_sz, cell_sz, rad, 1.0, border_col item 0, border_col item 1, border_col item 2, 0.5 * alpha)
+            finish
+            col_i becomes col_i + 1
+        finish
+        row becomes row + 1
+    finish
+finish

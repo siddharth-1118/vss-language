@@ -28,7 +28,7 @@ task files needs dir
 finish
 
 task create_directory needs dir
-    send yes
+    send __mkdir(dir)
 finish
 
 task open_stream needs path, mode becomes "r"

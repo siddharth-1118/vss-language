@@ -1,0 +1,51 @@
+note Scene 8: THE STRESS TEST (28.0s to 34.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/charts"
+
+task render_stress needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make green becomes pal field "green"
+    make red becomes pal field "red"
+    make muted becomes pal field "muted"
+
+    make t_in becomes 0.25 + (0.75 * animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.12)))
+    make total_kills becomes bench field "interruption_count"
+    make prog becomes animations.ease_in_out_cubic(animations.seg_t(lt, 0.08, 0.82))
+    make completed becomes __math_floor(prog * total_kills)
+
+    make flash_idx becomes -1
+    when completed below total_kills and lt above 0.08
+        flash_idx becomes completed
+    finish
+
+    make cell_sz becomes 54 * s
+    make gap becomes 12 * s
+    when layout field "is_wide"
+        cell_sz becomes 46 * s
+        gap becomes 10 * s
+    finish
+    make mat_w becomes (10 * cell_sz) + (9 * gap)
+    make mat_x becomes cx - (mat_w / 2.0)
+    make mat_y becomes cy - (mat_w / 2.0) - (30 * s)
+
+    note Counter above matrix
+    make cnt_str becomes animations.pad_left(completed, 2, "0") + " / 100"
+    typography.draw_centered(fb, fonts field "mono_bold", cnt_str, cx, mat_y - (52 * s), 58 * s, white, t_in, 2.0)
+
+    note 10x10 Checkpoint Matrix
+    charts.draw_stress_matrix(fb, mat_x, mat_y, cell_sz, gap, completed, flash_idx, pal, t_in)
+
+    note Headline below matrix
+    make t_h1 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.15, 0.35))
+    make t_h2 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.72, 0.90))
+    typography.draw_centered(fb, fonts field "display", "100 FORCED TERMINATIONS.", cx, mat_y + mat_w + (78 * s), 44 * s, red, t_h1, 1.0)
+    typography.draw_centered(fb, fonts field "display", "THE JOB STILL FINISHED.", cx, mat_y + mat_w + (142 * s), 48 * s, green, t_h2, 1.0)
+
+    prism.fx_vignette(fb, 0.35)
+finish

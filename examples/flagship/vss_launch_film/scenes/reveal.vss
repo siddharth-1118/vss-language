@@ -1,0 +1,39 @@
+note Scene 5: THE REVEAL (14.0s to 17.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/logo"
+
+task render_reveal needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make cyan becomes pal field "cyan"
+    make muted becomes pal field "muted"
+
+    note Phase A (0.0 -> 0.34): "NOT WITH VSS."
+    when lt below 0.38
+        make t1 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.16))
+        make fade_a becomes 1.0 - animations.seg_t(lt, 0.28, 0.38)
+        typography.draw_centered(fb, fonts field "display", "NOT WITH VSS.", cx, cy + ((1.0 - t1) * 28 * s), 78 * s, cyan, t1 * fade_a, 2.0)
+    finish
+
+    note Phase B (0.34 -> 1.00): Logo Reveal + VERY SIMPLE SYNTAX + BUILT TO RESUME.
+    when lt above 0.32
+        make rev_t becomes animations.ease_out_cubic(animations.seg_t(lt, 0.34, 0.72))
+        make logo_sz becomes 230 * s
+        when layout field "is_wide"
+            logo_sz becomes 210 * s
+        finish
+        logo.draw_vss_logo(fb, cx, cy - (115 * s), logo_sz, rev_t, animations.seg_t(lt, 0.32, 0.44), pal)
+
+        make t_name becomes animations.ease_out_cubic(animations.seg_t(lt, 0.48, 0.68))
+        make t_tag becomes animations.ease_out_cubic(animations.seg_t(lt, 0.62, 0.82))
+        typography.draw_centered(fb, fonts field "mono", "VERY SIMPLE SYNTAX", cx, cy + (70 * s), 30 * s, muted, t_name, 5.0)
+        typography.draw_centered(fb, fonts field "display", "BUILT TO RESUME.", cx, cy + (150 * s), 68 * s, white, t_tag, 2.0)
+    finish
+
+    prism.fx_vignette(fb, 0.35)
+finish

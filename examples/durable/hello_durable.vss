@@ -1,0 +1,9 @@
+note Minimal durable execution example
+durable task hello_squares needs ids
+    repeat each id in ids
+        emit id, id * id
+        checkpoint every 5 items
+    finish
+finish
+
+hello_squares(range(1, 20))

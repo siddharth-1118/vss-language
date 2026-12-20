@@ -1,54 +1,161 @@
 # NMAKE Makefile for Very Simple Syntax (VSS) Programming Language (MSVC)
-# Usage: nmake /f Makefile.win
+# Usage:
+#   nmake /f Makefile.win                                    (Release: VM + Systems + Cranelift)
+#   nmake /f Makefile.win BUILD=debug                        (Debug symbols)
+#   nmake /f Makefile.win ENABLE_CRANELIFT=0                 (VM + Systems, no Cranelift)
+#   nmake /f Makefile.win ENABLE_SYSTEMS=0 ENABLE_CRANELIFT=0 (VM-only)
 
 CC = cl.exe
-CFLAGS = /nologo /O2 /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS
-LDFLAGS = ws2_32.lib shell32.lib
+CARGO = cargo.exe
 TARGET = vss.exe
 
-OBJS = src\ast.obj \
-       src\argon2id.obj \
-       src\builtins.obj \
-       src\chunk.obj \
-       src\cli.obj \
-       src\compiler.obj \
-       src\env.obj \
-       src\explorer.obj \
-       src\interpreter.obj \
-       src\json.obj \
-       src\lexer.obj \
-       src\main.obj \
-       src\object.obj \
-       src\parser.obj \
-       src\platform.obj \
-       src\pqc.obj \
-       src\pqc_mldsa.obj \
-       src\pqc_slhdsa.obj \
-       src\semantic.obj \
-       src\token.obj \
-       src\value.obj \
-       src\vm.obj \
-       src\systems\type.obj \
-       src\systems\type_diag.obj \
-       src\systems\type_env.obj \
-       src\systems\type_check.obj \
-       src\systems\mir.obj \
-       src\systems\mir_cfg.obj \
-       src\systems\mir_builder.obj \
-       src\systems\ownership.obj \
-       src\systems\borrow_diag.obj \
-       src\systems\borrow.obj
+!IFNDEF VERSION
+VERSION = 3.4.0-phase17
+!ENDIF
 
-all: $(TARGET)
+!IFNDEF BUILD
+BUILD = release
+!ENDIF
 
-$(TARGET): $(OBJS)
+!IFNDEF ENABLE_SYSTEMS
+ENABLE_SYSTEMS = 1
+!ENDIF
+
+!IFNDEF ENABLE_CRANELIFT
+ENABLE_CRANELIFT = 1
+!ENDIF
+
+!IFNDEF ENABLE_DURABLE_TEST_HOOKS
+ENABLE_DURABLE_TEST_HOOKS = 0
+!ENDIF
+
+!IFNDEF USE_SYSTEM_SQLITE
+USE_SYSTEM_SQLITE = 0
+!ENDIF
+
+!IF "$(BUILD)" == "debug"
+OPT_FLAGS = /Od /Zi /MDd
+BUILD_TYPE = Debug
+!ELSE
+OPT_FLAGS = /O2 /MD
+BUILD_TYPE = Release
+!ENDIF
+
+!IF "$(ENABLE_SYSTEMS)" == "0"
+FEAT_FLAGS = /DVSS_NO_SYSTEMS /DVSS_NO_CRANELIFT
+ENABLE_CRANELIFT = 0
+!ELSEIF "$(ENABLE_CRANELIFT)" == "0"
+FEAT_FLAGS = /DVSS_NO_CRANELIFT
+!ELSE
+FEAT_FLAGS =
+!ENDIF
+
+!IF "$(ENABLE_DURABLE_TEST_HOOKS)" == "1"
+DURABLE_FLAGS = /DVSS_DURABLE_TEST_HOOKS
+!ELSE
+DURABLE_FLAGS =
+!ENDIF
+
+!IF "$(USE_SYSTEM_SQLITE)" == "0"
+SQLITE_FLAGS = /DVSS_SQLITE_STATIC
+SQLITE_OBJS = third_party\sqlite3\sqlite3.obj
+!ELSE
+SQLITE_FLAGS =
+SQLITE_OBJS =
+!ENDIF
+
+CFLAGS = /nologo $(OPT_FLAGS) /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS /DVSS_VERSION_STRING=\"$(VERSION)\" /DVSS_BUILD_TYPE=\"$(BUILD_TYPE)\" $(FEAT_FLAGS) $(DURABLE_FLAGS) $(SQLITE_FLAGS)
+
+BASE_LDFLAGS = ws2_32.lib shell32.lib userenv.lib ntdll.lib bcrypt.lib advapi32.lib synchronization.lib
+CRANELIFT_LIB = cranelift_bridge\target\release\vss_cranelift_bridge.lib
+
+CORE_VM_OBJS = src\ast.obj \
+               src\argon2id.obj \
+               src\builtins.obj \
+               src\chunk.obj \
+               src\cli.obj \
+               src\compiler.obj \
+               src\env.obj \
+               src\explorer.obj \
+               src\interpreter.obj \
+               src\json.obj \
+               src\lexer.obj \
+               src\main.obj \
+               src\object.obj \
+               src\parser.obj \
+               src\platform.obj \
+               src\pqc.obj \
+               src\pqc_mldsa.obj \
+               src\pqc_slhdsa.obj \
+               src\prism_native.obj \
+               src\semantic.obj \
+               src\token.obj \
+               src\value.obj \
+               src\vm.obj \
+               src\run_store.obj \
+               src\checkpoint.obj \
+               src\durable_serde.obj \
+               src\artifact.obj \
+               src\durable.obj \
+               src\recovery.obj
+
+SYSTEMS_FE_OBJS = src\systems\type.obj \
+                  src\systems\type_diag.obj \
+                  src\systems\type_env.obj \
+                  src\systems\type_check.obj \
+                  src\systems\mir.obj \
+                  src\systems\mir_cfg.obj \
+                  src\systems\mir_builder.obj \
+                  src\systems\ownership.obj \
+                  src\systems\borrow_diag.obj \
+                  src\systems\borrow.obj
+
+SYSTEMS_BE_OBJS = src\systems\layout.obj \
+                  src\systems\backend.obj
+
+!IF "$(ENABLE_SYSTEMS)" == "0"
+OBJS = $(CORE_VM_OBJS) $(SQLITE_OBJS)
+EXTRA_DEPS =
+LDFLAGS = $(BASE_LDFLAGS)
+!ELSEIF "$(ENABLE_CRANELIFT)" == "0"
+OBJS = $(CORE_VM_OBJS) $(SYSTEMS_FE_OBJS) $(SQLITE_OBJS)
+EXTRA_DEPS =
+LDFLAGS = $(BASE_LDFLAGS)
+!ELSE
+OBJS = $(CORE_VM_OBJS) $(SYSTEMS_FE_OBJS) $(SYSTEMS_BE_OBJS) $(SQLITE_OBJS)
+EXTRA_DEPS = $(CRANELIFT_LIB)
+LDFLAGS = $(CRANELIFT_LIB) $(BASE_LDFLAGS)
+!ENDIF
+
+all: $(TARGET) runtime\vss_native_rt.lib
+
+$(CRANELIFT_LIB): cranelift_bridge\Cargo.toml cranelift_bridge\Cargo.lock cranelift_bridge\src\lib.rs
+	$(CARGO) build --release --locked --manifest-path cranelift_bridge\Cargo.toml
+
+$(TARGET): $(OBJS) $(EXTRA_DEPS)
 	$(CC) $(CFLAGS) /Fe:$@ $(OBJS) /link $(LDFLAGS)
+
+runtime\vss_native_rt.obj: runtime\vss_native_rt.c
+	$(CC) $(CFLAGS) /c runtime\vss_native_rt.c /Fo:runtime\vss_native_rt.obj
+
+runtime\vss_native_rt.lib: runtime\vss_native_rt.obj
+	lib.exe /nologo /OUT:runtime\vss_native_rt.lib runtime\vss_native_rt.obj
 
 .c.obj:
 	$(CC) $(CFLAGS) /c $< /Fo:$@
 
+{src\systems}.c{src\systems}.obj:
+	$(CC) $(CFLAGS) /c $< /Fo:$@
+
+{third_party\sqlite3}.c{third_party\sqlite3}.obj:
+	$(CC) /nologo $(OPT_FLAGS) /W0 /D_CRT_SECURE_NO_WARNINGS /c $< /Fo:$@
+
+sync-packages:
+	if not exist packages mkdir packages
+	copy /Y ..\packages\*.vss packages\ >NUL
+
 clean:
-	-del /f /q src\*.obj src\systems\*.obj $(TARGET) 2>NUL
+	-del /f /q src\*.obj src\systems\*.obj third_party\sqlite3\*.obj runtime\vss_native_rt.obj runtime\vss_native_rt.lib $(TARGET) 2>NUL
 
 test: $(TARGET)
 	$(TARGET) test

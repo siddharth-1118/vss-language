@@ -1,4 +1,5 @@
 #include "json.h"
+#include "platform.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,7 +7,7 @@
 #include <math.h>
 
 #define VSS_JSON_MAX_DEPTH 256
-static int g_json_parse_depth = 0;
+static VSS_THREAD_LOCAL int g_json_parse_depth = 0;
 
 static char *json_strdup(const char *s) {
     if (!s) return NULL;
@@ -34,6 +35,11 @@ static char *parse_json_string_raw(const char **p, bool *out_error, char **out_e
     size_t capacity = 16;
     size_t length = 0;
     char *buf = malloc(capacity);
+    if (!buf) {
+        *out_error = true;
+        *out_error_msg = strdup("Out of memory parsing JSON string");
+        return NULL;
+    }
     
     while (**p && **p != '"') {
         char c = **p;
@@ -46,6 +52,47 @@ static char *parse_json_string_raw(const char **p, bool *out_error, char **out_e
                 return NULL;
             }
             char esc = **p;
+            if (esc == 'u') {
+                unsigned int cp = 0;
+                for (int hi = 0; hi < 4; hi++) {
+                    (*p)++;
+                    char hc = **p;
+                    if (!isxdigit((unsigned char)hc)) {
+                        *out_error = true;
+                        *out_error_msg = strdup("Invalid \\uXXXX escape in JSON string");
+                        free(buf);
+                        return NULL;
+                    }
+                    cp <<= 4;
+                    if (hc >= '0' && hc <= '9') cp |= (unsigned int)(hc - '0');
+                    else if (hc >= 'a' && hc <= 'f') cp |= (unsigned int)(hc - 'a' + 10);
+                    else cp |= (unsigned int)(hc - 'A' + 10);
+                }
+                char utf8[4];
+                size_t ulen = 0;
+                if (cp < 0x80) {
+                    utf8[0] = (char)cp; ulen = 1;
+                } else if (cp < 0x800) {
+                    utf8[0] = (char)(0xC0 | (cp >> 6));
+                    utf8[1] = (char)(0x80 | (cp & 0x3F));
+                    ulen = 2;
+                } else {
+                    utf8[0] = (char)(0xE0 | (cp >> 12));
+                    utf8[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                    utf8[2] = (char)(0x80 | (cp & 0x3F));
+                    ulen = 3;
+                }
+                while (length + ulen >= capacity) {
+                    capacity *= 2;
+                    char *nb = realloc(buf, capacity);
+                    if (!nb) { free(buf); *out_error = true; *out_error_msg = strdup("OOM"); return NULL; }
+                    buf = nb;
+                }
+                memcpy(buf + length, utf8, ulen);
+                length += ulen;
+                (*p)++;
+                continue;
+            }
             if (esc == 'n') c = '\n';
             else if (esc == 't') c = '\t';
             else if (esc == 'r') c = '\r';
@@ -61,7 +108,9 @@ static char *parse_json_string_raw(const char **p, bool *out_error, char **out_e
         
         if (length + 1 >= capacity) {
             capacity *= 2;
-            buf = realloc(buf, capacity);
+            char *nb = realloc(buf, capacity);
+            if (!nb) { free(buf); *out_error = true; *out_error_msg = strdup("OOM"); return NULL; }
+            buf = nb;
         }
         buf[length++] = c;
         (*p)++;

@@ -1,0 +1,26 @@
+note VSS QuantumShield — NIST FIPS 204 ML-DSA (44, 65, 87) & FIPS 205 SLH-DSA
+note Standardized post-quantum digital signatures.
+
+task generate_keypair needs level becomes 65
+    send __pqc_mldsa_keygen(level)
+finish
+
+task sign needs message, secret_key_hex, level becomes 65, ctx becomes ""
+    send __pqc_mldsa_sign(level, message, secret_key_hex, ctx)
+finish
+
+task verify needs message, signature_hex, public_key_hex, level becomes 65, ctx becomes ""
+    send __pqc_mldsa_verify(level, message, signature_hex, public_key_hex, ctx)
+finish
+
+task slhdsa_generate_keypair needs param becomes "shake-128f"
+    send __pqc_slhdsa_keygen(param)
+finish
+
+task slhdsa_sign needs message, secret_key_hex, param becomes "shake-128f", ctx becomes ""
+    send __pqc_slhdsa_sign(param, message, secret_key_hex, ctx)
+finish
+
+task slhdsa_verify needs message, signature_hex, public_key_hex, param becomes "shake-128f", ctx becomes ""
+    send __pqc_slhdsa_verify(param, message, signature_hex, public_key_hex, ctx)
+finish

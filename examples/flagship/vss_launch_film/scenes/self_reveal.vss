@@ -1,0 +1,49 @@
+note Scene 10: THE SECOND REVEAL (39.0s to 42.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/terminal"
+
+task render_self_reveal needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make cyan becomes pal field "cyan"
+    make green becomes pal field "green"
+    make muted becomes pal field "muted"
+
+    note Phase A (0.0 -> 0.28): "ONE MORE THING."
+    when lt below 0.30
+        make t1 becomes 0.25 + (0.75 * animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.12)))
+        make fade_a becomes 1.0 - animations.seg_t(lt, 0.20, 0.30)
+        typography.draw_centered(fb, fonts field "mono", "ONE MORE THING.", cx, cy + ((1.0 - t1) * 24 * s), 44 * s, muted, t1 * fade_a, 4.0)
+    finish
+
+    note Phase B (0.26 -> 1.00): "THIS ANIMATION WAS PROGRAMMED IN VSS." + genuine VSS code glimpse
+    when lt above 0.25
+        make t2 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.26, 0.48))
+        typography.draw_centered(fb, fonts field "display", "THIS ANIMATION", cx, cy - (190 * s) + ((1.0 - t2) * 28 * s), 60 * s, white, t2, 1.5)
+        typography.draw_centered(fb, fonts field "display", "WAS PROGRAMMED IN VSS.", cx, cy - (112 * s) + ((1.0 - t2) * 28 * s), 58 * s, cyan, t2, 1.5)
+
+        make tw becomes layout field "usable_w"
+        when tw above 1020
+            tw becomes 1020
+        finish
+        make th becomes 285 * s
+        make tx becomes cx - (tw / 2.0)
+        make ty becomes cy - (20 * s)
+        make t_code becomes animations.ease_out_cubic(animations.seg_t(lt, 0.36, 0.60))
+        make code_lines becomes [
+            "grab \"packages/prism\"",
+            "fb.fill_rounded_rect(x, y, w, h, 28, ...)",
+            "font_display.draw(fb, \"BUILT TO RESUME.\", ...)",
+            "prism.encode_bmp(fb, frame_path)"
+        ]
+        make code_cols becomes [cyan, green, white, muted]
+        terminal.draw_terminal_panel(fb, fonts, pal, tx, ty, tw, th, "examples/flagship/vss_launch_film/renderer.vss", code_lines, code_cols, t_code, 22 * s, 40 * s, cyan)
+    finish
+
+    prism.fx_vignette(fb, 0.35)
+finish

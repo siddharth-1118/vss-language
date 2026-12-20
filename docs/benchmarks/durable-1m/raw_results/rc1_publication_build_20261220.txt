@@ -1,0 +1,20 @@
+Run: release_candidate_v3_4_0_rc1
+Branch: release/vss-3.4.0-phase17-rc1
+Command: powershell -ExecutionPolicy Bypass -File tests/durable/stress_1m.ps1
+SQLite Runtime: 3.47.2 (static-amalgamation)
+Verification SQLite CLI: 3.50.6
+=== 1,000,000-RECORD / 100-INTERRUPTION STRESS TEST PASSED ===
+Total records:              1000000
+Distinct records:           1000000
+Missing records:            0
+Duplicate committed results:0
+Incorrect values:           0
+Batch size:                 5000
+Random seed:                20261220
+Interruptions:              100
+Uninterrupted durable time: 5.57 s (throughput: 179,626 rec/s)
+100-crash stress total:     12.91 s
+Final resume latency:       118.88 ms
+Recomputed uncommitted est: 253606 items
+Clean DB size:              89.12 MB
+Stress DB size:             89.12 MB

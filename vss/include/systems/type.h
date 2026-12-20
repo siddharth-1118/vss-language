@@ -151,6 +151,11 @@ typedef struct {
     /* Built-in generic type constructors */
     VSS_SysType *t_option_base;
     VSS_SysType *t_result_base;
+    VSS_SysType *t_shared_base;
+    VSS_SysType *t_sync_shared_base;
+    VSS_SysType *t_mutex_base;
+    VSS_SysType *t_channel_base;
+    VSS_SysType *t_join_handle_base;
 } VSS_TypeArena;
 
 void vss_type_arena_init(VSS_TypeArena *arena);
@@ -191,9 +196,14 @@ bool vss_sys_type_contains_ref(const VSS_SysType *t);
 bool vss_sys_type_requires_dropck(const VSS_SysType *t);
 uint32_t vss_sys_type_primary_region(const VSS_SysType *t);
 
-/* Convenience constructors for Option[T] and Result[T, E] */
+/* Convenience constructors for Option[T], Result[T, E], and M11 concurrency types */
 VSS_SysType *vss_sys_type_option(VSS_TypeArena *arena, VSS_SysType *inner);
 VSS_SysType *vss_sys_type_result(VSS_TypeArena *arena, VSS_SysType *ok_type, VSS_SysType *err_type);
+VSS_SysType *vss_sys_type_shared(VSS_TypeArena *arena, VSS_SysType *inner);
+VSS_SysType *vss_sys_type_sync_shared(VSS_TypeArena *arena, VSS_SysType *inner);
+VSS_SysType *vss_sys_type_mutex(VSS_TypeArena *arena, VSS_SysType *inner);
+VSS_SysType *vss_sys_type_channel(VSS_TypeArena *arena, VSS_SysType *inner);
+VSS_SysType *vss_sys_type_join_handle(VSS_TypeArena *arena, VSS_SysType *inner);
 
 /* Type predicates, equality, unification & formatting */
 bool vss_sys_type_is_integer(const VSS_SysType *t);
@@ -202,6 +212,8 @@ bool vss_sys_type_is_unsigned(const VSS_SysType *t);
 bool vss_sys_type_is_float(const VSS_SysType *t);
 bool vss_sys_type_is_numeric(const VSS_SysType *t);
 bool vss_sys_type_is_copy(const VSS_SysType *t);
+bool vss_sys_type_is_send(const VSS_SysType *t);
+bool vss_sys_type_is_sync(const VSS_SysType *t);
 bool vss_sys_type_is_cast_valid(const VSS_SysType *from, const VSS_SysType *to);
 
 bool vss_sys_type_equals(const VSS_SysType *a, const VSS_SysType *b);

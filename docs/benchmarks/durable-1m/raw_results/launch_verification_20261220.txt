@@ -1,0 +1,18 @@
+Run: launch_verification_20261220
+Command: powershell -ExecutionPolicy Bypass -File tests/durable/stress_1m.ps1
+Git Revision: dae2a357127c29b5b802e4c70f690ce288b459e4
+=== 1,000,000-RECORD / 100-INTERRUPTION STRESS TEST PASSED ===
+Total records:              1000000
+Distinct records:           1000000
+Missing records:            0
+Duplicate committed results:0
+Incorrect values:           0
+Batch size:                 5000
+Random seed:                20261220
+Interruptions:              100
+Uninterrupted durable time: 243.68 s (throughput: 4,104 rec/s)
+100-crash stress total:     16.51 s
+Final resume latency:       423.99 ms
+Recomputed uncommitted est: 253606 items
+Clean DB size:              86.87 MB
+Stress DB size:             86.87 MB

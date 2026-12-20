@@ -1,12 +1,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <limits.h>
 #include <stdarg.h>
 
 #include "interpreter.h"
 #include "parser.h"
-#include "lexer.h"
-#include "platform.h"
 
 // Helper to duplicate string safely
 static char *safe_strdup(const char *s) {
@@ -51,7 +51,6 @@ static VSS_FlowResult flow_error(int line, int col, const char *format, ...) {
 
 // Forward declarations of evaluation helpers
 static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val);
-static bool match_pattern_eval(const VSS_MatchPattern *pat, VSS_Value target, VSS_Env *eval_env, VSS_Env *bind_env, VSS_FlowResult *out_err);
 
 // Built-in Native Functions are registered from builtins.c
 
@@ -173,10 +172,18 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
                     if (r == 0.0) return flow_error(expr->line, expr->column, "Division by zero.");
                     *out_val = vss_value_new_number(l / r);
                 } else {
+                    if (!isfinite(l) || !isfinite(r)) return flow_error(expr->line, expr->column, "Modulo operands must be finite numbers.");
                     if (r == 0.0) return flow_error(expr->line, expr->column, "Modulo by zero.");
-                    // Standard C Modulo on doubles using fmod? Let's just cast to long long, or use standard double mod.
-                    // Casting to long is standard for small % operators.
-                    *out_val = vss_value_new_number((long long)l % (long long)r);
+                    if (floor(l) == l && floor(r) == r &&
+                        l >= -9007199254740991.0 && l <= 9007199254740991.0 &&
+                        r >= -9007199254740991.0 && r <= 9007199254740991.0) {
+                        long long li = (long long)l;
+                        long long ri = (long long)r;
+                        if (ri == 0) return flow_error(expr->line, expr->column, "Modulo by zero.");
+                        *out_val = vss_value_new_number((li == LLONG_MIN && ri == -1) ? 0.0 : (double)(li % ri));
+                    } else {
+                        *out_val = vss_value_new_number(fmod(l, r));
+                    }
                 }
                 return flow_normal();
             }
@@ -494,9 +501,9 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             VSS_Value col;
             VSS_FlowResult res = eval_expr(expr->as.field_access.map, env, &col);
             if (res.type != VSS_FLOW_NORMAL) return res;
-            if (col.type != VSS_VAL_MAP && col.type != VSS_VAL_STRING && col.type != VSS_VAL_LIST && col.type != VSS_VAL_BUFFER) {
+            if (col.type != VSS_VAL_MAP) {
                 vss_value_release(col);
-                return flow_error(expr->line, expr->column, "Field access expects a map, string, list, or buffer.");
+                return flow_error(expr->line, expr->column, "Field access expects a map.");
             }
             VSS_Value field_val;
             res = eval_expr(expr->as.field_access.field, env, &field_val);
@@ -506,47 +513,26 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             }
             if (field_val.type != VSS_VAL_STRING) {
                 vss_value_release(col); vss_value_release(field_val);
-                return flow_error(expr->line, expr->column, "Field key must be a string.");
+                return flow_error(expr->line, expr->column, "Map field key must be a string.");
             }
             const char *key = field_val.as.string->chars;
 
+            VSS_ValMap *m = col.as.map;
             bool found = false;
-            if (col.type == VSS_VAL_MAP) {
-                VSS_ValMap *m = col.as.map;
-                for (size_t i = 0; i < m->count; i++) {
-                    if (strcmp(m->entries[i].key, key) == 0) {
-                        *out_val = m->entries[i].value;
-                        vss_value_retain(*out_val);
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found) {
-                VSS_Value bound;
-                if (vss_lookup_builtin_method(col, key, &bound)) {
-                    *out_val = bound;
+            for (size_t i = 0; i < m->count; i++) {
+                if (strcmp(m->entries[i].key, key) == 0) {
+                    *out_val = m->entries[i].value;
+                    vss_value_retain(*out_val);
                     found = true;
+                    break;
                 }
             }
-            VSS_ValueType col_type = col.type;
-            char *key_copy = safe_strdup(key);
             vss_value_release(field_val);
             vss_value_release(col);
 
             if (!found) {
-                VSS_FlowResult ferr;
-                if (col_type == VSS_VAL_MAP) {
-                    ferr = flow_error(expr->line, expr->column, "Map key '%s' not found.", key_copy);
-                } else {
-                    const char *tname = (col_type == VSS_VAL_STRING) ? "string" :
-                                        (col_type == VSS_VAL_LIST) ? "list" : "buffer";
-                    ferr = flow_error(expr->line, expr->column, "Unknown %s method '%s'.", tname, key_copy);
-                }
-                free(key_copy);
-                return ferr;
+                return flow_error(expr->line, expr->column, "Map key '%s' not found.", key);
             }
-            free(key_copy);
             return flow_normal();
         }
         case VSS_EXPR_CALL: {
@@ -554,7 +540,7 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
             VSS_FlowResult res = eval_expr(expr->as.call.callee, env, &callee);
             if (res.type != VSS_FLOW_NORMAL) return res;
 
-            if (callee.type != VSS_VAL_TASK && callee.type != VSS_VAL_NATIVE && callee.type != VSS_VAL_BOUND_NATIVE) {
+            if (callee.type != VSS_VAL_TASK && callee.type != VSS_VAL_NATIVE) {
                 vss_value_release(callee);
                 return flow_error(expr->line, expr->column, "VSS_Value is not callable.");
             }
@@ -651,29 +637,6 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
 
                 *out_val = vss_value_new_empty();
                 return flow_normal();
-            } else if (callee.type == VSS_VAL_BOUND_NATIVE) {
-                VSS_ObjBoundNative *bn = callee.as.bound_native;
-                VSS_Value *full_args = malloc(sizeof(VSS_Value) * (expr->as.call.count + 1));
-                full_args[0] = bn->receiver;
-                for (size_t i = 0; i < expr->as.call.count; i++) {
-                    full_args[i + 1] = args[i];
-                }
-                bool err = false;
-                char *err_msg = NULL;
-                VSS_Value ret_val = bn->method(expr->as.call.count + 1, full_args, &err, &err_msg);
-                free(full_args);
-
-                for (size_t i = 0; i < expr->as.call.count; i++) vss_value_release(args[i]);
-                free(args);
-                vss_value_release(callee);
-
-                if (err) {
-                    VSS_FlowResult flow_err = flow_error(expr->line, expr->column, "%s", err_msg ? err_msg : "Runtime error");
-                    free(err_msg);
-                    return flow_err;
-                }
-                *out_val = ret_val;
-                return flow_normal();
             } else {
                 // Native task
                 bool err = false;
@@ -716,140 +679,10 @@ static VSS_FlowResult eval_expr(VSS_Expr *expr, VSS_Env *env, VSS_Value *out_val
         case VSS_EXPR_CLOSURE:
         case VSS_EXPR_LIST_COMP:
         case VSS_EXPR_MAP_COMP:
-        case VSS_EXPR_CAST:
-        case VSS_EXPR_TUPLE:
-        case VSS_EXPR_BORROW:
-        case VSS_EXPR_DEREF:
             return flow_error(expr->line, expr->column, "Not implemented in tree-walk interpreter.");
     }
 
     return flow_error(expr->line, expr->column, "Unknown expression kind.");
-}
-
-static bool match_pattern_eval(const VSS_MatchPattern *pat, VSS_Value target, VSS_Env *eval_env, VSS_Env *bind_env, VSS_FlowResult *out_err) {
-    if (!pat) return false;
-    switch (pat->kind) {
-        case VSS_PAT_WILDCARD:
-            return true;
-        case VSS_PAT_BIND:
-            vss_env_define(bind_env, pat->as.bind_pat.name, target);
-            return true;
-        case VSS_PAT_EXPR: {
-            VSS_Value pval;
-            *out_err = eval_expr(pat->as.expr_pat.expr, eval_env, &pval);
-            if (out_err->type != VSS_FLOW_NORMAL) return false;
-            bool eq = vss_value_same_as(target, pval);
-            vss_value_release(pval);
-            return eq;
-        }
-        case VSS_PAT_TYPE: {
-            if (!vss_value_matches_type(target, pat->as.type_pat.type_name)) return false;
-            if (pat->as.type_pat.bind_name) {
-                vss_env_define(bind_env, pat->as.type_pat.bind_name, target);
-            }
-            return true;
-        }
-        case VSS_PAT_RANGE: {
-            VSS_Value lo, hi;
-            *out_err = eval_expr(pat->as.range_pat.start, eval_env, &lo);
-            if (out_err->type != VSS_FLOW_NORMAL) return false;
-            *out_err = eval_expr(pat->as.range_pat.end, eval_env, &hi);
-            if (out_err->type != VSS_FLOW_NORMAL) {
-                vss_value_release(lo);
-                return false;
-            }
-            bool ok = false;
-            if (target.type == VSS_VAL_NUMBER && lo.type == VSS_VAL_NUMBER && hi.type == VSS_VAL_NUMBER) {
-                double n = target.as.number;
-                double a = lo.as.number;
-                double b = hi.as.number;
-                if (n == n && a == a && b == b) {
-                    ok = (n >= a) && (pat->as.range_pat.is_inclusive ? (n <= b) : (n < b));
-                }
-            } else if (target.type == VSS_VAL_STRING && lo.type == VSS_VAL_STRING && hi.type == VSS_VAL_STRING) {
-                const char *s = target.as.string->chars ? target.as.string->chars : "";
-                const char *a = lo.as.string->chars ? lo.as.string->chars : "";
-                const char *b = hi.as.string->chars ? hi.as.string->chars : "";
-                int c1 = strcmp(s, a);
-                int c2 = strcmp(s, b);
-                ok = (c1 >= 0) && (pat->as.range_pat.is_inclusive ? (c2 <= 0) : (c2 < 0));
-            }
-            vss_value_release(lo);
-            vss_value_release(hi);
-            return ok;
-        }
-        case VSS_PAT_LIST: {
-            if (target.type != VSS_VAL_LIST || !target.as.list) return false;
-            VSS_ValList *l = target.as.list;
-            if (pat->as.list_pat.has_gather) {
-                if (l->count < pat->as.list_pat.count) return false;
-            } else {
-                if (l->count != pat->as.list_pat.count) return false;
-            }
-            size_t prefix = pat->as.list_pat.has_gather ? pat->as.list_pat.gather_index : pat->as.list_pat.count;
-            size_t suffix = pat->as.list_pat.has_gather ? (pat->as.list_pat.count - prefix) : 0;
-            for (size_t i = 0; i < prefix; i++) {
-                if (!match_pattern_eval(pat->as.list_pat.elements[i], l->items[i], eval_env, bind_env, out_err)) {
-                    return false;
-                }
-            }
-            if (pat->as.list_pat.has_gather && pat->as.list_pat.gather_name &&
-                strcmp(pat->as.list_pat.gather_name, "_") != 0) {
-                VSS_Value rest = vss_value_new_list();
-                size_t stop = l->count - suffix;
-                for (size_t i = prefix; i < stop; i++) {
-                    vss_value_retain(l->items[i]);
-                    vss_val_list_append(rest.as.list, l->items[i]);
-                }
-                vss_env_define(bind_env, pat->as.list_pat.gather_name, rest);
-                vss_value_release(rest);
-            }
-            for (size_t j = 0; j < suffix; j++) {
-                size_t idx = l->count - suffix + j;
-                if (!match_pattern_eval(pat->as.list_pat.elements[prefix + j], l->items[idx], eval_env, bind_env, out_err)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        case VSS_PAT_MAP: {
-            if (target.type != VSS_VAL_MAP || !target.as.map) return false;
-            VSS_ValMap *m = target.as.map;
-            for (size_t i = 0; i < pat->as.map_pat.count; i++) {
-                const char *k = pat->as.map_pat.keys[i];
-                bool found = false;
-                VSS_Value v = vss_value_new_empty();
-                for (size_t j = 0; j < m->count; j++) {
-                    if (strcmp(m->entries[j].key, k) == 0) {
-                        v = m->entries[j].value;
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) return false;
-                if (!match_pattern_eval(pat->as.map_pat.values[i], v, eval_env, bind_env, out_err)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        case VSS_PAT_OR: {
-            for (size_t i = 0; i < pat->as.or_pat.count; i++) {
-                VSS_Env *alt_env = vss_env_new(eval_env);
-                if (match_pattern_eval(pat->as.or_pat.alternatives[i], target, eval_env, alt_env, out_err)) {
-                    for (size_t j = 0; j < alt_env->count; j++) {
-                        vss_env_define(bind_env, alt_env->items[j].name, alt_env->items[j].value);
-                    }
-                    vss_env_release(alt_env);
-                    return true;
-                }
-                vss_env_release(alt_env);
-                if (out_err->type != VSS_FLOW_NORMAL) return false;
-            }
-            return false;
-        }
-    }
-    return false;
 }
 
 // Statement execution
@@ -1112,41 +945,17 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             VSS_FlowResult res = vss_interpret(stmt->as.attempt.try_body, try_env);
             vss_env_release(try_env);
 
-            if (res.type == VSS_FLOW_ERROR && stmt->as.attempt.rescue_count > 0) {
-                for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
-                    VSS_RescueClause *rc = &stmt->as.attempt.rescues[i];
-                    if (rc->error_type != NULL &&
-                        strcmp(rc->error_type, "Error") != 0 &&
-                        strcmp(rc->error_type, "RuntimeError") != 0 &&
-                        strstr(res.error_msg ? res.error_msg : "", rc->error_type) == NULL) {
-                        continue;
-                    }
-                    VSS_Value err_str = vss_value_new_string(res.error_msg ? res.error_msg : "Runtime error");
-                    free(res.error_msg);
-                    res.error_msg = NULL;
+            if (res.type == VSS_FLOW_ERROR) {
+                VSS_Value err_str = vss_value_new_string(res.error_msg);
+                free(res.error_msg); // Free old error message
 
-                    VSS_Env *rescue_env = vss_env_new(env);
-                    vss_env_define(rescue_env, rc->problem_var, err_str);
-                    vss_value_release(err_str);
+                VSS_Env *rescue_env = vss_env_new(env);
+                vss_env_define(rescue_env, stmt->as.attempt.problem_var, err_str);
+                vss_value_release(err_str);
 
-                    res = vss_interpret(rc->body, rescue_env);
-                    vss_env_release(rescue_env);
-                    break;
-                }
-            }
-
-            if (stmt->as.attempt.always_body.count > 0) {
-                VSS_Env *always_env = vss_env_new(env);
-                VSS_FlowResult always_res = vss_interpret(stmt->as.attempt.always_body, always_env);
-                vss_env_release(always_env);
-                if (always_res.type != VSS_FLOW_NORMAL) {
-                    if (res.type == VSS_FLOW_SEND) {
-                        vss_value_release(res.value);
-                    } else if (res.type == VSS_FLOW_ERROR) {
-                        free(res.error_msg);
-                    }
-                    return always_res;
-                }
+                VSS_FlowResult rescue_res = vss_interpret(stmt->as.attempt.rescue_body, rescue_env);
+                vss_env_release(rescue_env);
+                return rescue_res;
             }
 
             return res;
@@ -1181,50 +990,6 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             if (!matched && stmt->as.choose.otherwise_branch.count > 0) {
                 VSS_Env *case_env = vss_env_new(env);
                 VSS_FlowResult case_res = vss_interpret(stmt->as.choose.otherwise_branch, case_env);
-                vss_env_release(case_env);
-                return case_res;
-            }
-            return flow_normal();
-        }
-        case VSS_STMT_MATCH: {
-            VSS_Value val;
-            VSS_FlowResult res = eval_expr(stmt->as.match_stmt.expr, env, &val);
-            if (res.type != VSS_FLOW_NORMAL) return res;
-
-            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
-                VSS_MatchArm *arm = &stmt->as.match_stmt.arms[i];
-                VSS_Env *arm_env = vss_env_new(env);
-                VSS_FlowResult err = flow_normal();
-                bool ok = match_pattern_eval(arm->pattern, val, env, arm_env, &err);
-                if (err.type != VSS_FLOW_NORMAL) {
-                    vss_env_release(arm_env);
-                    vss_value_release(val);
-                    return err;
-                }
-                if (ok && arm->guard) {
-                    VSS_Value gval;
-                    err = eval_expr(arm->guard, arm_env, &gval);
-                    if (err.type != VSS_FLOW_NORMAL) {
-                        vss_env_release(arm_env);
-                        vss_value_release(val);
-                        return err;
-                    }
-                    ok = vss_value_truthy(gval);
-                    vss_value_release(gval);
-                }
-                if (ok) {
-                    vss_value_release(val);
-                    VSS_FlowResult arm_res = vss_interpret(arm->block, arm_env);
-                    vss_env_release(arm_env);
-                    return arm_res;
-                }
-                vss_env_release(arm_env);
-            }
-
-            vss_value_release(val);
-            if (stmt->as.match_stmt.otherwise_branch.count > 0) {
-                VSS_Env *case_env = vss_env_new(env);
-                VSS_FlowResult case_res = vss_interpret(stmt->as.match_stmt.otherwise_branch, case_env);
                 vss_env_release(case_env);
                 return case_res;
             }
@@ -1318,24 +1083,34 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             return flow_normal();
         }
         case VSS_STMT_GRAB: {
-            char filepath[1024];
-            char canonical_path[1024];
-            if (!vss_resolve_module_path(stmt->as.grab.module_name, NULL,
-                                         filepath, sizeof(filepath),
-                                         canonical_path, sizeof(canonical_path))) {
+            // Module Import
+            char filepath[256];
+            snprintf(filepath, sizeof(filepath), "%s.vss", stmt->as.grab.module_name);
+            FILE *f = fopen(filepath, "rb");
+            if (!f) {
+                snprintf(filepath, sizeof(filepath), "packages/%s.vss", stmt->as.grab.module_name);
+                f = fopen(filepath, "rb");
+            }
+            if (!f) {
+                snprintf(filepath, sizeof(filepath), "browser/%s.vss", stmt->as.grab.module_name);
+                f = fopen(filepath, "rb");
+            }
+            if (!f) {
+                snprintf(filepath, sizeof(filepath), "examples/%s.vss", stmt->as.grab.module_name);
+                f = fopen(filepath, "rb");
+            }
+            if (!f) {
                 return flow_error(stmt->line, stmt->column, "Grab module '%s' not found.", stmt->as.grab.module_name);
             }
+            fclose(f);
 
             // Read the file content
             FILE *file = fopen(filepath, "rb");
-            if (!file) {
-                return flow_error(stmt->line, stmt->column, "Could not open module '%s'.", filepath);
-            }
             fseek(file, 0, SEEK_END);
             long size = ftell(file);
             rewind(file);
-            char *source = malloc((size_t)size + 1);
-            size_t read_bytes = fread(source, 1, (size_t)size, file);
+            char *source = malloc(size + 1);
+            size_t read_bytes = fread(source, 1, size, file);
             fclose(file);
             source[read_bytes] = '\0';
 
@@ -1362,9 +1137,6 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
                 return mod_res;
             }
 
-            char derived_bind[256];
-            vss_derive_module_binding_name(stmt->as.grab.module_name, derived_bind, sizeof(derived_bind));
-
             // Create the exports map
             VSS_Value exports = vss_value_new_map();
             VSS_ValMap *m = exports.as.map;
@@ -1378,22 +1150,18 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
             }
             
             // Unwrap if single exported item has the module's name
-            if (m->count == 1 &&
-                (strcmp(m->entries[0].key, stmt->as.grab.module_name) == 0 ||
-                 strcmp(m->entries[0].key, derived_bind) == 0)) {
+            if (m->count == 1 && strcmp(m->entries[0].key, stmt->as.grab.module_name) == 0) {
                 VSS_Value inner = m->entries[0].value;
                 vss_value_retain(inner);
                 vss_value_release(exports);
                 exports = inner;
             }
             
-            const char *bind_name = (stmt->as.grab.alias && stmt->as.grab.alias[0] != '\0')
-                                    ? stmt->as.grab.alias
-                                    : derived_bind;
-            vss_env_define(env, bind_name, exports);
+            // Define module name namespace
+            vss_env_define(env, stmt->as.grab.module_name, exports);
             
-            // Define individual exports in current env when unaliased
-            if ((!stmt->as.grab.alias || stmt->as.grab.alias[0] == '\0') && exports.type == VSS_VAL_MAP) {
+            // Define individual exports in current env if not name-conflicting
+            if (exports.type == VSS_VAL_MAP) {
                 VSS_ValMap *em = exports.as.map;
                 for (size_t i = 0; i < em->count; i++) {
                     vss_env_define(env, em->entries[i].key, em->entries[i].value);
@@ -1411,7 +1179,6 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
         case VSS_STMT_FIELD:
         case VSS_STMT_YIELD:
         case VSS_STMT_SET_ITEM:
-        case VSS_STMT_DEREF_ASSIGN:
             return flow_normal();
     }
 

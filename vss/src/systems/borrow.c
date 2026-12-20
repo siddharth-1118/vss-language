@@ -99,12 +99,27 @@ static bool has_deref_proj(const VSS_MirPlace *p) {
     return false;
 }
 
+static bool places_exact_equal(const VSS_MirPlace *a, const VSS_MirPlace *b) {
+    if (a->local != b->local || a->proj_count != b->proj_count) return false;
+    for (size_t i = 0; i < a->proj_count; i++) {
+        if (a->projections[i].kind != b->projections[i].kind) return false;
+        if (a->projections[i].kind == VSS_MIR_PROJ_FIELD) {
+            const char *fa = a->projections[i].as.field.name ? a->projections[i].as.field.name : "";
+            const char *fb = b->projections[i].as.field.name ? b->projections[i].as.field.name : "";
+            if (strcmp(fa, fb) != 0) return false;
+        } else if (a->projections[i].kind == VSS_MIR_PROJ_INDEX) {
+            if (a->projections[i].as.index_local != b->projections[i].as.index_local) return false;
+        }
+    }
+    return true;
+}
+
 static int find_loan_index(const VSS_Loan *loans, size_t loan_count, VSS_MirLocalId origin_local, const VSS_MirPlace *place, bool is_mut, int line) {
     for (size_t i = 0; i < loan_count; i++) {
         if (loans[i].origin_local == origin_local &&
             loans[i].is_mut == is_mut &&
             loans[i].line == line &&
-            loans[i].borrowed_place.local == place->local) {
+            places_exact_equal(&loans[i].borrowed_place, place)) {
             return (int)i;
         }
     }
@@ -125,18 +140,28 @@ static bool region_outlives_pairs(const uint32_t *lhs,
     if (count == 0 || !lhs || !rhs) return false;
 
     /* Transitive reachability over outlives edges (lhs[i] : rhs[i]). */
-    uint32_t stack[64];
-    uint32_t visited[64];
+    size_t stack_cap = 64, vis_cap = 64;
+    uint32_t *stack = malloc(stack_cap * sizeof(uint32_t));
+    uint32_t *visited = malloc(vis_cap * sizeof(uint32_t));
+    if (!stack || !visited) {
+        free(stack);
+        free(visited);
+        return false;
+    }
     size_t sp = 0, vc = 0;
     stack[sp++] = r_sub;
     visited[vc++] = r_sub;
 
+    bool found = false;
     while (sp > 0) {
         uint32_t cur = stack[--sp];
         for (size_t i = 0; i < count; i++) {
             if (lhs[i] == cur) {
                 uint32_t next = rhs[i];
-                if (next == r_sup) return true;
+                if (next == r_sup) {
+                    found = true;
+                    break;
+                }
                 bool seen = false;
                 for (size_t k = 0; k < vc; k++) {
                     if (visited[k] == next) {
@@ -144,14 +169,29 @@ static bool region_outlives_pairs(const uint32_t *lhs,
                         break;
                     }
                 }
-                if (!seen && vc < 64 && sp < 64) {
+                if (!seen) {
+                    if (vc >= vis_cap) {
+                        vis_cap *= 2;
+                        uint32_t *nv = realloc(visited, vis_cap * sizeof(uint32_t));
+                        if (!nv) { found = false; sp = 0; break; }
+                        visited = nv;
+                    }
+                    if (sp >= stack_cap) {
+                        stack_cap *= 2;
+                        uint32_t *ns = realloc(stack, stack_cap * sizeof(uint32_t));
+                        if (!ns) { found = false; sp = 0; break; }
+                        stack = ns;
+                    }
                     visited[vc++] = next;
                     stack[sp++] = next;
                 }
             }
         }
+        if (found) break;
     }
-    return false;
+    free(stack);
+    free(visited);
+    return found;
 }
 
 static bool mir_region_outlives(const VSS_MirFunction *fn, uint32_t r_sub, uint32_t r_sup) {
@@ -420,6 +460,20 @@ static void check_place_conflict(const VSS_MirFunction *fn,
                                  bool emit_diags) {
     if (!place || place->local >= fn->local_count) return;
     if (has_deref_proj(place)) {
+        /* 0. Verify the reference local itself is initialized and not moved/dropped. */
+        VSS_OwnershipState ref_own = st->own[place->local];
+        if (ref_own != VSS_OWN_INIT) {
+            if (emit_diags) {
+                const char *code = (ref_own == VSS_OWN_UNINIT || ref_own == VSS_OWN_DROPPED) ? "E0302" : "E0301";
+                const char *msg = (ref_own == VSS_OWN_MOVED)
+                                      ? "Use of moved reference '%s'."
+                                      : (ref_own == VSS_OWN_MAYBE_MOVED
+                                             ? "Use of possibly moved reference '%s'."
+                                             : "Use of uninitialized or dropped reference '%s'.");
+                vss_type_diag_emit(diags, code, line, col, NULL, NULL, msg, fn->locals[place->local].name);
+            }
+            return;
+        }
         /* 1. Verify deref write is not through an immutable view reference. */
         if (is_write_or_move) {
             const uint64_t *pmask = &st->loan_prov[place->local * st->loan_words];
@@ -492,6 +546,21 @@ static void check_operand_borrow(const VSS_MirFunction *fn,
     if (p->local >= fn->local_count) return;
 
     if (op->kind == VSS_MIR_OP_MOVE) {
+        if (has_deref_proj(p)) {
+            const VSS_SysType *lt = fn->locals[p->local].type;
+            if (lt && lt->kind == VSS_SYS_TYPE_REF && lt->as.ref.is_mut) {
+                if (st->own[p->local] != VSS_OWN_INIT) {
+                    check_place_conflict(fn, loans, loan_count, st, p, true, "Cannot move", diags, line, col, emit_diags);
+                    return;
+                }
+                if (emit_diags) {
+                    vss_type_diag_emit(diags, "E0316", line, col, NULL, NULL,
+                                       "Cannot move out of 'edit' reference '%s' (would leave borrowed owner uninitialized).",
+                                       fn->locals[p->local].name);
+                }
+                return;
+            }
+        }
         check_place_conflict(fn, loans, loan_count, st, p, true, "Cannot move", diags, line, col, emit_diags);
         if (!has_deref_proj(p) && p->proj_count == 0) {
             st->own[p->local] = VSS_OWN_MOVED;
@@ -638,13 +707,18 @@ static void transfer_borrow_block(const VSS_MirFunction *fn,
                         if (lid >= 0 && (size_t)lid < loan_count) {
                             bs_set(st->active_loans, (size_t)lid);
                             if (dst->local < fn->local_count) {
-                                bs_zero(&st->loan_prov[dst->local * lw], lw);
-                                bs_zero(&st->param_prov[dst->local * pw], pw);
+                                if (dst->proj_count == 0) {
+                                    bs_zero(&st->loan_prov[dst->local * lw], lw);
+                                    bs_zero(&st->param_prov[dst->local * pw], pw);
+                                }
                                 bs_set(&st->loan_prov[dst->local * lw], (size_t)lid);
                                 if (has_deref_proj(bp)) {
                                     bs_or(&st->loan_prov[dst->local * lw], &st->loan_prov[bp->local * lw], lw);
                                     bs_or(&st->param_prov[dst->local * pw], &st->param_prov[bp->local * pw], pw);
                                     bs_or(st->active_loans, &st->loan_prov[dst->local * lw], lw);
+                                }
+                                if (dst->proj_count > 0) {
+                                    check_scope_escape_for_dst(fn, loans, loan_count, st, dst->local, diags, s->line, s->col, emit_diags);
                                 }
                             }
                         }
@@ -690,10 +764,12 @@ static void transfer_borrow_block(const VSS_MirFunction *fn,
                         }
                         if (dst->proj_count == 0) {
                             st->own[dst->local] = VSS_OWN_INIT;
-                            /* Propagate reference provenance across USE, STRUCT_INIT, TUPLE, ARRAY, OPTION_SOME */
+                        }
+                        /* Propagate reference provenance across USE, STRUCT_INIT, TUPLE, ARRAY, OPTION_SOME */
+                        {
                             uint64_t *dl = &st->loan_prov[dst->local * lw];
                             uint64_t *dp = &st->param_prov[dst->local * pw];
-                            /* Copy from source before clearing in case dst == src */
+                            /* Copy from source before updating in case dst == src */
                             uint64_t *tmp_l = (uint64_t *)calloc(lw, sizeof(uint64_t));
                             uint64_t *tmp_p = (uint64_t *)calloc(pw, sizeof(uint64_t));
 
@@ -711,8 +787,13 @@ static void transfer_borrow_block(const VSS_MirFunction *fn,
                                 accumulate_operand_prov(fn, st, &rv->as.option_some.inner, tmp_l, tmp_p);
                             }
 
-                            bs_copy(dl, tmp_l, lw);
-                            bs_copy(dp, tmp_p, pw);
+                            if (dst->proj_count == 0) {
+                                bs_copy(dl, tmp_l, lw);
+                                bs_copy(dp, tmp_p, pw);
+                            } else {
+                                bs_or(dl, tmp_l, lw);
+                                bs_or(dp, tmp_p, pw);
+                            }
                             free(tmp_l);
                             free(tmp_p);
 
@@ -896,6 +977,13 @@ bool vss_borrow_check_function(const VSS_MirFunction *fn, VSS_TypeDiagList *diag
 
     VSS_MirCfg cfg;
     vss_mir_cfg_build(&cfg, fn);
+    if (!vss_mir_cfg_validate(fn, &cfg)) {
+        vss_type_diag_emit(diags, "E0400", fn->line, fn->col, NULL, NULL,
+                           "Invalid MIR control-flow graph in function '%s'.", fn->name);
+        vss_mir_cfg_free(&cfg);
+        free(loans);
+        return false;
+    }
 
     NllLiveness lv;
     compute_nll_liveness(fn, &cfg, &lv);
