@@ -1,70 +1,49 @@
-# VSS Windows Installer Script
-$installDir = "$env:USERPROFILE\.vss"
-$zipPath = "$env:TEMP\vss-windows-x64.zip"
-$downloadUrl = "https://github.com/siddharth-1118/vss-language/releases/latest/download/vss-windows-x64.zip"
-$icoUrl = "https://raw.githubusercontent.com/siddharth-1118/vss-language/main/assets/vss.ico"
+# VSS Windows x64 Installer Script (HTTPS + SHA256 verified)
+param(
+    [string]$Version = "3.4.0-phase17-rc2",
+    [string]$InstallDir = "$env:LOCALAPPDATA\VSS"
+)
 
-Write-Host "[*] Downloading VSS Programming Language..." -ForegroundColor Cyan
+$ErrorActionPreference = "Stop"
+$baseUrl = "https://github.com/siddharth-1118/vss-language/releases/download/v$Version"
+$archive = "vss-$Version-windows-x64.zip"
+$archiveUrl = "$baseUrl/$archive"
+$sumsUrl = "$baseUrl/SHA256SUMS.txt"
+
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("vss_install_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -ErrorAction Stop
-} catch {
-    Write-Host "[x] Error: Failed to download VSS. Please check your internet connection." -ForegroundColor Red
-    exit 1
-}
+    Write-Host "[*] Downloading VSS $Version (windows-x64)..." -ForegroundColor Cyan
+    $zipPath = Join-Path $tmpDir $archive
+    $sumsPath = Join-Path $tmpDir "SHA256SUMS.txt"
+    Invoke-WebRequest -Uri $archiveUrl -OutFile $zipPath -ErrorAction Stop
+    Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -ErrorAction Stop
 
-Write-Host "[*] Extracting files to $installDir..." -ForegroundColor Cyan
-if (Test-Path $installDir) {
-    Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
-}
-New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match "\s+$([regex]::Escape($archive))$" } | Select-Object -First 1
+    if (-not $expectedLine) {
+        throw "Checksum entry for $archive not found in SHA256SUMS.txt"
+    }
+    $expectedSha = ($expectedLine -split "\s+")[0].ToLower()
+    $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+    if ($actualSha -ne $expectedSha) {
+        throw "SHA256 mismatch for $archive (expected $expectedSha, got $actualSha)"
+    }
+    Write-Host "[+] SHA256 verified ($actualSha)." -ForegroundColor Green
 
-try {
-    Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
-    Remove-Item $zipPath -ErrorAction SilentlyContinue
-} catch {
-    Write-Host "[x] Error: Extraction failed." -ForegroundColor Red
-    exit 1
-}
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    Expand-Archive -Path $zipPath -DestinationPath $InstallDir -Force
 
-# Download Icon
-Write-Host "[*] Downloading official VSS icon..." -ForegroundColor Cyan
-try {
-    Invoke-WebRequest -Uri $icoUrl -OutFile "$installDir\vss.ico" -ErrorAction Stop
-} catch {
-    Write-Host "[!] Warning: Failed to download VSS icon, skipping file association icon." -ForegroundColor Yellow
-}
-
-Write-Host "[*] Registering VSS File Associations (.vss, .vssc)..." -ForegroundColor Cyan
-try {
-    # Set up .vss and .vssc extension association for current user
-    New-Item -Path "HKCU:\Software\Classes\.vss" -Value "VSSFile" -Force | Out-Null
-    New-Item -Path "HKCU:\Software\Classes\.vssc" -Value "VSSFile" -Force | Out-Null
-
-    # Set up VSSFile description and icon
-    New-Item -Path "HKCU:\Software\Classes\VSSFile" -Value "VSS Script File" -Force | Out-Null
-    if (Test-Path "$installDir\vss.ico") {
-        New-Item -Path "HKCU:\Software\Classes\VSSFile\DefaultIcon" -Value "$installDir\vss.ico" -Force | Out-Null
+    $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+    if ($userPath -notlike "*$InstallDir*") {
+        $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
+        [Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
+        $env:PATH += ";$InstallDir"
     }
 
-    # Set up default open command (double-click to run with VSS compiler)
-    $openCmd = "`"$installDir\vss.exe`" `"%1`""
-    New-Item -Path "HKCU:\Software\Classes\VSSFile\shell\open\command" -Value $openCmd -Force | Out-Null
-} catch {
-    Write-Host "[!] Warning: Failed to register file associations: $_" -ForegroundColor Yellow
+    Write-Host "[+] VSS $Version installed to $InstallDir" -ForegroundColor Green
+    Write-Host "    Restart your terminal (or use current session) and run: vss version; vss doctor"
+} finally {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpDir
 }
-
-Write-Host "[*] Adding VSS to environment PATH..." -ForegroundColor Cyan
-$userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
-if ($userPath -notlike "*$installDir*") {
-    $newPath = "$userPath;$installDir"
-    [Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
-    $env:PATH += ";$installDir"
-}
-
-Write-Host "`n[+] VSS Installed Successfully!" -ForegroundColor Green
-Write-Host "----------------------------------------"
-Write-Host "Version: v3.0.0 (Latest)"
-Write-Host "Installed at: $installDir"
-Write-Host "`nTo start using VSS, restart your terminal and type:"
-Write-Host "  vss help" -ForegroundColor Yellow

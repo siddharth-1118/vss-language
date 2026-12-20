@@ -13,7 +13,7 @@ CARGO ?= cargo
 AR ?= ar
 TARGET = vss
 
-VERSION ?= 3.4.0-phase17-rc1
+VERSION ?= 3.4.0-phase17-rc2
 BUILD ?= release
 ENABLE_SYSTEMS ?= 1
 ENABLE_CRANELIFT ?= 1
@@ -65,7 +65,13 @@ WASM_LDFLAGS = -lm \
 ifeq ($(OS),Windows_NT)
     TARGET := vss.exe
     LDFLAGS += -lws2_32 -lshell32
+ifdef CARGO_TARGET
+    CRANELIFT_LIB = cranelift_bridge/target/$(CARGO_TARGET)/release/vss_cranelift_bridge.lib
+    CARGO_TARGET_FLAG = --target $(CARGO_TARGET)
+else
     CRANELIFT_LIB = cranelift_bridge/target/release/vss_cranelift_bridge.lib
+    CARGO_TARGET_FLAG =
+endif
     CRANELIFT_SYS_LIBS = -luserenv -lntdll -lbcrypt -ladvapi32 -lws2_32
 ifdef MSYSTEM
     RM = rm -f
@@ -79,7 +85,13 @@ else
     LDFLAGS += -lm -lpthread -ldl
     RM = rm -f
     MKDIR_WASM = mkdir -p "$(WASM_OUT_DIR)"
+ifdef CARGO_TARGET
+    CRANELIFT_LIB = cranelift_bridge/target/$(CARGO_TARGET)/release/libvss_cranelift_bridge.a
+    CARGO_TARGET_FLAG = --target $(CARGO_TARGET)
+else
     CRANELIFT_LIB = cranelift_bridge/target/release/libvss_cranelift_bridge.a
+    CARGO_TARGET_FLAG =
+endif
 ifeq ($(UNAME_S),Darwin)
     CRANELIFT_SYS_LIBS = -framework Security -framework CoreFoundation -liconv
 else
@@ -147,7 +159,7 @@ CRANELIFT_SRCS = cranelift_bridge/Cargo.toml cranelift_bridge/Cargo.lock craneli
 all: $(TARGET) $(RT_LIB)
 
 $(CRANELIFT_LIB): $(CRANELIFT_SRCS)
-	$(CARGO) build --release --locked --manifest-path cranelift_bridge/Cargo.toml
+	$(CARGO) build --release --locked $(CARGO_TARGET_FLAG) --manifest-path cranelift_bridge/Cargo.toml
 
 pqc-lib: src/pqc.c include/pqc.h
 	$(CC) -shared -fPIC $(CFLAGS) -DVSS_PQC_SHARED -Iinclude src/pqc.c -o libvss_pqc.so

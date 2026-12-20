@@ -10,6 +10,14 @@
 </p>
 
 <p align="center">
+  <a href="https://learn-vss.vercel.app"><strong>Learn VSS</strong></a> ·
+  <a href="#download-vss--quick-installation"><strong>Download VSS</strong></a> ·
+  <a href="#run-your-first-program"><strong>Run Your First Program</strong></a> ·
+  <a href="#try-durable-execution"><strong>Try Durable Execution</strong></a> ·
+  <a href="#reproduce-the-recovery-benchmark"><strong>Recovery Benchmark</strong></a>
+</p>
+
+<p align="center">
   <img src="docs/assets/vss_hero.png" alt="VSS — Built to Resume Launch Hero" width="100%" />
 </p>
 
@@ -41,25 +49,90 @@ In our deterministic local workload benchmark (`1,000,000` records computing `id
 
 ---
 
-## Quick Installation
+## Download VSS & Quick Installation
 
-### Windows x64 (Prebuilt / Source)
-`vss.exe` ships with **SQLite 3.47.2 (`static-amalgamation`)** compiled directly into the executable — no external `sqlite3.dll` or third-party database installation is required.
+Every official distribution ships with **vendored SQLite 3.47.2 (`static-amalgamation`)**, standard library `packages/`, durable `examples/`, and the native Systems runtime (`runtime/`). No Mosquitto or external `sqlite3.dll`/`libsqlite3` is required.
 
-1. Download the release archive (containing `vss.exe` and `packages/`) or build from source with MSVC (`vcvars64.bat`):
-   ```powershell
-   cd vss
-   nmake /f Makefile.win BUILD=release
-   ```
-2. Verify your installation:
-   ```powershell
-   .\vss\vss.exe version
-   .\vss\vss.exe doctor
-   ```
+### Platform Compatibility Matrix (`3.4.0-phase17-rc2`)
+
+| Platform | Architecture | VM | Systems | Cranelift | SQLite (Static) | Durable Execution | Download | Validation Status |
+|---|---|---|---|---|---|---|---|---|
+| **Windows** | `x86_64` | Yes | Yes | Yes | Yes (`3.47.2`) | Yes | `vss-3.4.0-phase17-rc2-windows-x64.zip` | Verified (CI + local MSVC) |
+| **Linux** | `x86_64` | Yes | Yes | Yes | Yes (`3.47.2`) | Yes | `vss-3.4.0-phase17-rc2-linux-x64.tar.gz` | Verified in CI |
+| **Linux** | `ARM64` (`aarch64`) | Yes | Yes | Yes | Yes (`3.47.2`) | Yes | `vss-3.4.0-phase17-rc2-linux-arm64.tar.gz` | Verified in CI |
+| **macOS** | `ARM64` (Apple Silicon) | Yes | Yes | Yes | Yes (`3.47.2`) | Yes | `vss-3.4.0-phase17-rc2-macos-arm64.tar.gz` | Verified in CI (unsigned) |
+| **macOS** | `x86_64` (Intel) | Yes | Yes | Yes | Yes (`3.47.2`) | Yes | `vss-3.4.0-phase17-rc2-macos-x64.tar.gz` | Verified in CI (unsigned) |
+
+### Windows x64 (PowerShell)
+
+```powershell
+# Automated HTTPS + SHA256-verified user-local install (%LOCALAPPDATA%\VSS)
+irm https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.ps1 | iex
+vss version
+vss doctor
+```
+
+Or build from source with MSVC (`vcvars64.bat`):
+
+```powershell
+cd vss
+nmake /f Makefile.win BUILD=release
+.\vss.exe version
+.\vss.exe doctor
+```
+
+### Linux x64 (`x86_64`)
+
+```sh
+# Automated HTTPS + SHA256-verified user-local install (~/.local/share/vss, ~/.local/bin/vss)
+curl -fsSL https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+vss version
+vss doctor
+```
+
+### Linux ARM64 (`aarch64`)
+
+```sh
+# Automatically selects linux-arm64 archive and verifies SHA256SUMS.txt
+curl -fsSL https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+vss version
+vss doctor
+```
+
+### macOS Apple Silicon (`arm64`)
+
+```sh
+# Automatically selects macos-arm64 archive and verifies SHA256SUMS.txt
+curl -fsSL https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+vss version
+vss doctor
+```
+
+### macOS Intel (`x86_64`)
+
+```sh
+# Automatically selects macos-x64 archive and verifies SHA256SUMS.txt
+curl -fsSL https://raw.githubusercontent.com/siddharth-1118/vss-language/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+vss version
+vss doctor
+```
+
+> **macOS Signing & Notarization Status:** `v3.4.0-phase17-rc2` macOS binaries are currently **unsigned and not Apple-notarized**. If building locally from source, run `make -C vss BUILD=release` with Xcode Command Line Tools and Rust (`cargo`) installed.
 
 ---
 
-## First VSS Program
+## Learn VSS
+
+Interactive lessons, syntax guides, and durable execution tutorials are available at:  
+**[https://learn-vss.vercel.app](https://learn-vss.vercel.app)**
+
+---
+
+## Run Your First Program
 
 Save as `hello.vss`:
 
@@ -77,7 +150,7 @@ Run it:
 
 ---
 
-## First Durable VSS Program
+## Try Durable Execution
 
 Save as `squares.vss`:
 
@@ -121,7 +194,7 @@ Every `durable task` execution receives a unique Run ID backed by WAL-mode SQLit
 
 ---
 
-## Reproduce the Million-Record Benchmark
+## Reproduce the Recovery Benchmark
 
 Run the 1,000,000-record / 100-interruption stress test (requires `vss_durable_test.exe` and `sqlite3.exe` for independent SQL verification):
 

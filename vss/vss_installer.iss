@@ -1,10 +1,10 @@
-; Inno Setup Script for VSS Programming Language 3.4.0-phase17-rc1
+; Inno Setup Script for VSS Programming Language 3.4.0-phase17-rc2
 
 [Setup]
 AppId={{C8E6497B-64D6-4E38-B937-2E891C807490}
 AppName=VSS Programming Language
-AppVersion=3.4.0-phase17-rc1
-AppVerName=VSS Programming Language 3.4.0-phase17-rc1
+AppVersion=3.4.0-phase17-rc2
+AppVerName=VSS Programming Language 3.4.0-phase17-rc2
 AppPublisher=VSS Core Team & Vooka Sai Siddharth
 AppPublisherURL=https://github.com/siddharth-1118/vss-language
 AppSupportURL=https://github.com/siddharth-1118/vss-language/issues
