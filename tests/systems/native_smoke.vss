@@ -1,0 +1,27 @@
+profile systems
+
+task sys_fib(n: i64) -> i64
+    when n below 2
+        send n
+    finish
+    make a: i64 = 0
+    make b: i64 = 1
+    make i: i64 = 2
+    during i below (n + 1)
+        make next: i64 = a + b
+        a = b
+        b = next
+        i = i + 1
+    finish
+    send b
+finish
+
+task sys_sum_sq(n: i64) -> i64
+    make acc: i64 = 0
+    make i: i64 = 1
+    during i below (n + 1)
+        acc = acc + (i * i)
+        i = i + 1
+    finish
+    send acc
+finish

@@ -1,80 +1,89 @@
 #!/usr/bin/env sh
-# VSS Installer for macOS and Linux
-# Supports prebuilt release binaries (no compiler needed) with local source fallback.
+# VSS Installer for Linux and macOS (user-local, HTTPS + SHA256 verified)
+# Default release: prerelease v3.4.0-phase17-rc2 (override with VSS_VERSION=...)
 
 set -eu
 
-INSTALL_DIR="$HOME/.vss"
-BIN_DIR="$INSTALL_DIR"
-PKG_DIR="$INSTALL_DIR/packages"
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)"
-OS_NAME="$(uname -s)"
+VSS_VERSION="${VSS_VERSION:-3.4.0-phase17-rc2}"
+INSTALL_DIR="${VSS_INSTALL_DIR:-$HOME/.local/share/vss}"
+BIN_DIR="${VSS_BIN_DIR:-$HOME/.local/bin}"
+BASE_URL="https://github.com/siddharth-1118/vss-language/releases/download/v${VSS_VERSION}"
 
-echo "[*] Installing VSS Programming Language for $OS_NAME..."
+OS_RAW="$(uname -s)"
+ARCH_RAW="$(uname -m)"
 
-build_and_install_from_dir() {
-    REPO_DIR="$1"
-    echo "[*] Building VSS from $REPO_DIR/vss..."
-    if command -v cc >/dev/null 2>&1; then
-        (cd "$REPO_DIR/vss" && make CC=cc)
-    elif command -v clang >/dev/null 2>&1; then
-        (cd "$REPO_DIR/vss" && make CC=clang)
-    elif command -v gcc >/dev/null 2>&1; then
-        (cd "$REPO_DIR/vss" && make CC=gcc)
-    else
-        echo "[x] Error: No C compiler found (install Xcode Command Line Tools on macOS or gcc/clang on Linux)." >&2
+case "$OS_RAW" in
+    Linux)  OS_TAG="linux" ;;
+    Darwin) OS_TAG="macos" ;;
+    *)
+        echo "[x] Unsupported OS: $OS_RAW" >&2
         exit 1
-    fi
+        ;;
+esac
 
-    mkdir -p "$PKG_DIR"
-    cp -f "$REPO_DIR/vss/vss" "$BIN_DIR/vss"
-    chmod +x "$BIN_DIR/vss"
-    cp -f "$REPO_DIR/packages/"*.vss "$PKG_DIR/"
-}
+case "$ARCH_RAW" in
+    x86_64|amd64)  ARCH_TAG="x64" ;;
+    arm64|aarch64) ARCH_TAG="arm64" ;;
+    *)
+        echo "[x] Unsupported architecture: $ARCH_RAW" >&2
+        exit 1
+        ;;
+esac
 
-install_prebuilt_release() {
-    if [ "$OS_NAME" = "Darwin" ]; then
-        ASSET="vss-macos.tar.gz"
-    else
-        ASSET="vss-linux-x64.tar.gz"
-    fi
-    URL="https://github.com/siddharth-1118/vss-language/releases/latest/download/$ASSET"
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
-    echo "[*] Downloading prebuilt binary ($ASSET)..."
-    if curl -fsSL "$URL" -o "$TMP_DIR/$ASSET"; then
-        mkdir -p "$INSTALL_DIR"
-        tar -xzf "$TMP_DIR/$ASSET" -C "$INSTALL_DIR"
-        chmod +x "$BIN_DIR/vss"
-        return 0
-    fi
-    return 1
-}
+ARCHIVE="vss-${VSS_VERSION}-${OS_TAG}-${ARCH_TAG}.tar.gz"
+ARCHIVE_URL="${BASE_URL}/${ARCHIVE}"
+SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
 
-if [ -f "$SCRIPT_DIR/vss/Makefile" ] && [ -d "$SCRIPT_DIR/packages" ]; then
-    build_and_install_from_dir "$SCRIPT_DIR"
-elif ! install_prebuilt_release; then
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
-    echo "[*] Prebuilt release not available; building from source..."
-    git clone --depth 1 https://github.com/siddharth-1118/vss-language.git "$TMP_DIR/vss-language"
-    build_and_install_from_dir "$TMP_DIR/vss-language"
+echo "[*] Installing VSS ${VSS_VERSION} (${OS_TAG}-${ARCH_TAG})..."
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if ! curl -fsSL "$ARCHIVE_URL" -o "$TMP_DIR/$ARCHIVE"; then
+    echo "[x] Failed to download $ARCHIVE_URL" >&2
+    exit 1
 fi
 
-if [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
-    ln -sf "$BIN_DIR/vss" "/usr/local/bin/vss"
+if ! curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"; then
+    echo "[x] Failed to download $SUMS_URL for checksum verification" >&2
+    exit 1
 fi
 
-PATH_LINE='export PATH="$HOME/.vss:$PATH"'
-for RC in "$HOME/.zshrc" "$HOME/.bashrc"; do
-    if [ -f "$RC" ]; then
-        if ! grep -F "$INSTALL_DIR" "$RC" >/dev/null 2>&1; then
-            printf '\n# VSS Programming Language\n%s\n' "$PATH_LINE" >> "$RC"
-        fi
-    elif [ "$RC" = "$HOME/.zshrc" ] && [ "$OS_NAME" = "Darwin" ]; then
-        printf '# VSS Programming Language\n%s\n' "$PATH_LINE" > "$RC"
+EXPECTED_SHA="$(grep "  ${ARCHIVE}\$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' | head -n 1)"
+if [ -z "$EXPECTED_SHA" ]; then
+    echo "[x] Checksum entry for $ARCHIVE not found in SHA256SUMS.txt" >&2
+    exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA="$(sha256sum "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/$ARCHIVE" | awk '{print $1}')"
+else
+    echo "[x] Neither sha256sum nor shasum found; cannot verify download integrity." >&2
+    exit 1
+fi
+
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    echo "[x] SHA256 verification failed for $ARCHIVE!" >&2
+    echo "    Expected: $EXPECTED_SHA" >&2
+    echo "    Actual:   $ACTUAL_SHA" >&2
+    exit 1
+fi
+echo "[+] SHA256 verified ($ACTUAL_SHA)."
+
+mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+# Preserve any existing durable state databases; only update runtime/packages/binary
+tar -xzf "$TMP_DIR/$ARCHIVE" -C "$INSTALL_DIR"
+chmod +x "$INSTALL_DIR/vss"
+ln -sf "$INSTALL_DIR/vss" "$BIN_DIR/vss"
+
+PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+for RC in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+    if [ -f "$RC" ] && ! grep -F "$BIN_DIR" "$RC" >/dev/null 2>&1; then
+        printf '\n# VSS Programming Language\n%s\n' "$PATH_LINE" >> "$RC"
     fi
 done
 
-echo "[OK] VSS installed globally to $INSTALL_DIR"
-echo "     Restart your terminal (or run: export PATH=\"$HOME/.vss:\$PATH\") and test with: vss version"
+echo "[OK] VSS ${VSS_VERSION} installed to $INSTALL_DIR"
+echo "     Symlinked at $BIN_DIR/vss"
+echo "     Run: export PATH=\"$BIN_DIR:\$PATH\" && vss version && vss doctor"

@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "checkpoint.h"
 
 #include <stdio.h>
@@ -8,7 +11,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <unistd.h>
+#include <time.h>
 #endif
 #endif
 
@@ -124,7 +127,8 @@ bool vss_checkpoint_stage(
 #ifdef _WIN32
                     Sleep(50);
 #else
-                    usleep(50000);
+                    struct timespec ts = {0, 50000000L};
+                    nanosleep(&ts, NULL);
 #endif
                 }
             }

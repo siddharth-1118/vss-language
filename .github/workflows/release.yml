@@ -5,85 +5,257 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version label (without leading v)"
+        required: false
+        default: "3.4.0-phase17-rc2"
 
 permissions:
   contents: write
 
 jobs:
-  build-macos:
-    runs-on: macos-latest
+  build-unix:
+    name: Build & Verify (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-latest
+            cc: gcc
+            cflags: "-std=c99 -O2 -Wall -Wextra -Werror"
+            cargo_target: ""
+            run_stress_1m: "true"
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            cc: gcc
+            cflags: "-std=c99 -O2 -Wall -Wextra -Werror"
+            cargo_target: ""
+            run_stress_1m: "false"
+          - target: macos-arm64
+            os: macos-latest
+            cc: clang
+            cflags: "-std=c99 -O2 -Wall -Wextra -Werror"
+            cargo_target: ""
+            run_stress_1m: "false"
+          - target: macos-x64
+            os: macos-15-intel
+            cc: clang
+            cflags: "-std=c99 -O2 -Wall -Wextra -Werror"
+            cargo_target: ""
+            run_stress_1m: "false"
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build universal macOS binary (arm64 + x86_64)
-        run: |
-          cd vss
-          make CC=clang CFLAGS="-std=c99 -O2 -arch arm64 -arch x86_64"
-          cd ..
-          mkdir -p dist/vss-macos/packages
-          cp vss/vss dist/vss-macos/vss
-          chmod +x dist/vss-macos/vss
-          cp packages/*.vss dist/vss-macos/packages/
-          tar -czf vss-macos.tar.gz -C dist/vss-macos .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vss-macos
-          path: vss-macos.tar.gz
 
-  build-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build Linux x64 binary
+      - name: Resolve version
+        id: ver
         run: |
-          cd vss
-          make CC=gcc
-          cd ..
-          mkdir -p dist/vss-linux/packages
-          cp vss/vss dist/vss-linux/vss
-          chmod +x dist/vss-linux/vss
-          cp packages/*.vss dist/vss-linux/packages/
-          tar -czf vss-linux-x64.tar.gz -C dist/vss-linux .
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="3.4.0-phase17-rc2"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "arch=vss-${V}-${{ matrix.target }}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure Rust toolchain & target
+        run: |
+          rustc --version
+          cargo --version
+          if [ -n "${{ matrix.cargo_target }}" ]; then
+            rustup target add "${{ matrix.cargo_target }}"
+          fi
+
+      - name: Build production binary & native runtime (ENABLE_DURABLE_TEST_HOOKS=0)
+        run: |
+          make -C vss clean
+          make -C vss -j4 CC="${{ matrix.cc }}" CFLAGS="${{ matrix.cflags }}" CARGO_TARGET="${{ matrix.cargo_target }}" VERSION="${{ steps.ver.outputs.version }}" BUILD=release ENABLE_DURABLE_TEST_HOOKS=0
+
+      - name: Package distribution archive
+        run: |
+          STAGE="dist/vss-${{ steps.ver.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "$STAGE/packages" "$STAGE/runtime" "$STAGE/examples/durable"
+          cp vss/vss "$STAGE/vss"
+          chmod +x "$STAGE/vss"
+          cp packages/*.vss "$STAGE/packages/"
+          cp vss/runtime/libvss_native_rt.a "$STAGE/runtime/"
+          cp vss/runtime/vss_native_rt.c "$STAGE/runtime/"
+          cp examples/durable/*.vss "$STAGE/examples/durable/"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$STAGE/"
+          tar -czf "${{ steps.ver.outputs.arch }}" -C "$STAGE" .
+          ls -lh "${{ steps.ver.outputs.arch }}"
+
+      - name: Clean-install validation (isolated temp directory)
+        run: |
+          CLEAN_DIR="$(mktemp -d)"
+          STATE_DIR="$(mktemp -d)"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$CLEAN_DIR" "$STATE_DIR" "$WORK_DIR"' EXIT
+          tar -xzf "${{ steps.ver.outputs.arch }}" -C "$CLEAN_DIR"
+          export VSS_STATE_DIR="$STATE_DIR"
+          unset VSS_SQLITE_LIB || true
+
+          "$CLEAN_DIR/vss" version
+          "$CLEAN_DIR/vss" doctor
+
+          printf 'say "Hello from clean VSS install!"\n' > "$WORK_DIR/hello.vss"
+          (cd "$WORK_DIR" && "$CLEAN_DIR/vss" run hello.vss)
+
+          (cd "$WORK_DIR" && "$CLEAN_DIR/vss" run "$CLEAN_DIR/examples/durable/squares.vss")
+          "$CLEAN_DIR/vss" history
+
+          printf 'grab math\nsay math.sqrt(144)\n' > "$WORK_DIR/pkg_test.vss"
+          (cd "$WORK_DIR" && "$CLEAN_DIR/vss" run pkg_test.vss)
+
+          # Native Systems compilation & execution using archived runtime
+          "$CLEAN_DIR/vss" compile-native tests/systems/native_smoke.vss -o "$WORK_DIR/native_smoke.o" --force
+          "${{ matrix.cc }}" "$WORK_DIR/native_smoke.o" tests/systems/native_smoke_drv.c "$CLEAN_DIR/runtime/libvss_native_rt.a" -lm -lpthread -o "$WORK_DIR/native_smoke"
+          "$WORK_DIR/native_smoke"
+
+      - name: Build durable test binary & run portable recovery suite
+        run: |
+          cp vss/vss /tmp/vss_prod_bin
+          make -C vss clean
+          make -C vss -j4 CC="${{ matrix.cc }}" CFLAGS="${{ matrix.cflags }}" CARGO_TARGET="${{ matrix.cargo_target }}" VERSION="${{ steps.ver.outputs.version }}" BUILD=release ENABLE_DURABLE_TEST_HOOKS=1
+          mv vss/vss vss/vss_durable_test
+          mv /tmp/vss_prod_bin vss/vss
+          if [ "${{ matrix.run_stress_1m }}" = "true" ]; then
+            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-1m --evidence-json "evidence-${{ matrix.target }}.json"
+          else
+            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-10k --evidence-json "evidence-${{ matrix.target }}.json"
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
-          name: vss-linux
-          path: vss-linux-x64.tar.gz
+          name: dist-${{ matrix.target }}
+          path: |
+            ${{ steps.ver.outputs.arch }}
+            evidence-${{ matrix.target }}.json
 
   build-windows:
+    name: Build & Verify (windows-x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}".StartsWith("refs/tags/v")) {
+            "${{ github.ref_name }}".Substring(1)
+          } elseif ("${{ github.event.inputs.version }}") {
+            "${{ github.event.inputs.version }}"
+          } else {
+            "3.4.0-phase17-rc2"
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "arch=vss-$v-windows-x64.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
-      - name: Build Windows x64 binary
+
+      - name: Build production binary & native runtime (ENABLE_DURABLE_TEST_HOOKS=0)
         shell: cmd
         run: |
           cd vss
-          nmake /f Makefile.win
+          nmake /f Makefile.win clean
+          nmake /f Makefile.win VERSION=${{ steps.ver.outputs.version }} ENABLE_DURABLE_TEST_HOOKS=0 all
+
       - name: Package Windows zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist\vss-win\packages -Force | Out-Null
-          Copy-Item vss\vss.exe dist\vss-win\vss.exe
-          Copy-Item packages\*.vss dist\vss-win\packages\
-          Compress-Archive -Path dist\vss-win\* -DestinationPath vss-windows-x64.zip -Force
+          $stage = "dist\vss-${{ steps.ver.outputs.version }}-windows-x64"
+          New-Item -ItemType Directory -Path "$stage\packages","$stage\runtime","$stage\examples\durable" -Force | Out-Null
+          Copy-Item vss\vss.exe "$stage\vss.exe"
+          Copy-Item packages\*.vss "$stage\packages\"
+          Copy-Item vss\runtime\vss_native_rt.lib "$stage\runtime\"
+          Copy-Item vss\runtime\vss_native_rt.c "$stage\runtime\"
+          Copy-Item examples\durable\*.vss "$stage\examples\durable\"
+          Copy-Item LICENSE,THIRD_PARTY_NOTICES.md,README.md "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "${{ steps.ver.outputs.arch }}" -Force
+
+      - name: Clean-install validation & native execution (isolated temp directory)
+        shell: pwsh
+        run: |
+          $cleanDir = Join-Path $env:TEMP ("vss_clean_" + [guid]::NewGuid().ToString("N"))
+          $stateDir = Join-Path $env:TEMP ("vss_state_" + [guid]::NewGuid().ToString("N"))
+          $workDir = Join-Path $env:TEMP ("vss_work_" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $cleanDir,$stateDir,$workDir -Force | Out-Null
+          try {
+            Expand-Archive "${{ steps.ver.outputs.arch }}" -DestinationPath $cleanDir -Force
+            $env:VSS_STATE_DIR = $stateDir
+            Remove-Item Env:VSS_SQLITE_LIB -ErrorAction SilentlyContinue
+            & "$cleanDir\vss.exe" version
+            & "$cleanDir\vss.exe" doctor
+            Set-Content "$workDir\hello.vss" 'say "Hello from clean VSS install!"' -Encoding ASCII
+            Push-Location $workDir
+            & "$cleanDir\vss.exe" run hello.vss
+            & "$cleanDir\vss.exe" run "$cleanDir\examples\durable\squares.vss"
+            Pop-Location
+            & "$cleanDir\vss.exe" history
+            & "$cleanDir\vss.exe" compile-native tests\systems\native_smoke.vss -o "$workDir\native_smoke.obj" --force
+            cl.exe /nologo "$workDir\native_smoke.obj" tests\systems\native_smoke_drv.c "$cleanDir\runtime\vss_native_rt.lib" /Fe:"$workDir\native_smoke.exe" /link synchronization.lib
+            & "$workDir\native_smoke.exe"
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cleanDir,$stateDir,$workDir
+          }
+
+      - name: Build durable test binary & run portable recovery suite
+        shell: cmd
+        run: |
+          copy /Y vss\vss.exe %TEMP%\vss_prod.exe
+          cd vss
+          nmake /f Makefile.win clean
+          nmake /f Makefile.win TARGET=vss_durable_test.exe VERSION=${{ steps.ver.outputs.version }} ENABLE_DURABLE_TEST_HOOKS=1 vss_durable_test.exe
+          cd ..
+          copy /Y %TEMP%\vss_prod.exe vss\vss.exe
+          python tests\durable\run_acceptance.py --vss-prod vss\vss.exe --vss-test vss\vss_durable_test.exe --stress-1m --evidence-json evidence-windows-x64.json
+
       - uses: actions/upload-artifact@v4
         with:
-          name: vss-windows
-          path: vss-windows-x64.zip
+          name: dist-windows-x64
+          path: |
+            ${{ steps.ver.outputs.arch }}
+            evidence-windows-x64.json
 
-  publish-release:
-    needs: [build-macos, build-linux, build-windows]
+  checksums-and-release:
+    needs: [build-unix, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create GitHub Release
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum vss-*.zip vss-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: artifacts/
+
+      - name: Create GitHub Release (tags only)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "VSS 3.4.0 RC2 — Built to Resume: Windows, Linux & macOS"
           prerelease: ${{ contains(github.ref, '-rc') }}
+          body: |
+            Experimental cross-platform release candidate **v3.4.0-phase17-rc2** for **Windows x64**, **Linux x64**, **Linux ARM64**, **macOS ARM64 (Apple Silicon)**, and **macOS x64 (Intel)**.
+
+            - **Features:** VSS VM, Systems compiler, Cranelift backend, Native Runtime (`runtime/`), Static SQLite `3.47.2`, Durable Execution & Recovery CLI, Standard Library (`packages/`).
+            - **Learn VSS:** https://learn-vss.vercel.app
+            - **macOS Notice:** Both macOS binaries are currently **unsigned and not Apple-notarized**.
           files: |
-            artifacts/vss-macos.tar.gz
-            artifacts/vss-linux-x64.tar.gz
-            artifacts/vss-windows-x64.zip
+            artifacts/vss-*.zip
+            artifacts/vss-*.tar.gz
+            artifacts/SHA256SUMS.txt

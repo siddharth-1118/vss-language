@@ -395,6 +395,9 @@ uint64_t vss_file_mtime(const char *path) {
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 bool vss_network_init(void) {
     return true;
@@ -586,6 +589,20 @@ bool vss_get_exe_dir(char *buf, size_t size) {
         char *sep = strrchr(buf, '/');
         if (sep) *sep = '\0';
         return true;
+    }
+#elif defined(__APPLE__)
+    char raw[4096];
+    uint32_t raw_sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &raw_sz) == 0) {
+        char resolved[4096];
+        const char *src = realpath(raw, resolved) ? resolved : raw;
+        size_t slen = strlen(src);
+        if (slen < size) {
+            memcpy(buf, src, slen + 1);
+            char *sep = strrchr(buf, '/');
+            if (sep) *sep = '\0';
+            return true;
+        }
     }
 #endif
     buf[0] = '\0';
