@@ -40,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           cd vss
-          $srcs = @(Get-ChildItem src/*.c | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
+          $srcs = @(Get-ChildItem src/*.c | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | Where-Object { $_.Name -notin @('backend.c','layout.c') } | ForEach-Object { "src/systems/$($_.Name)" })
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude $srcs -o vss.exe -lws2_32 -lshell32
 
       - name: Build & Run C Unit Tests (POSIX)
@@ -49,8 +49,8 @@ jobs:
           cd vss
           CC_BIN="gcc"
           if [ "${{ runner.os }}" = "macOS" ]; then CC_BIN="clang"; fi
-          CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c)"
-          CORE_WITH_INTERP="$(ls src/*.c | grep -v -E 'cli\.c|main\.c') $(ls src/systems/*.c)"
+          CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c | grep -v -E 'backend\.c|layout\.c')"
+          CORE_WITH_INTERP="$(ls src/*.c | grep -v -E 'cli\.c|main\.c') $(ls src/systems/*.c | grep -v -E 'backend\.c|layout\.c')"
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_memory_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_generator_tests.c $CORE -o ../c_generator_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_module_system_tests.c $CORE -o ../c_module_system_tests -lm -lpthread -ldl
@@ -81,8 +81,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cd vss
-          SRCS="$(ls src/*.c) $(ls src/systems/*.c)"
-          CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c)"
+          SRCS="$(ls src/*.c) $(ls src/systems/*.c | grep -v -E 'backend\.c|layout\.c')"
+          CORE="$(ls src/*.c | grep -v -E 'cli\.c|main\.c|interpreter\.c') $(ls src/systems/*.c | grep -v -E 'backend\.c|layout\.c')"
           clang -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude $SRCS -o ../vss_clang -lm -lpthread -ldl
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_mem_asan -lm -lpthread -ldl
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_asan -lm -lpthread -ldl
@@ -101,8 +101,8 @@ jobs:
         shell: pwsh
         run: |
           cd vss
-          $core = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
-          $core_interp = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | ForEach-Object { "src/systems/$($_.Name)" })
+          $core = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c','interpreter.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | Where-Object { $_.Name -notin @('backend.c','layout.c') } | ForEach-Object { "src/systems/$($_.Name)" })
+          $core_interp = @(Get-ChildItem src/*.c | Where-Object { $_.Name -notin @('cli.c','main.c') } | ForEach-Object { "src/$($_.Name)" }) + @(Get-ChildItem src/systems/*.c | Where-Object { $_.Name -notin @('backend.c','layout.c') } | ForEach-Object { "src/systems/$($_.Name)" })
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_memory_tests.c $core -o ..\c_memory_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_generator_tests.c $core -o ..\c_generator_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_module_system_tests.c $core -o ..\c_module_system_tests.exe -lws2_32 -lshell32

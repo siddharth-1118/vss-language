@@ -743,8 +743,18 @@ static VSS_Value builtin_prism_font_load(size_t argc, VSS_Value *args, bool *err
         return vss_value_new_empty();
     }
     uint8_t *data = (uint8_t *)malloc((size_t)sz);
-    fread(data, 1, (size_t)sz, f);
+    if (!data) {
+        fclose(f);
+        *err = true; *msg = safe_strdup("Out of memory loading font.");
+        return vss_value_new_empty();
+    }
+    size_t nr = fread(data, 1, (size_t)sz, f);
     fclose(f);
+    if (nr != (size_t)sz) {
+        free(data);
+        *err = true; *msg = safe_strdup("Failed to read TrueType font file.");
+        return vss_value_new_empty();
+    }
     if (!stbtt_InitFont(&g_fonts[slot].info, data, 0)) {
         free(data);
         *err = true; *msg = safe_strdup("Invalid TrueType font file.");
