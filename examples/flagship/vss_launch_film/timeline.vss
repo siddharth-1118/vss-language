@@ -1,0 +1,75 @@
+note VSS Launch Film: Master Scene Timeline & Teaser Sequencing
+
+grab "examples/flagship/vss_launch_film/scenes/opening"
+grab "examples/flagship/vss_launch_film/scenes/challenge"
+grab "examples/flagship/vss_launch_film/scenes/processing"
+grab "examples/flagship/vss_launch_film/scenes/interruption"
+grab "examples/flagship/vss_launch_film/scenes/reveal"
+grab "examples/flagship/vss_launch_film/scenes/recovery"
+grab "examples/flagship/vss_launch_film/scenes/code"
+grab "examples/flagship/vss_launch_film/scenes/stress"
+grab "examples/flagship/vss_launch_film/scenes/results"
+grab "examples/flagship/vss_launch_film/scenes/self_reveal"
+grab "examples/flagship/vss_launch_film/scenes/outro"
+
+task get_duration_sec needs mode
+    when mode same_as "teaser15"
+        send 15.0
+    orwhen mode same_as "teaser8"
+        send 8.0
+    finish
+    send 45.0
+finish
+
+task render_frame_at_time needs mode, fb, layout, fonts, pal, bench, bg_cache, gt
+    when mode same_as "full"
+        when gt below 3.5
+            opening.render_opening(fb, layout, fonts, pal, bench, bg_cache, gt / 3.5, gt)
+        orwhen gt below 7.0
+            challenge.render_challenge(fb, layout, fonts, pal, bench, bg_cache, (gt - 3.5) / 3.5, gt)
+        orwhen gt below 11.0
+            processing.render_processing(fb, layout, fonts, pal, bench, bg_cache, (gt - 7.0) / 4.0, gt)
+        orwhen gt below 14.0
+            interruption.render_interruption(fb, layout, fonts, pal, bench, bg_cache, (gt - 11.0) / 3.0, gt)
+        orwhen gt below 17.0
+            reveal.render_reveal(fb, layout, fonts, pal, bench, bg_cache, (gt - 14.0) / 3.0, gt)
+        orwhen gt below 23.0
+            recovery.render_recovery(fb, layout, fonts, pal, bench, bg_cache, (gt - 17.0) / 6.0, gt)
+        orwhen gt below 28.0
+            code.render_code(fb, layout, fonts, pal, bench, bg_cache, (gt - 23.0) / 5.0, gt)
+        orwhen gt below 34.0
+            stress.render_stress(fb, layout, fonts, pal, bench, bg_cache, (gt - 28.0) / 6.0, gt)
+        orwhen gt below 39.0
+            results.render_results(fb, layout, fonts, pal, bench, bg_cache, (gt - 34.0) / 5.0, gt)
+        orwhen gt below 42.0
+            self_reveal.render_self_reveal(fb, layout, fonts, pal, bench, bg_cache, (gt - 39.0) / 3.0, gt)
+        otherwise
+            outro.render_outro(fb, layout, fonts, pal, bench, bg_cache, (gt - 42.0) / 3.0, gt)
+        finish
+        send empty
+    finish
+
+    when mode same_as "teaser15"
+        when gt below 2.5
+            opening.render_opening(fb, layout, fonts, pal, bench, bg_cache, 0.44 + (0.56 * (gt / 2.5)), gt)
+        orwhen gt below 4.5
+            interruption.render_interruption(fb, layout, fonts, pal, bench, bg_cache, (gt - 2.5) / 2.0, gt)
+        orwhen gt below 8.0
+            recovery.render_recovery(fb, layout, fonts, pal, bench, bg_cache, (gt - 4.5) / 3.5, gt)
+        orwhen gt below 11.5
+            results.render_results(fb, layout, fonts, pal, bench, bg_cache, (gt - 8.0) / 3.5, gt)
+        otherwise
+            outro.render_outro(fb, layout, fonts, pal, bench, bg_cache, (gt - 11.5) / 3.5, gt)
+        finish
+        send empty
+    finish
+
+    note teaser8 (8s concise narrative: hook -> recovery -> proof/brand)
+    when gt below 2.2
+        opening.render_opening(fb, layout, fonts, pal, bench, bg_cache, 0.48 + (0.52 * (gt / 2.2)), gt)
+    orwhen gt below 5.0
+        recovery.render_recovery(fb, layout, fonts, pal, bench, bg_cache, 0.30 + (0.70 * ((gt - 2.2) / 2.8)), gt)
+    otherwise
+        outro.render_outro(fb, layout, fonts, pal, bench, bg_cache, (gt - 5.0) / 3.0, gt)
+    finish
+finish

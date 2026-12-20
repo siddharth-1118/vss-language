@@ -1,0 +1,69 @@
+note VSS Launch Film: Vector VSS Emblem Renderer (Matches assets/logo.jpg)
+
+task _draw_seg_prog needs fb, x0, y0, x1, y1, thick, col, alpha, p
+    when p below 0.01
+        send empty
+    finish
+    make u becomes p
+    when u above 1.0
+        u becomes 1.0
+    finish
+    make ex becomes x0 + ((x1 - x0) * u)
+    make ey becomes y0 + ((y1 - y0) * u)
+    fb.draw_line_aa(x0, y0, ex, ey, thick, col item 0, col item 1, col item 2, alpha)
+finish
+
+task draw_vss_logo needs fb, cx, cy, sz, reveal_t becomes 1.0, alpha becomes 1.0, pal becomes empty
+    when alpha below 0.01 or reveal_t below 0.01
+        send empty
+    finish
+    make half becomes sz * 0.5
+    make bx becomes cx - half
+    make by becomes cy - half
+    make rad becomes sz * 0.22
+
+    note Ambient glow behind emblem
+    fb.radial_glow(cx, cy, sz * 0.95, 0, 217, 255, 0.22 * reveal_t * alpha)
+    fb.radial_glow(cx - (sz * 0.14), cy - (sz * 0.05), sz * 0.55, 52, 245, 160, 0.12 * reveal_t * alpha)
+
+    note Dark rounded-square icon housing
+    fb.fill_rounded_rect(bx, by, sz, sz, rad, 18, 26, 38, 0.96 * alpha)
+    fb.stroke_rounded_rect(bx, by, sz, sz, rad, sz * 0.016, 62, 82, 108, 0.85 * alpha)
+
+    note Geometry normalized to [-0.5 .. 0.5] * sz
+    make lw becomes sz * 0.036
+    make green_col becomes [52, 245, 160]
+    make cyan_col becomes [0, 217, 255]
+    make bright_cyan becomes [120, 240, 255]
+
+    note Left Green Wing (outer + inner nested chevron)
+    make p1 becomes reveal_t * 1.4
+    make p2 becomes (reveal_t - 0.15) * 1.4
+    make gx_top_l becomes cx - (sz * 0.30)
+    make gy_top_l becomes cy - (sz * 0.24)
+    make gx_top_r becomes cx - (sz * 0.10)
+    make gy_top_r becomes cy - (sz * 0.14)
+    make gx_bot becomes cx - (sz * 0.09)
+    make gy_bot becomes cy + (sz * 0.12)
+
+    _draw_seg_prog(fb, gx_top_l, gy_top_l, gx_bot, gy_bot, lw, green_col, alpha, p1)
+    _draw_seg_prog(fb, gx_top_l, gy_top_l, gx_top_r, gy_top_r, lw, green_col, alpha, p1)
+    _draw_seg_prog(fb, gx_top_r, gy_top_r, gx_bot + (sz * 0.045), gy_bot - (sz * 0.06), lw, green_col, alpha, p2)
+    _draw_seg_prog(fb, cx - (sz * 0.20), cy - (sz * 0.14), cx - (sz * 0.11), cy + (sz * 0.01), lw * 0.85, green_col, alpha * 0.9, p2)
+
+    note Right Cyan Wing (primary V-spine extending to bottom apex)
+    make cx_top_r becomes cx + (sz * 0.31)
+    make cy_top_r becomes cy - (sz * 0.24)
+    make cx_top_l becomes cx + (sz * 0.10)
+    make cy_top_l becomes cy - (sz * 0.15)
+    make cx_bot becomes cx + (sz * 0.00)
+    make cy_bot becomes cy + (sz * 0.31)
+    make cx_mid_l becomes cx - (sz * 0.07)
+    make cy_mid_l becomes cy + (sz * 0.17)
+
+    _draw_seg_prog(fb, cx_top_r, cy_top_r, cx_bot, cy_bot, lw, cyan_col, alpha, p1)
+    _draw_seg_prog(fb, cx_top_r, cy_top_r, cx_top_l, cy_top_l, lw, cyan_col, alpha, p1)
+    _draw_seg_prog(fb, cx_top_l, cy_top_l, cx_mid_l, cy_mid_l, lw, cyan_col, alpha, p2)
+    _draw_seg_prog(fb, cx_mid_l, cy_mid_l, cx_bot, cy_bot, lw, cyan_col, alpha, p2)
+    _draw_seg_prog(fb, cx + (sz * 0.19), cy - (sz * 0.12), cx + (sz * 0.01), cy + (sz * 0.17), lw * 0.85, bright_cyan, alpha * 0.95, p2)
+finish

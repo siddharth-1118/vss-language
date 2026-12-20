@@ -48,7 +48,7 @@ finish
 
 task save_lockfile needs path, lock
     make json_str becomes stringify_lock(lock)
-    __write(path, json_str)
+    __write(json_str, path)
 finish
 
 task load_lockfile needs path

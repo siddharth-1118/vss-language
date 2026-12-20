@@ -1182,6 +1182,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
             if (match(parser, VSS_TOKEN_EACH)) {
                 consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in list comprehension.");
                 char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
+                char *val_var = NULL;
+                if (match(parser, VSS_TOKEN_COMMA)) {
+                    consume(parser, VSS_TOKEN_IDENTIFIER, "Expected second variable name after ',' in list comprehension.");
+                    val_var = parse_string_value(parser->previous.start, parser->previous.length);
+                }
                 consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in list comprehension.");
                 VSS_Expr *collection = parse_expression(parser);
                 VSS_Expr *cond = NULL;
@@ -1195,6 +1200,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                     vss_expr_new_list_comp(first_elem, var_name, collection, cond, op.line, op.column),
                     op.id, op.id, parser->previous.id
                 );
+                if (comp && val_var) {
+                    comp->as.list_comp.val_var = val_var;
+                } else {
+                    free(val_var);
+                }
                 free(var_name);
                 return comp;
             }
@@ -1238,6 +1248,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
             if (match(parser, VSS_TOKEN_EACH)) {
                 consume(parser, VSS_TOKEN_IDENTIFIER, "Expected loop variable name after 'each' in map comprehension.");
                 char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
+                char *val_var = NULL;
+                if (match(parser, VSS_TOKEN_COMMA)) {
+                    consume(parser, VSS_TOKEN_IDENTIFIER, "Expected second variable name after ',' in map comprehension.");
+                    val_var = parse_string_value(parser->previous.start, parser->previous.length);
+                }
                 consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in map comprehension.");
                 VSS_Expr *collection = parse_expression(parser);
                 VSS_Expr *cond = NULL;
@@ -1251,6 +1266,11 @@ static VSS_Expr *parse_primary(VSS_Parser *parser) {
                     vss_expr_new_map_comp(first_key, first_val, var_name, collection, cond, op.line, op.column),
                     op.id, op.id, parser->previous.id
                 );
+                if (comp && val_var) {
+                    comp->as.map_comp.val_var = val_var;
+                } else {
+                    free(val_var);
+                }
                 free(var_name);
                 return comp;
             }
@@ -1956,11 +1976,21 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
             // each loop
             consume(parser, VSS_TOKEN_IDENTIFIER, "Expected variable name after 'each'.");
             char *var_name = parse_string_value(parser->previous.start, parser->previous.length);
+            char *val_var = NULL;
+            if (match(parser, VSS_TOKEN_COMMA)) {
+                consume(parser, VSS_TOKEN_IDENTIFIER, "Expected second variable name after ',' in 'each' loop.");
+                val_var = parse_string_value(parser->previous.start, parser->previous.length);
+            }
             consume(parser, VSS_TOKEN_IN, "Expected 'in' after variable name in 'each' loop.");
             VSS_Expr *collection = parse_expression(parser);
             VSS_Block body = parse_block(parser);
             consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'repeat each' loop.");
             VSS_Stmt *stmt = vss_stmt_new_repeat_each(var_name, collection, body, op.line, op.column);
+            if (stmt && val_var) {
+                stmt->as.repeat_each.val_var = val_var;
+            } else {
+                free(val_var);
+            }
             free(var_name);
             return stmt;
         } else {
@@ -2009,9 +2039,10 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
         return vss_stmt_new_during(cond, body, op.line, op.column);
     }
     
-    // Task Definition: task, async task, coroutine task
+    // Task Definition: task, async task, coroutine task, durable task
     bool is_coroutine = false;
     bool is_async = false;
+    bool is_durable = false;
     VSS_Token op;
     bool matched_task = false;
     
@@ -2024,6 +2055,12 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
         op = parser->previous;
         consume(parser, VSS_TOKEN_TASK, "Expected 'task' after 'async'.");
         is_async = true;
+        matched_task = true;
+    } else if (check_ident_text(parser, "durable") && peek_next_token(parser).type == VSS_TOKEN_TASK) {
+        advance(parser);
+        op = parser->previous;
+        consume(parser, VSS_TOKEN_TASK, "Expected 'task' after 'durable'.");
+        is_durable = true;
         matched_task = true;
     } else if (match(parser, VSS_TOKEN_TASK)) {
         op = parser->previous;
@@ -2139,8 +2176,75 @@ static VSS_Stmt *parse_statement_inner(VSS_Parser *parser) {
         stmt->as.task.where_count = where_count;
         stmt->as.task.is_coroutine = is_coroutine;
         stmt->as.task.is_async = is_async;
+        stmt->as.task.is_durable = is_durable;
         free(name);
         return stmt;
+    }
+
+    // Durable execution: emit <key>, <value>
+    if (check_ident_text(parser, "emit")) {
+        VSS_Token nxt = peek_next_token(parser);
+        if (nxt.type != VSS_TOKEN_BECOMES && nxt.type != VSS_TOKEN_EQUAL && nxt.type != VSS_TOKEN_LEFT_PAREN) {
+            advance(parser);
+            VSS_Token op = parser->previous;
+            VSS_Expr *key_expr = parse_expression(parser);
+            consume(parser, VSS_TOKEN_COMMA, "Expected ',' between key and value in 'emit'.");
+            VSS_Expr *val_expr = parse_expression(parser);
+            return vss_stmt_new_emit(key_expr, val_expr, op.line, op.column);
+        }
+    }
+
+    // Durable execution: step "<name>" [-> <out_var>] ... finish
+    if (check_ident_text(parser, "step") && peek_next_token(parser).type == VSS_TOKEN_STRING) {
+        advance(parser);
+        VSS_Token op = parser->previous;
+        consume(parser, VSS_TOKEN_STRING, "Expected string step name after 'step'.");
+        char *sname = parse_string_value(parser->previous.start + 1, parser->previous.length - 2);
+        char *out_var = NULL;
+        if (match(parser, VSS_TOKEN_ARROW)) {
+            consume(parser, VSS_TOKEN_IDENTIFIER, "Expected output variable name after '->' in 'step'.");
+            out_var = parse_string_value(parser->previous.start, parser->previous.length);
+        }
+        VSS_Block body = parse_block(parser);
+        consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'step' block.");
+        VSS_Stmt *st = vss_stmt_new_step(sname, out_var, body, op.line, op.column);
+        free(sname);
+        free(out_var);
+        return st;
+    }
+
+    // Durable execution: retry <N> times [delay <ms>] ... finish
+    if (check_ident_text(parser, "retry") &&
+        peek_next_token(parser).type != VSS_TOKEN_BECOMES &&
+        peek_next_token(parser).type != VSS_TOKEN_EQUAL &&
+        peek_next_token(parser).type != VSS_TOKEN_LEFT_PAREN) {
+        advance(parser);
+        VSS_Token op = parser->previous;
+        VSS_Expr *max_expr = parse_expression(parser);
+        consume(parser, VSS_TOKEN_TIMES, "Expected 'times' after retry count.");
+        VSS_Expr *delay_expr = NULL;
+        if (check_ident_text(parser, "delay")) {
+            advance(parser);
+            delay_expr = parse_expression(parser);
+        }
+        VSS_Block body = parse_block(parser);
+        consume(parser, VSS_TOKEN_FINISH, "Expected 'finish' to end 'retry' block.");
+        return vss_stmt_new_retry(max_expr, delay_expr, body, op.line, op.column);
+    }
+
+    // Durable execution: checkpoint every <interval> items
+    if (check_ident_text(parser, "checkpoint")) {
+        VSS_Token nxt = peek_next_token(parser);
+        if (nxt.type == VSS_TOKEN_IDENTIFIER && nxt.length == 5 && strncmp(nxt.start, "every", 5) == 0) {
+            advance(parser);
+            VSS_Token op = parser->previous;
+            advance(parser);
+            VSS_Expr *interval_expr = parse_expression(parser);
+            if (check_ident_text(parser, "items") || check_ident_text(parser, "item")) {
+                advance(parser);
+            }
+            return vss_stmt_new_checkpoint(interval_expr, op.line, op.column);
+        }
     }
     
     // Error Handling: raise

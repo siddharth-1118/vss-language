@@ -30,3 +30,19 @@ finish
 task create_directory needs dir
     send yes
 finish
+
+task open_stream needs path, mode becomes "r"
+    send __file_open(path, mode)
+finish
+
+task read_line needs handle
+    send __file_read_line(handle)
+finish
+
+task write_stream needs handle, text
+    send __file_write_str(handle, text)
+finish
+
+task close_stream needs handle
+    send __file_close(handle)
+finish

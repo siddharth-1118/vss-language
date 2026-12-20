@@ -675,6 +675,19 @@ static bool check_stmt(VSS_Stmt *stmt, SemScope *scope) {
             }
             break;
         }
+        case VSS_STMT_EMIT:
+            infer_type(stmt->as.emit.key_expr, scope);
+            infer_type(stmt->as.emit.val_expr, scope);
+            break;
+        case VSS_STMT_CHECKPOINT:
+            infer_type(stmt->as.checkpoint.interval_expr, scope);
+            break;
+        case VSS_STMT_STEP:
+            if (stmt->as.step.out_var) scope_define(scope, stmt->as.step.out_var, "any", false);
+            break;
+        case VSS_STMT_RETRY:
+            infer_type(stmt->as.retry.max_attempts_expr, scope);
+            break;
         default:
             break;
     }

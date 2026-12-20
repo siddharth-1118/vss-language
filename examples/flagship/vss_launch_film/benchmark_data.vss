@@ -1,0 +1,9 @@
+note VSS Launch Film: Verified Benchmark Data Loader
+
+grab "packages/filesystem"
+grab "packages/json"
+
+task load_benchmark_data
+    make raw becomes filesystem.read_file("examples/flagship/vss_launch_film/data/benchmark_results.json")
+    send json.parse(raw)
+finish

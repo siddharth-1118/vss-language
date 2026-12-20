@@ -1,234 +1,217 @@
-<div align="center">
+<p align="center">
+  <img src="assets/logo.jpg" alt="VSS Logo" width="120" />
+</p>
 
-<img src="https://img.shields.io/badge/VSS-Programming%20Language-blue?style=for-the-badge&logo=code&logoColor=white" />
-<img src="https://img.shields.io/github/v/release/siddharth-1118/vss-language?style=for-the-badge&color=green" />
-<img src="https://img.shields.io/github/stars/siddharth-1118/vss-language?style=for-the-badge&color=yellow" />
-<img src="https://img.shields.io/github/license/siddharth-1118/vss-language?style=for-the-badge" />
+<h1 align="center">VSS — Built to Resume.</h1>
 
-# 🚀 VSS Programming Language
+<p align="center">
+  <strong>Your program stopped. Your progress didn't.</strong><br/>
+  An experimental open-source programming language with built-in durable execution for recoverable local automation.
+</p>
 
-**A modern, simple, and powerful programming language with native web server support**
-
-[📦 Install](#-installation) · [📖 Docs](#-language-guide) · [🌐 Web Server](#-web-server) · [💬 Discussions](https://github.com/siddharth-1118/vss-language/discussions)
-
-</div>
-
----
-
-## ✨ What is VSS?
-
-VSS is a clean, readable programming language designed to be **simple yet powerful**. It features:
-
-- 🌐 **Native HTTP web server** — build websites with just a few lines
-- 🗄️ **Built-in SQLite database** — no external setup needed
-- 📁 **File system operations** — read, write, list files easily
-- 🔐 **Crypto functions** — MD5, SHA-256 hashing built-in
-- 🌍 **HTTP client** — call any REST API
-- 📦 **JSON, XML, CSV** support out of the box
-- 🧮 **Math library** — sin, cos, sqrt, pow and more
+<p align="center">
+  <img src="docs/assets/vss_hero.png" alt="VSS — Built to Resume Launch Hero" width="100%" />
+</p>
 
 ---
 
-## 📦 Installation
+## Demonstration
 
-### Windows
-Download `VSS-3.0.0-Setup.exe` from [Releases](https://github.com/siddharth-1118/vss-language/releases/latest)
+<p align="center">
+  <img src="docs/assets/vss_demo.gif" alt="VSS Built to Resume Launch Film Demo" width="320" />
+</p>
 
-Or install via **winget**:
-```bash
-winget install VSS.VSS
+*The promotional animation above was programmed in VSS itself using the Prism graphics and audio package (`examples/flagship/vss_launch_film/`).*
+
+---
+
+## Benchmark Summary
+
+In our deterministic local workload benchmark (`1,000,000` records computing `id * id`, batch size `5,000`, `100` forced OS process terminations via `TerminateProcess`):
+
+| Metric | Run A: Phase 17 Baseline | Run B: Launch Verification (`2026-12-20`) |
+|---|---|---|
+| **Records Processed** | `1,000,000` | `1,000,000` |
+| **Forced Process Terminations** | `100` | `100` |
+| **Missing / Duplicate / Incorrect** | `0 / 0 / 0` | `0 / 0 / 0` |
+| **100-Crash Stress Total Time** | `14.49 s` | `16.51 s` |
+| **Final Resume Latency** | `213.87 ms` | `423.99 ms` |
+
+> **Scope:** These are **deterministic local workload benchmarks** under forced process termination (`Process.Kill()`). Forced process termination is **not equivalent to physical power-loss testing**. Full methodology and raw outputs are in [`docs/benchmarks/durable-1m/`](docs/benchmarks/durable-1m/README.md).
+
+---
+
+## Quick Installation
+
+### Windows x64 (Prebuilt / Source)
+`vss.exe` ships with **SQLite 3.47.2 (`static-amalgamation`)** compiled directly into the executable — no external `sqlite3.dll` or third-party database installation is required.
+
+1. Download the release archive (containing `vss.exe` and `packages/`) or build from source with MSVC (`vcvars64.bat`):
+   ```powershell
+   cd vss
+   nmake /f Makefile.win BUILD=release
+   ```
+2. Verify your installation:
+   ```powershell
+   .\vss\vss.exe version
+   .\vss\vss.exe doctor
+   ```
+
+---
+
+## First VSS Program
+
+Save as `hello.vss`:
+
+```vss
+note First VSS program
+make name becomes "VSS"
+say "Hello from " + name + " -- Built to Resume."
 ```
 
-### Linux
-```bash
-wget https://github.com/siddharth-1118/vss-language/releases/latest/download/vss-linux-x64.tar.gz
-tar -xzf vss-linux-x64.tar.gz
-sudo mv vss /usr/local/bin/
-```
+Run it:
 
-### macOS
-```bash
-curl -L https://github.com/siddharth-1118/vss-language/releases/latest/download/vss-macos-arm64.tar.gz | tar xz
-sudo mv vss /usr/local/bin/
+```powershell
+.\vss\vss.exe run hello.vss
 ```
 
 ---
 
-## 🌐 Web Server
+## First Durable VSS Program
 
-Build a full website in VSS — no frameworks needed!
+Save as `squares.vss`:
 
 ```vss
-grab web
-
-web.route("/", { req ->
-    send "<!DOCTYPE html><html><body><h1>Hello from VSS!</h1></body></html>"
-})
-
-web.route("/about", { req ->
-    send "<!DOCTYPE html><html><body><h1>About VSS</h1></body></html>"
-})
-
-say "Server running at http://localhost:8080"
-web.serve(8080)
-```
-
----
-
-## 📖 Language Guide
-
-### Variables & Output
-```vss
-let name = "VSS"
-let version = 3.0
-say "Welcome to " + name + " v" + version
-```
-
-### Functions (Tasks)
-```vss
-task greet needs name
-    say "Hello, " + name + "!"
-finish
-
-greet("World")
-```
-
-### Conditions
-```vss
-let score = 95
-
-check score >= 90 then
-    say "A grade!"
-else check score >= 80 then
-    say "B grade!"
-else
-    say "Keep studying!"
-finish
-```
-
-### Loops
-```vss
-repeat 5 times
-    say "VSS is awesome!"
-finish
-
-let i = 0
-loop while i < 10
-    say i
-    let i = i + 1
-finish
-```
-
-### Closures
-```vss
-let double = { x -> x * 2 }
-say double(21)   note → 42
-```
-
-### Namespaces
-```vss
-namespace utils
-    task add needs a, b
-        send a + b
+note Durable squares job (1,000 items, checkpoint every 100 items)
+durable task compute_squares needs ids
+    repeat each id in ids
+        emit id, id * id
+        checkpoint every 100 items
     finish
 finish
 
-say utils_add(3, 4)   note → 7
+compute_squares(range(1, 1000))
+```
+
+Run it:
+
+```powershell
+.\vss\vss.exe run squares.vss
 ```
 
 ---
 
-## 📚 Standard Library
+## Interrupted Execution & Resume
 
-| Module | Functions |
-|--------|-----------|
-| `web` | `route(path, handler)`, `serve(port)` |
-| `math` | `sin`, `cos`, `sqrt`, `pow`, `log`, `ceil`, `floor` |
-| `string` | `upper`, `lower`, `length`, `trim`, `split`, `join`, `replace` |
-| `filesystem` | `read`, `write`, `exists`, `list` |
-| `json` | `parse`, `stringify`, `read`, `write` |
-| `database` | `open`, `execute`, `query` |
-| `http` | `request(method, url)` |
-| `crypto` | `md5`, `sha256` |
-| `testing` | `assert` |
+Every `durable task` execution receives a unique Run ID backed by WAL-mode SQLite transactions and OS kernel locks (`LockFileEx` on Windows, `flock` on POSIX).
 
----
+```powershell
+# Run a durable job
+.\vss\vss.exe run examples/durable/squares.vss
 
-## 🗄️ Database Example
+# List all recorded runs
+.\vss\vss.exe history
 
-```vss
-grab database
+# Inspect committed records and recovery eligibility
+.\vss\vss.exe inspect <run-id>
 
-let db = database.open("myapp.db")
-database.execute(db, "CREATE TABLE IF NOT EXISTS todos (id INTEGER, task TEXT)")
-database.execute(db, "INSERT INTO todos VALUES (1, 'Learn VSS')")
-
-let todos = database.query(db, "SELECT * FROM todos")
-say todos
+# Resume an interrupted run from its last committed checkpoint
+.\vss\vss.exe resume <run-id>
 ```
 
 ---
 
-## 🧪 Testing
+## Reproduce the Million-Record Benchmark
 
-```vss
-grab testing
+Run the 1,000,000-record / 100-interruption stress test (requires `vss_durable_test.exe` and `sqlite3.exe` for independent SQL verification):
 
-task add needs a, b
-    send a + b
-finish
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/durable/stress_1m.ps1
+```
 
-testing.assert(add(2, 3) == 5, "addition works")
-testing.assert(add(0, 0) == 0, "zero works")
-say "All tests passed!"
+Or run the 20-scenario durable acceptance suite:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/durable/run_acceptance.ps1
 ```
 
 ---
 
-## 🔐 Crypto
+## How the Launch Animation Was Programmed in VSS
 
-```vss
-grab crypto
+The official 45-second launch film (`examples/flagship/vss_launch_film/`) was authored in VSS:
+- **VSS** authored all 11 scene timelines, easing functions, color interpolation, responsive layouts (`9:16`, `16:9`, `4:5`), terminal UI, 10×10 stress matrix, vector VSS logo, and procedural stereo audio composition.
+- **Prism** (`packages/prism.vss`) provided the `FrameBuffer`, `Font`, and `AudioBuffer` abstractions, backed by generic native C primitives (`vss/src/prism_native.c`, `stb_truetype.h`, `stb_image.h`) for high-throughput 1080p rendering and WAV export.
+- **FFmpeg** was used strictly for final H.264/AAC encoding, GIF palette generation, and `ffprobe` verification.
 
-let hash = crypto.sha256("hello world")
-say hash
+See [`examples/flagship/vss_launch_film/README.md`](examples/flagship/vss_launch_film/README.md) for full details and reproduction commands.
+
+---
+
+## Compiler Architecture
+
+VSS combines a bytecode virtual machine, a static systems checker/compiler, and a durable execution engine:
+- **Frontend**: Lexer (`lexer.c`), recursive-descent Parser (`parser.c`), AST (`ast.c`), Semantic pass (`semantic.c`).
+- **Bytecode VM**: Stack-based VM (`vm.c`, `compiler.c`, `chunk.c`, `value.c`) with cycle-detecting GC, closures, generators, and `grab` module resolution.
+- **Systems & Native Backend**: Type checker, MIR builder/CFG, ownership & borrow checker (`vss/src/systems/`), and Cranelift native codegen bridge (`vss/cranelift_bridge/`).
+- **Durable Engine**: SQLite WAL run store (`run_store.c`), atomic batch checkpointing (`checkpoint.c`), `R1001` effect-safety pass & SHA-256 fingerprinting (`durable.c`), and CLI recovery (`recovery.c`).
+
+---
+
+## Systems Programming Capabilities
+
+Run static ownership and borrow checking with:
+
+```powershell
+.\vss\vss.exe check-systems <file.vss>
 ```
 
----
-
-## 📁 File System
-
-```vss
-grab filesystem
-
-filesystem.write("notes.txt", "Hello VSS!")
-let content = filesystem.read("notes.txt")
-say content
-
-let files = filesystem.list(".")
-say files
-```
+The systems pipeline verifies memory safety, move-out diagnostics (`E0316`), static bounds (`E0215`), and MIR lowering (`M1–M11.1`).
 
 ---
 
-## 💬 Community
+## Standard Library
 
-- 💬 [GitHub Discussions](https://github.com/siddharth-1118/vss-language/discussions) — Ask questions, share ideas
-- 🐛 [Issues](https://github.com/siddharth-1118/vss-language/issues) — Report bugs
-- 🔀 [Pull Requests](https://github.com/siddharth-1118/vss-language/pulls) — Contribute
-
----
-
-## 📄 License
-
-MIT License — free to use, modify, and distribute.
+Standard library modules live in `packages/` and are imported with `grab "packages/<name>"`:
+- `prism` — 2D/3D graphics, TrueType fonts, VFX, BMP/PNG/WAV/AVI/GIF export
+- `filesystem`, `filepath` — File I/O, directory traversal, streaming handles
+- `math`, `stats`, `dataframe`, `autograd`, `embeddings` — Numerics and ML utilities
+- `string`, `json`, `csv`, `html`, `dom`, `ui` — Text, structured data, and web UI
+- `http`, `net`, `crypto`, `auth`, `database`, `lockfile`, `cli`, `flags` — Networking, PQC/crypto, and CLI tooling
 
 ---
 
-<div align="center">
+## Current Limitations
 
-**If VSS helped you, please ⭐ star this repo!**
+- **No arbitrary program recovery**: Only deterministic `durable task` loops over explicit input ranges are recoverable.
+- **No guaranteed exactly-once external effects**: Arbitrary filesystem writes and network calls inside `durable task` bodies are rejected at compile time by rule `R1001`.
+- **Process termination vs. physical power loss**: Tested against forced OS process termination (`TerminateProcess`), not physical disk/power-cut hardware.
+- **Platform verification**: Windows x64 is the primary verified release target; WASM Explorer requires `emcc` (not installed on host) and macOS hardware was not tested.
 
-Made with ❤️ by [siddharth-1118](https://github.com/siddharth-1118)
+---
 
-</div>
+## Documentation
+
+- [Durable Execution Design](docs/phase17/DURABLE_EXECUTION_DESIGN.md)
+- [Recovery Contract & Safety](docs/phase17/RECOVERY_CONTRACT.md)
+- [1M Benchmark Evidence](docs/benchmarks/durable-1m/README.md)
+- [Launch Film Project](examples/flagship/vss_launch_film/README.md)
+
+---
+
+## Contribution Guidelines
+
+We welcome contributions! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
+
+---
+
+## Public Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for upcoming milestones (Phase 18+ durable artifacts, Linux/macOS CI verification, and tooling).
+
+---
+
+## Founder & License
+
+Created by **Vooka Sai Siddharth**.  
+Released under the **MIT License** ([LICENSE](LICENSE)).

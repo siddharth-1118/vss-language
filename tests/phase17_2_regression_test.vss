@@ -1,0 +1,81 @@
+note Phase 17.2 Regression Tests (packages, modulo, grab cleanup, json unicode)
+grab string
+grab filesystem
+grab lockfile
+grab vault
+grab json
+
+make failures becomes 0
+
+note 1. string.substring (start, end) + vault.mask on long strings (> 8 chars)
+make masked becomes vault.mask("sk-1234567890abcdef")
+when masked not_same_as "sk-1...cdef"
+    say "FAIL: vault.mask returned: " + masked
+    failures becomes failures + 1
+finish
+
+note 2. filesystem.create_directory actually creates a directory
+make test_dir becomes "phase17_2_tmp_dir"
+make mk_ok becomes filesystem.create_directory(test_dir)
+when mk_ok not_same_as yes
+    say "FAIL: filesystem.create_directory returned no"
+    failures becomes failures + 1
+finish
+
+note 3. lockfile.save_lockfile argument order (__write content, path)
+make lf becomes lockfile.create_lockfile()
+make lf_path becomes test_dir + "/vss.lock.json"
+lockfile.save_lockfile(lf_path, lf)
+when filesystem.exists_file(lf_path) not_same_as yes
+    say "FAIL: lockfile.save_lockfile did not write file"
+    failures becomes failures + 1
+finish
+filesystem.delete_file(lf_path)
+
+note 4. Fractional & zero modulo safety
+make m1 becomes 1 % 0.5
+when m1 not_same_as 0
+    say "FAIL: 1 % 0.5 expected 0, got " + m1
+    failures becomes failures + 1
+finish
+make m2 becomes 5.5 % 2
+when m2 not_same_as 1.5
+    say "FAIL: 5.5 % 2 expected 1.5, got " + m2
+    failures becomes failures + 1
+finish
+
+make mod_zero_caught becomes no
+attempt
+    make bad becomes 10 % 0
+rescue err
+    mod_zero_caught becomes yes
+finish
+when mod_zero_caught not_same_as yes
+    say "FAIL: 10 % 0 was not caught"
+    failures becomes failures + 1
+finish
+
+note 5. Failed grab caught cleanly by attempt/rescue
+make grab_caught becomes no
+attempt
+    grab nonexistent_module_17_2
+rescue err
+    grab_caught becomes yes
+finish
+when grab_caught not_same_as yes
+    say "FAIL: missing grab was not caught"
+    failures becomes failures + 1
+finish
+
+note 6. JSON unicode escape decoding
+make j becomes json.parse("{\"ch\":\"\\u0041\"}")
+when (j field "ch") not_same_as "A"
+    say "FAIL: json unicode escape expected A, got " + (j field "ch")
+    failures becomes failures + 1
+finish
+
+when failures above 0
+    say "FAIL: " + failures + " Phase 17.2 check(s) failed"
+    __system_exit(1)
+finish
+say "ALL PHASE 17.2 REGRESSION TESTS PASSED"

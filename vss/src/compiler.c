@@ -292,6 +292,14 @@ static int emit_iter_next_jump(uint8_t idx_slot, int line) {
     return current_chunk()->count - 2;
 }
 
+static int emit_iter_next_pair_jump(uint8_t idx_slot, int line) {
+    emit_byte(VSS_OP_ITER_NEXT_PAIR, line);
+    emit_byte(idx_slot, line);
+    emit_byte(0xff, line);
+    emit_byte(0xff, line);
+    return current_chunk()->count - 2;
+}
+
 static void compile_error(int line, const char *message) {
     if (vss_explorer_is_active()) {
         vss_explorer_report_error(VSS_STAGE_COMPILER, line, 0, message);
@@ -791,6 +799,7 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
     VSS_Expr *collection = is_map ? expr->as.map_comp.collection : expr->as.list_comp.collection;
     VSS_Expr *condition = is_map ? expr->as.map_comp.condition : expr->as.list_comp.condition;
     const char *var_name = is_map ? expr->as.map_comp.var_name : expr->as.list_comp.var_name;
+    const char *val_var = is_map ? expr->as.map_comp.val_var : expr->as.list_comp.val_var;
 
     begin_scope();
     emit_bytes(is_map ? VSS_OP_BUILD_MAP : VSS_OP_BUILD_LIST, 0, line);
@@ -808,10 +817,14 @@ static void compile_comprehension(VSS_Expr *expr, bool is_map) {
 
     int loop_start = current_chunk()->count;
     emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, line);
-    int exit_jump = emit_iter_next_jump((uint8_t)idx_slot, line);
+    int exit_jump = val_var ? emit_iter_next_pair_jump((uint8_t)idx_slot, line)
+                            : emit_iter_next_jump((uint8_t)idx_slot, line);
 
     begin_scope();
     add_local(var_name, false, line);
+    if (val_var) {
+        add_local(val_var, false, line);
+    }
 
     int skip_filter = -1;
     if (condition != NULL) {
@@ -1573,7 +1586,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             int index_slot = resolve_local(current_compiler, "$index");
             
             emit_bytes(VSS_OP_GET_LOCAL, (uint8_t)list_slot, stmt->line);
-            int exit_jump = emit_iter_next_jump((uint8_t)index_slot, stmt->line);
+            int exit_jump = stmt->as.repeat_each.val_var
+                            ? emit_iter_next_pair_jump((uint8_t)index_slot, stmt->line)
+                            : emit_iter_next_jump((uint8_t)index_slot, stmt->line);
             
             LoopCompiler loop;
             loop.enclosing = current_loop;
@@ -1590,6 +1605,9 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
             
             begin_scope();
             add_local(stmt->as.repeat_each.var_name, false, stmt->line);
+            if (stmt->as.repeat_each.val_var) {
+                add_local(stmt->as.repeat_each.val_var, false, stmt->line);
+            }
             
             compile_block(stmt->as.repeat_each.body, false, stmt->line);
             
@@ -2069,6 +2087,18 @@ static void compile_stmt_inner(VSS_Stmt *stmt) {
         case VSS_STMT_FIELD: {
             break;
         }
+        case VSS_STMT_EMIT:
+            compile_error(stmt->line, "'emit' can only be used inside a 'durable task'.");
+            break;
+        case VSS_STMT_CHECKPOINT:
+            compile_error(stmt->line, "'checkpoint' can only be used inside a 'durable task'.");
+            break;
+        case VSS_STMT_STEP:
+            compile_error(stmt->line, "'step' can only be used inside a 'durable task'.");
+            break;
+        case VSS_STMT_RETRY:
+            compile_error(stmt->line, "'retry' can only be used inside a 'durable task'.");
+            break;
         default: break;
     }
 }

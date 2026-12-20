@@ -12,6 +12,12 @@ grab ecosystem
 grab vss_browser
 
 say "--- Testing VSSBrowserApp Master Controller ---"
+when __exists("vss_browser_bridge.dll") same_as no and __exists("vss/vss_browser_bridge.dll") same_as no
+    say "SKIP: vss_browser_bridge.dll not present in clean checkout"
+    __system_exit(77)
+finish
+__mkdir("user_data")
+__mkdir("user_data/pages")
 make app becomes VSSBrowserApp("VSS Next-Gen Browser", 1)
 
 make tab1 becomes app.launch("https://vss-lang.org")

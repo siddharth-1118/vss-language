@@ -1,0 +1,15 @@
+note Deterministic batch processing with helper task
+task transform_record needs x
+    make y becomes (x * 3) + 7
+    send y % 1000003
+finish
+
+durable task process_batch needs ids
+    repeat each id in ids
+        make out_val becomes transform_record(id)
+        emit id, out_val
+        checkpoint every 250 items
+    finish
+finish
+
+process_batch(range(1, 5000))

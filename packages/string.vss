@@ -15,8 +15,8 @@ task trim needs s
     send __string_trim(s)
 finish
 
-task substring needs s, start, len
-    send __string_substring(s, start, len)
+task substring needs s, start, end_idx
+    send __string_substring(s, start, end_idx)
 finish
 
 task find needs s, sub

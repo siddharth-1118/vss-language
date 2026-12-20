@@ -50,6 +50,8 @@ struct VSS_Expr {
     int token_start_id;
     int token_end_id;
     bool is_float_literal;
+    bool has_int_val;
+    int64_t int_val;
     union {
         double number;
         char *string;
@@ -110,6 +112,7 @@ struct VSS_Expr {
         struct {
             VSS_Expr *expr;
             char *var_name;
+            char *val_var;
             VSS_Expr *collection;
             VSS_Expr *condition;
         } list_comp;
@@ -117,6 +120,7 @@ struct VSS_Expr {
             VSS_Expr *key_expr;
             VSS_Expr *value_expr;
             char *var_name;
+            char *val_var;
             VSS_Expr *collection;
             VSS_Expr *condition;
         } map_comp;
@@ -170,7 +174,11 @@ typedef enum {
     VSS_STMT_UNPACK,
     VSS_STMT_RAISE,
     VSS_STMT_DEREF_ASSIGN,
-    VSS_STMT_MATCH
+    VSS_STMT_MATCH,
+    VSS_STMT_EMIT,
+    VSS_STMT_CHECKPOINT,
+    VSS_STMT_STEP,
+    VSS_STMT_RETRY
 } VSS_StmtKind;
 
 typedef enum {
@@ -265,6 +273,8 @@ struct VSS_Stmt {
     int token_start_id;
     int token_end_id;
     bool is_float_literal;
+    bool has_int_val;
+    int64_t int_val;
     union {
         struct {
             char *name;
@@ -300,6 +310,7 @@ struct VSS_Stmt {
         } repeat_range;
         struct {
             char *var_name;
+            char *val_var;
             VSS_Expr *collection;
             VSS_Block body;
         } repeat_each;
@@ -324,6 +335,7 @@ struct VSS_Stmt {
             VSS_Block body;
             bool is_coroutine;
             bool is_async;
+            bool is_durable;
         } task;
         struct {
             VSS_Expr *expression;
@@ -413,6 +425,23 @@ struct VSS_Stmt {
             VSS_Expr *target;
             VSS_Expr *value;
         } deref_assign;
+        struct {
+            VSS_Expr *key_expr;
+            VSS_Expr *val_expr;
+        } emit;
+        struct {
+            VSS_Expr *interval_expr;
+        } checkpoint;
+        struct {
+            char *name;
+            char *out_var;
+            VSS_Block body;
+        } step;
+        struct {
+            VSS_Expr *max_attempts_expr;
+            VSS_Expr *delay_ms_expr;
+            VSS_Block body;
+        } retry;
     } as;
 };
 
@@ -492,6 +521,10 @@ VSS_Stmt *vss_stmt_new_field(const char *name, const char *type_name, VSS_Expr *
 VSS_Stmt *vss_stmt_new_yield(VSS_Expr *expression, int line, int column);
 VSS_Stmt *vss_stmt_new_unpack(char **names, size_t name_count, VSS_Expr *initializer, bool is_declaration, int line, int column);
 VSS_Stmt *vss_stmt_new_deref_assign(VSS_Expr *target, VSS_Expr *value, int line, int column);
+VSS_Stmt *vss_stmt_new_emit(VSS_Expr *key_expr, VSS_Expr *val_expr, int line, int column);
+VSS_Stmt *vss_stmt_new_checkpoint(VSS_Expr *interval_expr, int line, int column);
+VSS_Stmt *vss_stmt_new_step(const char *name, const char *out_var, VSS_Block body, int line, int column);
+VSS_Stmt *vss_stmt_new_retry(VSS_Expr *max_attempts_expr, VSS_Expr *delay_ms_expr, VSS_Block body, int line, int column);
 
 void vss_stmt_free(VSS_Stmt *stmt);
 void vss_block_free(VSS_Block block);

@@ -1,6 +1,11 @@
 grab ffi
 grab buffer
 
+when __exists("vss_browser_bridge.dll") same_as no and __exists("vss/vss_browser_bridge.dll") same_as no
+    say "SKIP: vss_browser_bridge.dll not present in clean checkout"
+    __system_exit(77)
+finish
+
 say "Loading vss_browser_bridge.dll..."
 make bridge becomes ffi.open_lib("vss_browser_bridge.dll")
 say "Bridge handle: " + bridge

@@ -782,7 +782,7 @@ static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Valu
                     if (rv == 0.0) {
                         raise_runtime_error("Modulo by zero.");
                     }
-                    push(vss_value_new_number((long long)lv % (long long)rv));
+                    push(vss_value_new_number(fmod(lv, rv)));
                 }
                 break;
             }
@@ -2309,6 +2309,19 @@ static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Valu
                         frame->ip += exit_offset;
                     }
                     vss_value_release(target);
+                } else if (target.type == VSS_VAL_MAP) {
+                    VSS_Value idx_val = frame->slots[idx_slot];
+                    size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                                 ? (size_t)idx_val.as.number : 0;
+                    if (idx < target.as.map->count) {
+                        VSS_Value key = vss_value_new_string(target.as.map->entries[idx].key);
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(key);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
                 } else if (vss_is_generator_instance(target)) {
                     bool has_item = false;
                     VSS_Value item = vss_value_new_empty();
@@ -2329,7 +2342,65 @@ static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Valu
                     }
                 } else {
                     vss_value_release(target);
-                    raise_runtime_error("Iteration expects a list, string, buffer, or Generator.");
+                    raise_runtime_error("Iteration expects a list, map, string, buffer, or Generator.");
+                }
+                break;
+            }
+            case VSS_OP_ITER_NEXT_PAIR: {
+                uint8_t idx_slot = *frame->ip++;
+                uint16_t exit_offset = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value target = pop();
+                VSS_Value idx_val = frame->slots[idx_slot];
+                size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                             ? (size_t)idx_val.as.number : 0;
+                if (target.type == VSS_VAL_MAP) {
+                    if (idx < target.as.map->count) {
+                        VSS_Value k = vss_value_new_string(target.as.map->entries[idx].key);
+                        VSS_Value v = target.as.map->entries[idx].value;
+                        vss_value_retain(v);
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(k);
+                        push(v);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else if (target.type == VSS_VAL_LIST || target.type == VSS_VAL_STRING || target.type == VSS_VAL_BUFFER) {
+                    size_t len = 0;
+                    if (target.type == VSS_VAL_LIST) len = target.as.list->count;
+                    else if (target.type == VSS_VAL_BUFFER) {
+                        if (target.as.buffer->is_secret) {
+                            vss_value_release(target);
+                            raise_runtime_error("Iteration is not permitted on SecretBuffer.");
+                        }
+                        len = target.as.buffer->size;
+                    } else {
+                        len = target.as.string->chars ? strlen(target.as.string->chars) : 0;
+                    }
+                    if (idx < len) {
+                        VSS_Value item = vss_value_new_empty();
+                        if (target.type == VSS_VAL_LIST) {
+                            item = target.as.list->items[idx];
+                            vss_value_retain(item);
+                        } else if (target.type == VSS_VAL_BUFFER) {
+                            item = vss_value_new_number((double)target.as.buffer->data[idx]);
+                        } else {
+                            char ch_buf[2] = { target.as.string->chars[idx], '\0' };
+                            item = vss_value_new_string(ch_buf);
+                        }
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(vss_value_new_number((double)idx));
+                        push(item);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else {
+                    vss_value_release(target);
+                    raise_runtime_error("Pair iteration expects a map, list, string, or buffer.");
                 }
                 break;
             }

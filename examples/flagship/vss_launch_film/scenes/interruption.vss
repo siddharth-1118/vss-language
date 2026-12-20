@@ -1,0 +1,51 @@
+note Scene 4: INTERRUPTION (11.0s to 14.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/charts"
+
+task render_interruption needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make w becomes layout field "w"
+    make h becomes layout field "h"
+    make white becomes pal field "white"
+    make red becomes pal field "red"
+    make muted becomes pal field "muted"
+    make dark_red becomes pal field "dark_red"
+
+    note Background transitions abruptly to dark red
+    make bg_t becomes animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.14))
+    make bg_col becomes animations.lerp_color(pal field "bg_black", dark_red, bg_t)
+    fb.clear(bg_col item 0, bg_col item 1, bg_col item 2)
+    fb.radial_glow(cx, cy, 460 * s, red item 0, red item 1, red item 2, 0.18 * bg_t)
+
+    note Phase A (0.0 -> 0.50): Frozen 73% bar cut out + "PROCESS TERMINATED."
+    when lt below 0.54
+        make fade_a becomes 1.0 - animations.seg_t(lt, 0.44, 0.54)
+        make bar_w becomes (layout field "usable_w") * 0.78
+        when bar_w above 860
+            bar_w becomes 860
+        finish
+        charts.draw_progress_bar(fb, cx - (bar_w / 2.0), cy + (130 * s), bar_w, 22 * s, 0.73, red, pal field "bg_navy", 0.15 * fade_a)
+        typography.draw_centered(fb, fonts field "mono", "730,000 / 1,000,000  [KILLED]", cx, cy + (198 * s), 26 * s, red, fade_a, 0.5)
+
+        typography.draw_centered(fb, fonts field "display", "PROCESS", cx, cy - (95 * s), 86 * s, white, fade_a, 2.0)
+        typography.draw_centered(fb, fonts field "display", "TERMINATED.", cx, cy - (5 * s), 86 * s, red, fade_a, 2.0)
+
+        note Short restrained glitch during first 0.28s
+        when lt below 0.12
+            prism.fx_glitch(fb, __math_floor(lt * 120), 28)
+        finish
+    finish
+
+    note Phase B (0.50 -> 1.00): Dramatic silence & "START ALL OVER AGAIN?"
+    when lt above 0.48
+        make t_b becomes animations.ease_out_cubic(animations.seg_t(lt, 0.50, 0.70))
+        make fade_end becomes 1.0 - animations.seg_t(lt, 0.90, 1.0)
+        typography.draw_centered(fb, fonts field "display", "START ALL OVER AGAIN?", cx, cy + ((1.0 - t_b) * 24 * s), 58 * s, white, t_b * fade_end, 1.0)
+    finish
+
+    prism.fx_vignette(fb, 0.45)
+finish

@@ -34,3 +34,16 @@ vss_temp_*.txt
 
 # VSIX packages (uploaded to marketplace separately)
 vss-support/*.vsix
+
+# Phase 17, Rust Cranelift target, Durable DBs & Launch Film Intermediates
+vss/*.exe
+vss/cranelift_bridge/target/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+tests/_vss_*
+examples/flagship/vss_launch_film/output/
+release/
+
+user_data/
+*.dll

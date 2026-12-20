@@ -29,6 +29,7 @@
 #include "interpreter.h"
 #include "explorer.h"
 #include "pqc.h"
+#include "prism_native.h"
 #include "vss_regex.h"
 #include "argon2id.h"
 
@@ -219,8 +220,12 @@ static char *safe_strdup(const char *s) {
 // ─────────────────────────────────────────────────────────────────────────────
 // SQLITE DYNAMIC LINKER & MOCK ENGINE
 // ─────────────────────────────────────────────────────────────────────────────
+#ifdef VSS_SQLITE_STATIC
+#include "../third_party/sqlite3/sqlite3.h"
+#else
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
+#endif
 
 typedef int (*fn_sqlite3_open)(const char *filename, sqlite3 **ppDb);
 typedef int (*fn_sqlite3_close)(sqlite3*);
@@ -232,7 +237,7 @@ typedef int (*fn_sqlite3_column_count)(sqlite3_stmt *pStmt);
 typedef const char *(*fn_sqlite3_column_name)(sqlite3_stmt*, int N);
 typedef const unsigned char *(*fn_sqlite3_column_text)(sqlite3_stmt*, int iCol);
 typedef int (*fn_sqlite3_bind_text)(sqlite3_stmt*, int, const char*, int n, void(*)(void*));
-typedef int (*fn_sqlite3_bind_int64)(sqlite3_stmt*, int, int64_t);
+typedef int (*fn_sqlite3_bind_int64)(sqlite3_stmt*, int, long long);
 typedef int (*fn_sqlite3_bind_double)(sqlite3_stmt*, int, double);
 typedef int (*fn_sqlite3_bind_null)(sqlite3_stmt*, int);
 typedef int (*fn_sqlite3_bind_parameter_count)(sqlite3_stmt*);
@@ -257,6 +262,24 @@ static void *sqlite_lib = NULL;
 
 static void load_sqlite(void) {
     if (sqlite_loaded) return;
+#ifdef VSS_SQLITE_STATIC
+    p_sqlite3_open = sqlite3_open;
+    p_sqlite3_close = sqlite3_close;
+    p_sqlite3_exec = sqlite3_exec;
+    p_sqlite3_prepare_v2 = sqlite3_prepare_v2;
+    p_sqlite3_step = sqlite3_step;
+    p_sqlite3_finalize = sqlite3_finalize;
+    p_sqlite3_column_count = sqlite3_column_count;
+    p_sqlite3_column_name = sqlite3_column_name;
+    p_sqlite3_column_text = sqlite3_column_text;
+    p_sqlite3_bind_text = sqlite3_bind_text;
+    p_sqlite3_bind_int64 = sqlite3_bind_int64;
+    p_sqlite3_bind_double = sqlite3_bind_double;
+    p_sqlite3_bind_null = sqlite3_bind_null;
+    p_sqlite3_bind_parameter_count = sqlite3_bind_parameter_count;
+    sqlite_loaded = true;
+    return;
+#endif
 #if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
 #ifdef _WIN32
 #define VSS_WIN32_PROC_ASSIGN(dst, handle, sym_name) do { \
@@ -817,6 +840,21 @@ static VSS_Value builtin_file_list(size_t arg_count, VSS_Value *args, bool *out_
     }
     free(filenames);
     return list_val;
+}
+
+static VSS_Value builtin_mkdir(size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_STRING) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__mkdir expects a directory path string");
+        return vss_value_new_empty();
+    }
+    const char *path = args[0].as.string->chars;
+    if (!path || !path[0]) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("__mkdir requires a non-empty path");
+        return vss_value_new_empty();
+    }
+    return vss_value_new_bool(vss_make_dir(path));
 }
 
 // Math Builtins
@@ -3290,6 +3328,52 @@ static VSS_Value builtin_bit_shr(size_t arg_count, VSS_Value *args, bool *err, c
     return vss_value_new_number((double)(a >> s));
 }
 
+static VSS_Value builtin_bit_not(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || arg_count > 2 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_not expects (number [, width])"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    uint32_t width = 32u;
+    if (arg_count == 2) {
+        if (args[1].type != VSS_VAL_NUMBER) {
+            *err = true; *msg = safe_strdup("__bit_not width must be a number"); return vss_value_new_empty();
+        }
+        int w = (int)args[1].as.number;
+        if (w <= 0) return vss_value_new_number(0.0);
+        width = (w >= 32) ? 32u : (uint32_t)w;
+    }
+    uint32_t mask = (width >= 32) ? 0xFFFFFFFFu : ((1u << width) - 1u);
+    return vss_value_new_number((double)((~a) & mask));
+}
+
+static VSS_Value builtin_bit_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 3 || args[0].type != VSS_VAL_NUMBER || args[1].type != VSS_VAL_NUMBER || args[2].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_slice expects (val, msb, lsb)"); return vss_value_new_empty();
+    }
+    uint32_t val = (uint32_t)(int64_t)args[0].as.number;
+    int msb = (int)args[1].as.number;
+    int lsb = (int)args[2].as.number;
+    if (lsb < 0 || msb < lsb || msb >= 32) {
+        *err = true; *msg = safe_strdup("__bit_slice requires 0 <= lsb <= msb < 32"); return vss_value_new_empty();
+    }
+    int width = msb - lsb + 1;
+    uint32_t mask = (width >= 32) ? 0xFFFFFFFFu : ((1u << width) - 1u);
+    return vss_value_new_number((double)((val >> (uint32_t)lsb) & mask));
+}
+
+static VSS_Value builtin_bit_popcount(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1 || args[0].type != VSS_VAL_NUMBER) {
+        *err = true; *msg = safe_strdup("__bit_popcount expects 1 number"); return vss_value_new_empty();
+    }
+    uint32_t a = (uint32_t)(int64_t)args[0].as.number;
+    int count = 0;
+    while (a) {
+        a &= (a - 1u);
+        count++;
+    }
+    return vss_value_new_number((double)count);
+}
+
 static VSS_Value builtin_crc32(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
     if (arg_count < 1 || args[0].type != VSS_VAL_BUFFER) {
         *err = true; *msg = safe_strdup("__crc32 expects buffer [, start, len]"); return vss_value_new_empty();
@@ -4743,6 +4827,28 @@ static VSS_Value builtin_type(size_t arg_count, VSS_Value *args, bool *err, char
     }
 }
 
+static VSS_Value builtin_type_of(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__type_of expects 1 argument"); return vss_value_new_empty();
+    }
+    switch (args[0].type) {
+        case VSS_VAL_NUMBER: return vss_value_new_string("number");
+        case VSS_VAL_STRING: return vss_value_new_string("text");
+        case VSS_VAL_BOOL: return vss_value_new_string("boolean");
+        case VSS_VAL_EMPTY: return vss_value_new_string("empty");
+        case VSS_VAL_LIST: return vss_value_new_string("list");
+        case VSS_VAL_MAP: return vss_value_new_string("map");
+        case VSS_VAL_BUFFER: return vss_value_new_string("buffer");
+        case VSS_VAL_INSTANCE: return vss_value_new_string("object");
+        case VSS_VAL_TASK:
+        case VSS_VAL_NATIVE:
+        case VSS_VAL_BOUND_NATIVE:
+        case VSS_VAL_CLOSURE:
+        case VSS_VAL_FUNCTION: return vss_value_new_string("task");
+        default: return vss_value_new_string("unknown");
+    }
+}
+
 static VSS_Value builtin_map_keys(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
     if (arg_count != 1 || args[0].type != VSS_VAL_MAP) {
         *err = true; *msg = safe_strdup("__map_keys expects a map"); return vss_value_new_empty();
@@ -5233,6 +5339,36 @@ static VSS_Value method_list_reverse(size_t arg_count, VSS_Value *args, bool *er
     return args[0];
 }
 
+static VSS_Value builtin_list_reverse(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 1) {
+        *err = true; *msg = safe_strdup("__list_reverse expects 1 argument"); return vss_value_new_empty();
+    }
+    if (args[0].type == VSS_VAL_LIST) {
+        VSS_ValList *l = args[0].as.list;
+        VSS_Value out = vss_value_new_list();
+        for (size_t i = l->count; i > 0; i--) {
+            vss_value_retain(l->items[i - 1]);
+            vss_val_list_append(out.as.list, l->items[i - 1]);
+        }
+        return out;
+    }
+    if (args[0].type == VSS_VAL_STRING) {
+        const char *s = args[0].as.string->chars;
+        size_t len = strlen(s);
+        char *buf = (char *)malloc(len + 1);
+        if (!buf) { *err = true; *msg = safe_strdup("Out of memory"); return vss_value_new_empty(); }
+        for (size_t i = 0; i < len; i++) {
+            buf[i] = s[len - 1 - i];
+        }
+        buf[len] = '\0';
+        VSS_Value out = vss_value_new_string(buf);
+        free(buf);
+        return out;
+    }
+    *err = true; *msg = safe_strdup("__list_reverse expects a list or string");
+    return vss_value_new_empty();
+}
+
 static int cmp_list_numbers(const void *a, const void *b) {
     const VSS_Value *va = (const VSS_Value *)a;
     const VSS_Value *vb = (const VSS_Value *)b;
@@ -5270,6 +5406,62 @@ static VSS_Value method_list_sort(size_t arg_count, VSS_Value *args, bool *err, 
     }
     vss_value_retain(args[0]);
     return args[0];
+}
+
+static VSS_Value builtin_list_sort(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if ((arg_count != 1 && arg_count != 2) || args[0].type != VSS_VAL_LIST) {
+        *err = true; *msg = safe_strdup("__list_sort expects (list) or (list, descending)");
+        return vss_value_new_empty();
+    }
+    VSS_Value sorted = method_list_sort(1, args, err, msg);
+    if (*err) return sorted;
+    bool desc = (arg_count == 2) &&
+        ((args[1].type == VSS_VAL_BOOL && args[1].as.boolean) ||
+         (args[1].type == VSS_VAL_NUMBER && args[1].as.number != 0.0));
+    if (desc) {
+        VSS_Value rev = method_list_reverse(1, &sorted, err, msg);
+        vss_value_release(sorted);
+        return rev;
+    }
+    return sorted;
+}
+
+static VSS_Value builtin_range(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count < 1 || arg_count > 3) {
+        *err = true; *msg = safe_strdup("__range expects 1 to 3 numeric arguments");
+        return vss_value_new_empty();
+    }
+    for (size_t i = 0; i < arg_count; i++) {
+        if (args[i].type != VSS_VAL_NUMBER || !isfinite(args[i].as.number)) {
+            *err = true; *msg = safe_strdup("__range arguments must be finite numbers");
+            return vss_value_new_empty();
+        }
+    }
+    double start = 0.0, stop = 0.0, step = 1.0;
+    if (arg_count == 1) {
+        stop = args[0].as.number;
+    } else {
+        start = args[0].as.number;
+        stop = args[1].as.number;
+        if (arg_count == 3) step = args[2].as.number;
+    }
+    if (step == 0.0) {
+        *err = true; *msg = safe_strdup("__range step cannot be zero");
+        return vss_value_new_empty();
+    }
+    VSS_Value list = vss_value_new_list();
+    size_t guard = 0;
+    const size_t max_items = 10000000;
+    if (step > 0.0) {
+        for (double v = start; v < stop && guard < max_items; v += step, guard++) {
+            vss_val_list_append(list.as.list, vss_value_new_number(v));
+        }
+    } else {
+        for (double v = start; v > stop && guard < max_items; v += step, guard++) {
+            vss_val_list_append(list.as.list, vss_value_new_number(v));
+        }
+    }
+    return list;
 }
 
 static VSS_Value method_list_slice(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
@@ -5536,6 +5728,26 @@ static VSS_Value method_map_set(size_t arg_count, VSS_Value *args, bool *err, ch
     }
     vss_value_retain(args[0]);
     return args[0];
+}
+
+static VSS_Value builtin_map_remove(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
+    if (arg_count != 2 || args[0].type != VSS_VAL_MAP || args[1].type != VSS_VAL_STRING) {
+        *err = true; *msg = safe_strdup("__map_remove expects (map, key)"); return vss_value_new_empty();
+    }
+    VSS_ValMap *m = args[0].as.map;
+    const char *key = args[1].as.string->chars;
+    for (size_t i = 0; i < m->count; i++) {
+        if (strcmp(m->entries[i].key, key) == 0) {
+            vss_value_release(m->entries[i].value);
+            free(m->entries[i].key);
+            for (size_t j = i; j + 1 < m->count; j++) {
+                m->entries[j] = m->entries[j + 1];
+            }
+            m->count--;
+            return vss_value_new_bool(true);
+        }
+    }
+    return vss_value_new_bool(false);
 }
 
 static VSS_Value method_map_remove(size_t arg_count, VSS_Value *args, bool *err, char **msg) {
@@ -6127,7 +6339,17 @@ void vss_register_builtins(VSS_Env *env) {
     ensure_threading_init();
     vss_env_define(env, "__size", vss_value_new_native(builtin_size));
     vss_env_define(env, "__type", vss_value_new_native(builtin_type));
+    vss_env_define(env, "__type_of", vss_value_new_native(builtin_type_of));
     vss_env_define(env, "__map_keys", vss_value_new_native(builtin_map_keys));
+    vss_env_define(env, "__map_values", vss_value_new_native(method_map_values));
+    vss_env_define(env, "__map_entries", vss_value_new_native(method_map_entries));
+    vss_env_define(env, "__map_has", vss_value_new_native(method_map_has));
+    vss_env_define(env, "__map_remove", vss_value_new_native(builtin_map_remove));
+    vss_env_define(env, "__map_merge", vss_value_new_native(method_map_merge));
+    vss_env_define(env, "__range", vss_value_new_native(builtin_range));
+    vss_env_define(env, "__list_reverse", vss_value_new_native(builtin_list_reverse));
+    vss_env_define(env, "__list_sort", vss_value_new_native(builtin_list_sort));
+    vss_env_define(env, "__list_remove_at", vss_value_new_native(method_list_remove_at));
     vss_env_define(env, "__to_number", vss_value_new_native(builtin_to_number));
     vss_env_define(env, "__exists", vss_value_new_native(builtin_exists));
     vss_env_define(env, "__read", vss_value_new_native(builtin_read));
@@ -6137,6 +6359,7 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__add", vss_value_new_native(builtin_add));
     vss_env_define(env, "__erase", vss_value_new_native(builtin_erase));
     vss_env_define(env, "__file_list", vss_value_new_native(builtin_file_list));
+    vss_env_define(env, "__mkdir", vss_value_new_native(builtin_mkdir));
 
     // Math
     vss_env_define(env, "__math_sin", vss_value_new_native(builtin_math_sin));
@@ -6242,6 +6465,9 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__bit_xor", vss_value_new_native(builtin_bit_xor));
     vss_env_define(env, "__bit_shl", vss_value_new_native(builtin_bit_shl));
     vss_env_define(env, "__bit_shr", vss_value_new_native(builtin_bit_shr));
+    vss_env_define(env, "__bit_not", vss_value_new_native(builtin_bit_not));
+    vss_env_define(env, "__bit_slice", vss_value_new_native(builtin_bit_slice));
+    vss_env_define(env, "__bit_popcount", vss_value_new_native(builtin_bit_popcount));
     vss_env_define(env, "__crc32", vss_value_new_native(builtin_crc32));
 
     // OS Worker Threads & Synchronized Channels
@@ -6323,6 +6549,11 @@ void vss_register_builtins(VSS_Env *env) {
     vss_env_define(env, "__regex_replace_all", vss_value_new_native(builtin_regex_replace_all));
     vss_env_define(env, "__regex_split", vss_value_new_native(builtin_regex_split));
     vss_env_define(env, "__regex_escape", vss_value_new_native(builtin_regex_escape));
+
+    // Prism Native Graphics, TrueType Fonts, Image I/O & Audio Primitives
+#if !defined(VSS_EXPLORER_WASM) && !defined(__EMSCRIPTEN__)
+    vss_register_prism_native_builtins(env);
+#endif
 
     // Load VSS Standard Library
     static const char *stdlib_source =

@@ -1,0 +1,84 @@
+note Scene 6: RECOVERY (17.0s to 23.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/terminal"
+grab "examples/flagship/vss_launch_film/charts"
+
+task render_recovery needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make cyan becomes pal field "cyan"
+    make green becomes pal field "green"
+    make muted becomes pal field "muted"
+
+    make t_in becomes animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.12))
+
+    note Typing "vss resume run_20261220_1m"
+    make full_cmd becomes "$ vss resume run_20261220_1m"
+    make cmd_len becomes __string_length(full_cmd)
+    make type_t becomes animations.seg_t(lt, 0.04, 0.28)
+    make chars_shown becomes __math_floor(cmd_len * type_t)
+    when chars_shown below 2
+        chars_shown becomes 2
+    finish
+    make cmd_vis becomes __string_substring(full_cmd, 0, chars_shown)
+    when lt below 0.32 and ((__math_floor(gt * 6) % 2) same_as 0)
+        cmd_vis becomes cmd_vis + "_"
+    finish
+
+    make lines becomes [cmd_vis]
+    make cols becomes [cyan]
+    when lt above 0.28
+        put "Previous execution found." into lines
+        put white into cols
+    finish
+    when lt above 0.36
+        put "Committed: 730,000   Remaining: 270,000" into lines
+        put green into cols
+    finish
+    when lt above 0.44
+        put "Resuming from checkpoint..." into lines
+        put muted into cols
+    finish
+
+    make tw becomes layout field "usable_w"
+    when tw above 1040
+        tw becomes 1040
+    finish
+    make th becomes 310 * s
+    make tx becomes cx - (tw / 2.0)
+    make ty becomes cy - (270 * s)
+    when layout field "is_wide"
+        ty becomes cy - (240 * s)
+    finish
+
+    terminal.draw_terminal_panel(fb, fonts, pal, tx, ty, tw, th, "vss resume · recovery", lines, cols, t_in, 24 * s, 44 * s, green)
+
+    note Progress bar returns AT 73% (never 0%!) and shifts cyan -> green
+    make prog becomes 0.73
+    when lt above 0.48
+        make res_t becomes animations.ease_in_out_cubic(animations.seg_t(lt, 0.48, 0.84))
+        prog becomes 0.73 + (0.27 * res_t)
+    finish
+    make col_t becomes animations.seg_t(lt, 0.42, 0.62)
+    make bar_col becomes animations.lerp_color(cyan, green, col_t)
+
+    make bar_y becomes ty + th + (70 * s)
+    make bar_w becomes tw - (40 * s)
+    charts.draw_progress_bar(fb, cx - (bar_w / 2.0), bar_y, bar_w, 32 * s, prog, bar_col, pal field "panel", 0.32)
+
+    make rec_count becomes __math_floor(prog * 1000000)
+    make pct becomes __math_floor(prog * 100)
+    typography.draw_centered(fb, fonts field "mono_bold", animations.format_int_commas(rec_count) + " / 1,000,000  (" + pct + "%)", cx, bar_y + (84 * s), 30 * s, bar_col, t_in, 0.5)
+
+    note Emotional payoff headline
+    make t_head becomes animations.ease_out_cubic(animations.seg_t(lt, 0.66, 0.84))
+    typography.draw_centered(fb, fonts field "display", "CONTINUE.", cx, bar_y + (175 * s), 64 * s, white, t_head, 2.0)
+    typography.draw_centered(fb, fonts field "display", "NOT RESTART.", cx, bar_y + (248 * s), 64 * s, green, animations.ease_out_cubic(animations.seg_t(lt, 0.74, 0.90)), 2.0)
+
+    prism.fx_vignette(fb, 0.35)
+finish

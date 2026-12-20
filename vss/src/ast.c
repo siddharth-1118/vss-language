@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -119,7 +120,7 @@ VSS_Expr *vss_expr_new_binary(VSS_TokenType op, VSS_Expr *left, VSS_Expr *right,
                 }
                 case VSS_TOKEN_PERCENT: {
                     if (rval == 0.0) goto no_fold;
-                    res = (double)((long long)lval % (long long)rval);
+                    res = fmod(lval, rval);
                     break;
                 }
                 case VSS_TOKEN_ABOVE: comp_res = lval > rval; is_comp = true; break;
@@ -365,6 +366,7 @@ VSS_Expr *vss_expr_new_list_comp(VSS_Expr *expr_node, const char *var_name, VSS_
         expr->column = column;
         expr->as.list_comp.expr = expr_node;
         expr->as.list_comp.var_name = safe_strdup(var_name);
+        expr->as.list_comp.val_var = NULL;
         expr->as.list_comp.collection = collection;
         expr->as.list_comp.condition = condition;
     }
@@ -380,6 +382,7 @@ VSS_Expr *vss_expr_new_map_comp(VSS_Expr *key_expr, VSS_Expr *value_expr, const 
         expr->as.map_comp.key_expr = key_expr;
         expr->as.map_comp.value_expr = value_expr;
         expr->as.map_comp.var_name = safe_strdup(var_name);
+        expr->as.map_comp.val_var = NULL;
         expr->as.map_comp.collection = collection;
         expr->as.map_comp.condition = condition;
     }
@@ -651,6 +654,7 @@ VSS_Stmt *vss_stmt_new_repeat_each(const char *var_name, VSS_Expr *collection, V
         stmt->line = line;
         stmt->column = column;
         stmt->as.repeat_each.var_name = safe_strdup(var_name);
+        stmt->as.repeat_each.val_var = NULL;
         stmt->as.repeat_each.collection = collection;
         stmt->as.repeat_each.body = body;
     }
@@ -1295,6 +1299,23 @@ void vss_stmt_free(VSS_Stmt *stmt) {
             vss_expr_free(stmt->as.deref_assign.target);
             vss_expr_free(stmt->as.deref_assign.value);
             break;
+        case VSS_STMT_EMIT:
+            vss_expr_free(stmt->as.emit.key_expr);
+            vss_expr_free(stmt->as.emit.val_expr);
+            break;
+        case VSS_STMT_CHECKPOINT:
+            vss_expr_free(stmt->as.checkpoint.interval_expr);
+            break;
+        case VSS_STMT_STEP:
+            free(stmt->as.step.name);
+            free(stmt->as.step.out_var);
+            vss_block_free(stmt->as.step.body);
+            break;
+        case VSS_STMT_RETRY:
+            vss_expr_free(stmt->as.retry.max_attempts_expr);
+            vss_expr_free(stmt->as.retry.delay_ms_expr);
+            vss_block_free(stmt->as.retry.body);
+            break;
     }
     free(stmt);
 }
@@ -1405,6 +1426,66 @@ VSS_Stmt *vss_stmt_new_deref_assign(VSS_Expr *target, VSS_Expr *value, int line,
     } else {
         vss_expr_free(target);
         vss_expr_free(value);
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_emit(VSS_Expr *key_expr, VSS_Expr *val_expr, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_EMIT;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.emit.key_expr = key_expr;
+        stmt->as.emit.val_expr = val_expr;
+    } else {
+        vss_expr_free(key_expr);
+        vss_expr_free(val_expr);
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_checkpoint(VSS_Expr *interval_expr, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_CHECKPOINT;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.checkpoint.interval_expr = interval_expr;
+    } else {
+        vss_expr_free(interval_expr);
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_step(const char *name, const char *out_var, VSS_Block body, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_STEP;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.step.name = name ? safe_strdup(name) : NULL;
+        stmt->as.step.out_var = out_var ? safe_strdup(out_var) : NULL;
+        stmt->as.step.body = body;
+    } else {
+        vss_block_free(body);
+    }
+    return stmt;
+}
+
+VSS_Stmt *vss_stmt_new_retry(VSS_Expr *max_attempts_expr, VSS_Expr *delay_ms_expr, VSS_Block body, int line, int column) {
+    VSS_Stmt *stmt = alloc_stmt();
+    if (stmt) {
+        stmt->kind = VSS_STMT_RETRY;
+        stmt->line = line;
+        stmt->column = column;
+        stmt->as.retry.max_attempts_expr = max_attempts_expr;
+        stmt->as.retry.delay_ms_expr = delay_ms_expr;
+        stmt->as.retry.body = body;
+    } else {
+        vss_expr_free(max_attempts_expr);
+        vss_expr_free(delay_ms_expr);
+        vss_block_free(body);
     }
     return stmt;
 }

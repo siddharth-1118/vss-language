@@ -1,0 +1,62 @@
+note Scene 7: SHOW THE LANGUAGE (23.0s to 28.0s)
+
+grab "examples/flagship/vss_launch_film/animations"
+grab "examples/flagship/vss_launch_film/typography"
+grab "examples/flagship/vss_launch_film/terminal"
+
+task render_code needs fb, layout, fonts, pal, bench, bg_cache, lt, gt
+    fb.copy_from(bg_cache)
+    make cx becomes layout field "cx"
+    make cy becomes layout field "cy"
+    make s becomes layout field "scale"
+    make white becomes pal field "white"
+    make cyan becomes pal field "cyan"
+    make green becomes pal field "green"
+    make amber becomes pal field "amber"
+    make muted becomes pal field "muted"
+
+    make t_in becomes animations.ease_out_cubic(animations.seg_t(lt, 0.0, 0.14))
+
+    note Real verified VSS durable code from examples/durable/squares.vss
+    make all_lines becomes [
+        "durable task compute_squares needs ids",
+        "    repeat each id in ids",
+        "        emit id, id * id",
+        "        checkpoint every 100 items",
+        "    finish",
+        "finish"
+    ]
+    make all_cols becomes [cyan, white, green, amber, muted, muted]
+
+    make vis_lines becomes []
+    make vis_cols becomes []
+    make i becomes 0
+    during i below 6
+        make line_t becomes animations.seg_t(lt, 0.08 + (i * 0.09), 0.16 + (i * 0.09))
+        when line_t above 0.05
+            put (all_lines item i) into vis_lines
+            put (all_cols item i) into vis_cols
+        finish
+        i becomes i + 1
+    finish
+
+    make tw becomes layout field "usable_w"
+    when tw above 1040
+        tw becomes 1040
+    finish
+    make th becomes 360 * s
+    make tx becomes cx - (tw / 2.0)
+    make ty becomes cy - (250 * s)
+    when layout field "is_wide"
+        ty becomes cy - (220 * s)
+    finish
+
+    terminal.draw_terminal_panel(fb, fonts, pal, tx, ty, tw, th, "examples/durable/squares.vss", vis_lines, vis_cols, t_in, 24 * s, 44 * s)
+
+    make t_h1 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.50, 0.68))
+    make t_h2 becomes animations.ease_out_cubic(animations.seg_t(lt, 0.62, 0.80))
+    typography.draw_centered(fb, fonts field "display", "BUILT-IN CHECKPOINTS.", cx, ty + th + (95 * s), 52 * s, white, t_h1, 1.5)
+    typography.draw_centered(fb, fonts field "mono", "NO HANDWRITTEN RECOVERY SQL.", cx, ty + th + (165 * s), 28 * s, cyan, t_h2, 1.5)
+
+    prism.fx_vignette(fb, 0.35)
+finish

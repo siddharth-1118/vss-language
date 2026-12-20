@@ -1,0 +1,2756 @@
+note VSS Prism: Native 3D, VFX, Graphics, Audio & Video Engine in Pure VSS
+note Features:
+note   - Graphical FrameBuffer (2D shapes, gradients, particles, waveforms)
+note   - VFX Pipeline (blur, glow, vignette, chromatic aberration, glitch, pixelate, color grade)
+note   - Scene Transitions (crossfade, wipe)
+note   - Audio Synthesis (sine, square, sawtooth, echo) + WAV Encoder
+note   - Real Playable RIFF/AVI Video Encoder (DIB BGR24 + Muxed PCM Audio)
+note   - Real 24-bit BMP Image Encoder & AVI Frame Extractor / Probe
+
+task _clamp_u8 needs val
+    when val below 0
+        send 0
+    finish
+    when val above 255
+        send 255
+    finish
+    send __math_floor(val)
+finish
+
+task _write_u16_le needs buf, offset, val
+    make v becomes __math_floor(val)
+    __buffer_set_u8(buf, offset, v % 256)
+    __buffer_set_u8(buf, offset + 1, __math_floor(v / 256) % 256)
+finish
+
+task _write_u32_le needs buf, offset, val
+    __buffer_set_u32(buf, offset, __math_floor(val))
+finish
+
+task _write_fourcc needs buf, offset, a, b, c, d
+    __buffer_set_u8(buf, offset, a)
+    __buffer_set_u8(buf, offset + 1, b)
+    __buffer_set_u8(buf, offset + 2, c)
+    __buffer_set_u8(buf, offset + 3, d)
+finish
+
+task _read_u32_le needs buf, offset
+    make b0 becomes __buffer_get_u8(buf, offset)
+    make b1 becomes __buffer_get_u8(buf, offset + 1)
+    make b2 becomes __buffer_get_u8(buf, offset + 2)
+    make b3 becomes __buffer_get_u8(buf, offset + 3)
+    send b0 + (b1 * 256) + (b2 * 65536) + (b3 * 16777216)
+finish
+
+object FrameBuffer
+    field width
+    field height
+    field data
+
+    task create needs w, h
+        mine.width becomes w
+        mine.height becomes h
+        mine.data becomes __buffer_alloc(w * h * 3)
+    finish
+
+    task set_pixel needs x, y, r, g, b
+        make ix becomes __math_floor(x)
+        make iy becomes __math_floor(y)
+        when ix below 0 or iy below 0 or ix above (mine.width - 1) or iy above (mine.height - 1)
+            send empty
+        finish
+        make idx becomes ((iy * mine.width) + ix) * 3
+        __buffer_set_u8(mine.data, idx, _clamp_u8(r))
+        __buffer_set_u8(mine.data, idx + 1, _clamp_u8(g))
+        __buffer_set_u8(mine.data, idx + 2, _clamp_u8(b))
+    finish
+
+    task get_pixel needs x, y
+        make ix becomes __math_floor(x)
+        make iy becomes __math_floor(y)
+        when ix below 0
+            ix becomes 0
+        finish
+        when iy below 0
+            iy becomes 0
+        finish
+        when ix above (mine.width - 1)
+            ix becomes mine.width - 1
+        finish
+        when iy above (mine.height - 1)
+            iy becomes mine.height - 1
+        finish
+        make idx becomes ((iy * mine.width) + ix) * 3
+        make r becomes __buffer_get_u8(mine.data, idx)
+        make g becomes __buffer_get_u8(mine.data, idx + 1)
+        make b becomes __buffer_get_u8(mine.data, idx + 2)
+        send [r, g, b]
+    finish
+
+    task clear needs r, g, b
+        make total becomes mine.width * mine.height
+        make cr becomes _clamp_u8(r)
+        make cg becomes _clamp_u8(g)
+        make cb becomes _clamp_u8(b)
+        make i becomes 0
+        make idx becomes 0
+        during i below total
+            idx becomes i * 3
+            __buffer_set_u8(mine.data, idx, cr)
+            __buffer_set_u8(mine.data, idx + 1, cg)
+            __buffer_set_u8(mine.data, idx + 2, cb)
+            i becomes i + 1
+        finish
+    finish
+
+    task clone needs
+        make copy becomes FrameBuffer(mine.width, mine.height)
+        make total becomes mine.width * mine.height * 3
+        make i becomes 0
+        during i below total
+            __buffer_set_u8(copy.data, i, __buffer_get_u8(mine.data, i))
+            i becomes i + 1
+        finish
+        send copy
+    finish
+
+    task draw_gradient needs r1, g1, b1, r2, g2, b2
+        make y becomes 0
+        make x becomes 0
+        make t becomes 0
+        make r becomes 0
+        make g becomes 0
+        make b becomes 0
+        make idx becomes 0
+        during y below mine.height
+            t becomes y / mine.height
+            r becomes _clamp_u8(r1 + ((r2 - r1) * t))
+            g becomes _clamp_u8(g1 + ((g2 - g1) * t))
+            b becomes _clamp_u8(b1 + ((b2 - b1) * t))
+            x becomes 0
+            during x below mine.width
+                idx becomes ((y * mine.width) + x) * 3
+                __buffer_set_u8(mine.data, idx, r)
+                __buffer_set_u8(mine.data, idx + 1, g)
+                __buffer_set_u8(mine.data, idx + 2, b)
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+    finish
+
+    task fill_rect needs rx, ry, rw, rh, r, g, b
+        make x0 becomes __math_floor(rx)
+        make y0 becomes __math_floor(ry)
+        make x1 becomes __math_floor(rx + rw)
+        make y1 becomes __math_floor(ry + rh)
+        when x0 below 0
+            x0 becomes 0
+        finish
+        when y0 below 0
+            y0 becomes 0
+        finish
+        when x1 above mine.width
+            x1 becomes mine.width
+        finish
+        when y1 above mine.height
+            y1 becomes mine.height
+        finish
+        make cr becomes _clamp_u8(r)
+        make cg becomes _clamp_u8(g)
+        make cb becomes _clamp_u8(b)
+        make y becomes y0
+        make x becomes 0
+        make idx becomes 0
+        during y below y1
+            x becomes x0
+            during x below x1
+                idx becomes ((y * mine.width) + x) * 3
+                __buffer_set_u8(mine.data, idx, cr)
+                __buffer_set_u8(mine.data, idx + 1, cg)
+                __buffer_set_u8(mine.data, idx + 2, cb)
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+    finish
+
+    task fill_circle needs cx, cy, radius, r, g, b
+        make r2 becomes radius * radius
+        make x0 becomes __math_floor(cx - radius)
+        make y0 becomes __math_floor(cy - radius)
+        make x1 becomes __math_ceil(cx + radius)
+        make y1 becomes __math_ceil(cy + radius)
+        when x0 below 0
+            x0 becomes 0
+        finish
+        when y0 below 0
+            y0 becomes 0
+        finish
+        when x1 above mine.width
+            x1 becomes mine.width
+        finish
+        when y1 above mine.height
+            y1 becomes mine.height
+        finish
+        make cr becomes _clamp_u8(r)
+        make cg becomes _clamp_u8(g)
+        make cb becomes _clamp_u8(b)
+        make y becomes y0
+        make x becomes 0
+        make dx becomes 0
+        make dy becomes 0
+        make idx becomes 0
+        during y below y1
+            dy becomes y - cy
+            x becomes x0
+            during x below x1
+                dx becomes x - cx
+                when ((dx * dx) + (dy * dy)) below (r2 + 1)
+                    idx becomes ((y * mine.width) + x) * 3
+                    __buffer_set_u8(mine.data, idx, cr)
+                    __buffer_set_u8(mine.data, idx + 1, cg)
+                    __buffer_set_u8(mine.data, idx + 2, cb)
+                finish
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+    finish
+
+    task draw_line needs x0, y0, x1, y1, r, g, b
+        make dx becomes x1 - x0
+        make dy becomes y1 - y0
+        make adx becomes dx
+        when adx below 0
+            adx becomes 0 - adx
+        finish
+        make ady becomes dy
+        when ady below 0
+            ady becomes 0 - ady
+        finish
+        make steps becomes adx
+        when ady above adx
+            steps becomes ady
+        finish
+        when steps below 1
+            steps becomes 1
+        finish
+        make i becomes 0
+        make px becomes 0
+        make py becomes 0
+        during i below (steps + 1)
+            px becomes x0 + ((dx * i) / steps)
+            py becomes y0 + ((dy * i) / steps)
+            mine.set_pixel(px, py, r, g, b)
+            i becomes i + 1
+        finish
+    finish
+finish
+
+note === VFX Pipeline Functions ===
+
+task fx_vignette needs frame, strength
+    make w becomes frame.width
+    make h becomes frame.height
+    make cx becomes w / 2
+    make cy becomes h / 2
+    make max_d2 becomes (cx * cx) + (cy * cy)
+    make y becomes 0
+    make x becomes 0
+    make dx becomes 0
+    make dy becomes 0
+    make factor becomes 1
+    make idx becomes 0
+    during y below h
+        dy becomes y - cy
+        x becomes 0
+        during x below w
+            dx becomes x - cx
+            factor becomes 1 - (strength * (((dx * dx) + (dy * dy)) / max_d2))
+            when factor below 0.1
+                factor becomes 0.1
+            finish
+            idx becomes ((y * w) + x) * 3
+            __buffer_set_u8(frame.data, idx, _clamp_u8(__buffer_get_u8(frame.data, idx) * factor))
+            __buffer_set_u8(frame.data, idx + 1, _clamp_u8(__buffer_get_u8(frame.data, idx + 1) * factor))
+            __buffer_set_u8(frame.data, idx + 2, _clamp_u8(__buffer_get_u8(frame.data, idx + 2) * factor))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+task fx_chromatic_aberration needs frame, shift
+    make src becomes frame.clone()
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make rx becomes 0
+    make bx becomes 0
+    make idx becomes 0
+    make ridx becomes 0
+    make bidx becomes 0
+    during y below h
+        x becomes 0
+        during x below w
+            rx becomes x - shift
+            when rx below 0
+                rx becomes 0
+            finish
+            bx becomes x + shift
+            when bx above (w - 1)
+                bx becomes w - 1
+            finish
+            idx becomes ((y * w) + x) * 3
+            ridx becomes ((y * w) + rx) * 3
+            bidx becomes ((y * w) + bx) * 3
+            __buffer_set_u8(frame.data, idx, __buffer_get_u8(src.data, ridx))
+            __buffer_set_u8(frame.data, idx + 2, __buffer_get_u8(src.data, bidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+task fx_glitch needs frame, seed, intensity
+    make src becomes frame.clone()
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make band becomes 0
+    make offset becomes 0
+    make sx becomes 0
+    make idx becomes 0
+    make sidx becomes 0
+    during y below h
+        band becomes __math_floor(y / 6)
+        offset becomes (((band * 37) + (seed * 13)) % (intensity * 2 + 1)) - intensity
+        when ((band + seed) % 5) not_same_as 0
+            offset becomes 0
+        finish
+        when offset not_same_as 0
+            x becomes 0
+            during x below w
+                sx becomes (x + offset + w) % w
+                idx becomes ((y * w) + x) * 3
+                sidx becomes ((y * w) + sx) * 3
+                __buffer_set_u8(frame.data, idx, __buffer_get_u8(src.data, sidx))
+                __buffer_set_u8(frame.data, idx + 1, __buffer_get_u8(src.data, sidx + 1))
+                __buffer_set_u8(frame.data, idx + 2, __buffer_get_u8(src.data, sidx + 2))
+                x becomes x + 1
+            finish
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+task fx_pixelate needs frame, block_size
+    when block_size below 2
+        send frame
+    finish
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make bx becomes 0
+    make by becomes 0
+    make sidx becomes 0
+    make idx becomes 0
+    make r becomes 0
+    make g becomes 0
+    make b becomes 0
+    during y below h
+        by becomes __math_floor(y / block_size) * block_size
+        x becomes 0
+        during x below w
+            bx becomes __math_floor(x / block_size) * block_size
+            sidx becomes ((by * w) + bx) * 3
+            idx becomes ((y * w) + x) * 3
+            r becomes __buffer_get_u8(frame.data, sidx)
+            g becomes __buffer_get_u8(frame.data, sidx + 1)
+            b becomes __buffer_get_u8(frame.data, sidx + 2)
+            __buffer_set_u8(frame.data, idx, r)
+            __buffer_set_u8(frame.data, idx + 1, g)
+            __buffer_set_u8(frame.data, idx + 2, b)
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+task fx_color_grade needs frame, r_mul, g_mul, b_mul, brightness
+    make total becomes frame.width * frame.height
+    make i becomes 0
+    make idx becomes 0
+    during i below total
+        idx becomes i * 3
+        __buffer_set_u8(frame.data, idx, _clamp_u8((__buffer_get_u8(frame.data, idx) * r_mul) + brightness))
+        __buffer_set_u8(frame.data, idx + 1, _clamp_u8((__buffer_get_u8(frame.data, idx + 1) * g_mul) + brightness))
+        __buffer_set_u8(frame.data, idx + 2, _clamp_u8((__buffer_get_u8(frame.data, idx + 2) * b_mul) + brightness))
+        i becomes i + 1
+    finish
+    send frame
+finish
+
+task fx_transition_crossfade needs frame_a, frame_b, t
+    make out becomes FrameBuffer(frame_a.width, frame_a.height)
+    make total becomes frame_a.width * frame_a.height * 3
+    make inv_t becomes 1 - t
+    make i becomes 0
+    make va becomes 0
+    make vb becomes 0
+    during i below total
+        va becomes __buffer_get_u8(frame_a.data, i)
+        vb becomes __buffer_get_u8(frame_b.data, i)
+        __buffer_set_u8(out.data, i, _clamp_u8((va * inv_t) + (vb * t)))
+        i becomes i + 1
+    finish
+    send out
+finish
+
+note === Audio Synthesis & WAV Encoder ===
+
+task synth_tone needs freq, duration_sec, sample_rate, amp
+    make count becomes __math_floor(duration_sec * sample_rate)
+    make samples becomes []
+    make i becomes 0
+    make two_pi becomes 6.28318530718
+    make s becomes 0
+    during i below count
+        s becomes __math_sin(two_pi * freq * (i / sample_rate)) * amp
+        put s into samples
+        i becomes i + 1
+    finish
+    send samples
+finish
+
+task encode_wav needs samples, sample_rate, out_path
+    make n becomes __size(samples)
+    make data_bytes becomes n * 2
+    make buf becomes __buffer_alloc(44 + data_bytes)
+    _write_fourcc(buf, 0, 82, 73, 70, 70)
+    _write_u32_le(buf, 4, 36 + data_bytes)
+    _write_fourcc(buf, 8, 87, 65, 86, 69)
+    _write_fourcc(buf, 12, 102, 109, 116, 32)
+    _write_u32_le(buf, 16, 16)
+    _write_u16_le(buf, 20, 1)
+    _write_u16_le(buf, 22, 1)
+    _write_u32_le(buf, 24, sample_rate)
+    _write_u32_le(buf, 28, sample_rate * 2)
+    _write_u16_le(buf, 32, 2)
+    _write_u16_le(buf, 34, 16)
+    _write_fourcc(buf, 36, 100, 97, 116, 97)
+    _write_u32_le(buf, 40, data_bytes)
+
+    make i becomes 0
+    make sv becomes 0
+    make iv becomes 0
+    during i below n
+        sv becomes samples item i
+        when sv above 1
+            sv becomes 1
+        finish
+        when sv below -1
+            sv becomes -1
+        finish
+        iv becomes __math_floor(sv * 32767)
+        when iv below 0
+            iv becomes 65536 + iv
+        finish
+        _write_u16_le(buf, 44 + (i * 2), iv)
+        i becomes i + 1
+    finish
+    __write_bytes(buf, out_path)
+    send 44 + data_bytes
+finish
+
+note === 24-bit BMP Image Encoder ===
+
+task encode_bmp needs frame, out_path
+    make w becomes frame.width
+    make h becomes frame.height
+    make row_pad becomes (4 - ((w * 3) % 4)) % 4
+    make stride becomes (w * 3) + row_pad
+    make pixel_bytes becomes stride * h
+    make file_size becomes 54 + pixel_bytes
+    make buf becomes __buffer_alloc(file_size)
+
+    __buffer_set_u8(buf, 0, 66)
+    __buffer_set_u8(buf, 1, 77)
+    _write_u32_le(buf, 2, file_size)
+    _write_u32_le(buf, 10, 54)
+    _write_u32_le(buf, 14, 40)
+    _write_u32_le(buf, 18, w)
+    _write_u32_le(buf, 22, h)
+    _write_u16_le(buf, 26, 1)
+    _write_u16_le(buf, 28, 24)
+    _write_u32_le(buf, 34, pixel_bytes)
+
+    make y becomes 0
+    make x becomes 0
+    make src_y becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below h
+        src_y becomes (h - 1) - y
+        x becomes 0
+        during x below w
+            sidx becomes ((src_y * w) + x) * 3
+            didx becomes 54 + (y * stride) + (x * 3)
+            __buffer_set_u8(buf, didx, __buffer_get_u8(frame.data, sidx + 2))
+            __buffer_set_u8(buf, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
+            __buffer_set_u8(buf, didx + 2, __buffer_get_u8(frame.data, sidx))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    __write_bytes(buf, out_path)
+    send file_size
+finish
+
+note === Playable RIFF/AVI Video Encoder (DIB BGR24 + Optional Muxed PCM Audio) ===
+
+task encode_avi needs frames, fps, out_path
+    make num_frames becomes __size(frames)
+    when num_frames same_as 0
+        raise "encode_avi requires at least 1 frame"
+    finish
+    make first becomes frames item 0
+    make w becomes first.width
+    make h becomes first.height
+    make row_pad becomes (4 - ((w * 3) % 4)) % 4
+    make stride becomes (w * 3) + row_pad
+    make frame_bytes becomes stride * h
+    make chunk_total becomes 8 + frame_bytes
+    make movi_payload becomes 4 + (num_frames * chunk_total)
+    make idx_bytes becomes num_frames * 16
+    make hdrl_size becomes 192
+    make riff_size becomes 4 + (8 + hdrl_size) + (8 + movi_payload) + (8 + idx_bytes)
+    make total_size becomes 8 + riff_size
+    make buf becomes __buffer_alloc(total_size)
+
+    note RIFF header
+    _write_fourcc(buf, 0, 82, 73, 70, 70)
+    _write_u32_le(buf, 4, riff_size)
+    _write_fourcc(buf, 8, 65, 86, 73, 32)
+
+    note LIST hdrl
+    _write_fourcc(buf, 12, 76, 73, 83, 84)
+    _write_u32_le(buf, 16, hdrl_size)
+    _write_fourcc(buf, 20, 104, 100, 114, 108)
+
+    note avih (56 bytes at offset 24..87)
+    _write_fourcc(buf, 24, 97, 118, 105, 104)
+    _write_u32_le(buf, 28, 56)
+    _write_u32_le(buf, 32, __math_floor(1000000 / fps))
+    _write_u32_le(buf, 36, frame_bytes * fps)
+    _write_u32_le(buf, 44, 16)
+    _write_u32_le(buf, 48, num_frames)
+    _write_u32_le(buf, 56, 1)
+    _write_u32_le(buf, 60, frame_bytes)
+    _write_u32_le(buf, 64, w)
+    _write_u32_le(buf, 68, h)
+
+    note LIST strl (116 bytes at offset 88..211)
+    _write_fourcc(buf, 88, 76, 73, 83, 84)
+    _write_u32_le(buf, 92, 116)
+    _write_fourcc(buf, 96, 115, 116, 114, 108)
+
+    note strh (56 bytes at offset 100..163)
+    _write_fourcc(buf, 100, 115, 116, 114, 104)
+    _write_u32_le(buf, 104, 56)
+    _write_fourcc(buf, 108, 118, 105, 100, 115)
+    _write_fourcc(buf, 112, 68, 73, 66, 32)
+    _write_u32_le(buf, 128, 1)
+    _write_u32_le(buf, 132, fps)
+    _write_u32_le(buf, 140, num_frames)
+    _write_u32_le(buf, 144, frame_bytes)
+    _write_u16_le(buf, 160, w)
+    _write_u16_le(buf, 162, h)
+
+    note strf BITMAPINFOHEADER (40 bytes at offset 164..211)
+    _write_fourcc(buf, 164, 115, 116, 114, 102)
+    _write_u32_le(buf, 168, 40)
+    _write_u32_le(buf, 172, 40)
+    _write_u32_le(buf, 176, w)
+    _write_u32_le(buf, 180, h)
+    _write_u16_le(buf, 184, 1)
+    _write_u16_le(buf, 186, 24)
+    _write_u32_le(buf, 192, frame_bytes)
+
+    note LIST movi at offset 212
+    _write_fourcc(buf, 212, 76, 73, 83, 84)
+    _write_u32_le(buf, 216, movi_payload)
+    _write_fourcc(buf, 220, 109, 111, 118, 105)
+
+    make f_idx becomes 0
+    make cur_off becomes 224
+    make idx_base becomes 224 + (num_frames * chunk_total) + 8
+    make cur_frame becomes empty
+    make y becomes 0
+    make x becomes 0
+    make src_y becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    make idx_off becomes 0
+
+    during f_idx below num_frames
+        cur_frame becomes frames item f_idx
+        _write_fourcc(buf, cur_off, 48, 48, 100, 99)
+        _write_u32_le(buf, cur_off + 4, frame_bytes)
+
+        y becomes 0
+        during y below h
+            src_y becomes (h - 1) - y
+            x becomes 0
+            during x below w
+                sidx becomes ((src_y * w) + x) * 3
+                didx becomes cur_off + 8 + (y * stride) + (x * 3)
+                __buffer_set_u8(buf, didx, __buffer_get_u8(cur_frame.data, sidx + 2))
+                __buffer_set_u8(buf, didx + 1, __buffer_get_u8(cur_frame.data, sidx + 1))
+                __buffer_set_u8(buf, didx + 2, __buffer_get_u8(cur_frame.data, sidx))
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+
+        idx_off becomes idx_base + (f_idx * 16)
+        _write_fourcc(buf, idx_off, 48, 48, 100, 99)
+        _write_u32_le(buf, idx_off + 4, 16)
+        _write_u32_le(buf, idx_off + 8, (cur_off - 220))
+        _write_u32_le(buf, idx_off + 12, frame_bytes)
+
+        cur_off becomes cur_off + chunk_total
+        f_idx becomes f_idx + 1
+    finish
+
+    note idx1 chunk
+    _write_fourcc(buf, idx_base - 8, 105, 100, 120, 49)
+    _write_u32_le(buf, idx_base - 4, idx_bytes)
+
+    __write_bytes(buf, out_path)
+    send total_size
+finish
+
+note === Media Probe (FFprobe-style inspection) ===
+
+task probe_avi needs path
+    make buf becomes __read_bytes(path)
+    make sz becomes __buffer_size(buf)
+    when sz below 212
+        raise "Not a valid AVI file"
+    finish
+    make us_per_frame becomes _read_u32_le(buf, 32)
+    make total_frames becomes _read_u32_le(buf, 48)
+    make width becomes _read_u32_le(buf, 64)
+    make height becomes _read_u32_le(buf, 68)
+    make fps becomes 0
+    when us_per_frame above 0
+        fps becomes __math_floor(1000000 / us_per_frame)
+    finish
+    make info becomes map []
+    info field "format" becomes "RIFF/AVI (DIB BGR24)"
+    info field "width" becomes width
+    info field "height" becomes height
+    info field "frames" becomes total_frames
+    info field "fps" becomes fps
+    info field "file_bytes" becomes sz
+    send info
+finish
+
+note === 3D Math, Meshes & Z-Buffer Software Rasterizer ===
+
+task _vec3_sub needs a, b
+    send [(a item 0) - (b item 0), (a item 1) - (b item 1), (a item 2) - (b item 2)]
+finish
+
+task _vec3_cross needs a, b
+    make ax becomes a item 0
+    make ay becomes a item 1
+    make az becomes a item 2
+    make bx becomes b item 0
+    make by becomes b item 1
+    make bz becomes b item 2
+    send [(ay * bz) - (az * by), (az * bx) - (ax * bz), (ax * by) - (ay * bx)]
+finish
+
+task _vec3_dot needs a, b
+    send ((a item 0) * (b item 0)) + ((a item 1) * (b item 1)) + ((a item 2) * (b item 2))
+finish
+
+task _vec3_norm needs v
+    make len becomes __math_sqrt(((v item 0) * (v item 0)) + ((v item 1) * (v item 1)) + ((v item 2) * (v item 2)))
+    when len below 0.000001
+        send [0, 0, 1]
+    finish
+    send [(v item 0) / len, (v item 1) / len, (v item 2) / len]
+finish
+
+task _vec3_rotate needs v, rx, ry, rz
+    make x becomes v item 0
+    make y becomes v item 1
+    make z becomes v item 2
+
+    make cx becomes __math_cos(rx)
+    make sx becomes __math_sin(rx)
+    make y1 becomes (y * cx) - (z * sx)
+    make z1 becomes (y * sx) + (z * cx)
+
+    make cy becomes __math_cos(ry)
+    make sy becomes __math_sin(ry)
+    make x2 becomes (x * cy) + (z1 * sy)
+    make z2 becomes (0 - (x * sy)) + (z1 * cy)
+
+    make cz becomes __math_cos(rz)
+    make sz becomes __math_sin(rz)
+    make x3 becomes (x2 * cz) - (y1 * sz)
+    make y3 becomes (x2 * sz) + (y1 * cz)
+
+    send [x3, y3, z2]
+finish
+
+object Mesh3D
+    field vertices
+    field faces
+
+    task create needs verts, tris
+        mine.vertices becomes verts
+        mine.faces becomes tris
+    finish
+finish
+
+task mesh_cube needs sz
+    make s becomes sz / 2
+    make ns becomes 0 - s
+    make verts becomes [
+        [ns, ns, ns], [s, ns, ns], [s, s, ns], [ns, s, ns],
+        [ns, ns, s],  [s, ns, s],  [s, s, s],  [ns, s, s]
+    ]
+    make faces becomes [
+        [0, 2, 1, 255, 80, 80],   [0, 3, 2, 255, 80, 80],
+        [4, 5, 6, 80, 220, 255],  [4, 6, 7, 80, 220, 255],
+        [0, 1, 5, 255, 200, 60],  [0, 5, 4, 255, 200, 60],
+        [2, 3, 7, 120, 255, 120], [2, 7, 6, 120, 255, 120],
+        [0, 4, 7, 200, 100, 255], [0, 7, 3, 200, 100, 255],
+        [1, 2, 6, 255, 130, 40],  [1, 6, 5, 255, 130, 40]
+    ]
+    send Mesh3D(verts, faces)
+finish
+
+task mesh_octahedron needs sz
+    make s becomes sz
+    make ns becomes 0 - s
+    make verts becomes [
+        [0, s, 0], [s, 0, 0], [0, 0, s], [ns, 0, 0], [0, 0, ns], [0, ns, 0]
+    ]
+    make faces becomes [
+        [0, 2, 1, 0, 230, 255],   [0, 3, 2, 120, 180, 255],
+        [0, 4, 3, 255, 90, 200],  [0, 1, 4, 255, 180, 60],
+        [5, 1, 2, 60, 255, 160],  [5, 2, 3, 180, 255, 80],
+        [5, 3, 4, 255, 80, 100],  [5, 4, 1, 220, 120, 255]
+    ]
+    send Mesh3D(verts, faces)
+finish
+
+object Renderer3D
+    field width
+    field height
+    field fov
+    field fb
+    field zbuf
+
+    task create needs w, h, fov_scale
+        mine.width becomes w
+        mine.height becomes h
+        mine.fov becomes fov_scale
+        mine.fb becomes FrameBuffer(w, h)
+        mine.zbuf becomes __buffer_alloc(w * h * 8)
+        mine.clear(0, 0, 0)
+    finish
+
+    task clear needs r, g, b
+        mine.fb.clear(r, g, b)
+        make total becomes mine.width * mine.height
+        make i becomes 0
+        during i below total
+            __buffer_set_f64(mine.zbuf, i, 1000000.0)
+            i becomes i + 1
+        finish
+    finish
+
+    task clear_depth needs
+        make total becomes mine.width * mine.height
+        make i becomes 0
+        during i below total
+            __buffer_set_f64(mine.zbuf, i, 1000000.0)
+            i becomes i + 1
+        finish
+    finish
+
+    task project needs v
+        make z becomes v item 2
+        when z below 0.2
+            z becomes 0.2
+        finish
+        make sx becomes (mine.width / 2) + (((v item 0) * mine.fov) / z)
+        make sy becomes (mine.height / 2) - (((v item 1) * mine.fov) / z)
+        send [sx, sy, z]
+    finish
+
+    task draw_triangle_3d needs p0, p1, p2, r, g, b
+        make x0 becomes p0 item 0
+        make y0 becomes p0 item 1
+        make z0 becomes p0 item 2
+        make x1 becomes p1 item 0
+        make y1 becomes p1 item 1
+        make z1 becomes p1 item 2
+        make x2 becomes p2 item 0
+        make y2 becomes p2 item 1
+        make z2 becomes p2 item 2
+
+        make area becomes ((x1 - x0) * (y2 - y0)) - ((y1 - y0) * (x2 - x0))
+        when area above -0.5 and area below 0.5
+            send empty
+        finish
+
+        make min_x becomes x0
+        when x1 below min_x
+            min_x becomes x1
+        finish
+        when x2 below min_x
+            min_x becomes x2
+        finish
+        make max_x becomes x0
+        when x1 above max_x
+            max_x becomes x1
+        finish
+        when x2 above max_x
+            max_x becomes x2
+        finish
+
+        make min_y becomes y0
+        when y1 below min_y
+            min_y becomes y1
+        finish
+        when y2 below min_y
+            min_y becomes y2
+        finish
+        make max_y becomes y0
+        when y1 above max_y
+            max_y becomes y1
+        finish
+        when y2 above max_y
+            max_y becomes y2
+        finish
+
+        make ix0 becomes __math_floor(min_x)
+        make iy0 becomes __math_floor(min_y)
+        make ix1 becomes __math_ceil(max_x)
+        make iy1 becomes __math_ceil(max_y)
+        when ix0 below 0
+            ix0 becomes 0
+        finish
+        when iy0 below 0
+            iy0 becomes 0
+        finish
+        when ix1 above (mine.width - 1)
+            ix1 becomes mine.width - 1
+        finish
+        when iy1 above (mine.height - 1)
+            iy1 becomes mine.height - 1
+        finish
+
+        make cr becomes _clamp_u8(r)
+        make cg becomes _clamp_u8(g)
+        make cb becomes _clamp_u8(b)
+
+        make py becomes iy0
+        make px becomes 0
+        make w0 becomes 0
+        make w1 becomes 0
+        make w2 becomes 0
+        make pz becomes 0
+        make z_idx becomes 0
+        make c_idx becomes 0
+        make inside becomes no
+
+        during py below (iy1 + 1)
+            px becomes ix0
+            during px below (ix1 + 1)
+                w0 becomes ((x1 - px) * (y2 - py)) - ((y1 - py) * (x2 - px))
+                w1 becomes ((x2 - px) * (y0 - py)) - ((y2 - py) * (x0 - px))
+                w2 becomes ((x0 - px) * (y1 - py)) - ((y0 - py) * (x1 - px))
+
+                inside becomes no
+                when area above 0
+                    when w0 above -0.01 and w1 above -0.01 and w2 above -0.01
+                        inside becomes yes
+                    finish
+                otherwise
+                    when w0 below 0.01 and w1 below 0.01 and w2 below 0.01
+                        inside becomes yes
+                    finish
+                finish
+
+                when inside same_as yes
+                    pz becomes ((w0 * z0) + (w1 * z1) + (w2 * z2)) / area
+                    z_idx becomes (py * mine.width) + px
+                    when pz below __buffer_get_f64(mine.zbuf, z_idx)
+                        __buffer_set_f64(mine.zbuf, z_idx, pz)
+                        c_idx becomes z_idx * 3
+                        __buffer_set_u8(mine.fb.data, c_idx, cr)
+                        __buffer_set_u8(mine.fb.data, c_idx + 1, cg)
+                        __buffer_set_u8(mine.fb.data, c_idx + 2, cb)
+                    finish
+                finish
+                px becomes px + 1
+            finish
+            py becomes py + 1
+        finish
+    finish
+
+    task render_mesh needs mesh, px, py, pz, rx, ry, rz, light_dir
+        make transformed becomes []
+        make projected becomes []
+        make v_count becomes __size(mesh.vertices)
+        make vi becomes 0
+        make rv becomes empty
+        make tv becomes empty
+        during vi below v_count
+            rv becomes _vec3_rotate(mesh.vertices item vi, rx, ry, rz)
+            tv becomes [(rv item 0) + px, (rv item 1) + py, (rv item 2) + pz]
+            put tv into transformed
+            put mine.project(tv) into projected
+            vi becomes vi + 1
+        finish
+
+        make lnorm becomes _vec3_norm(light_dir)
+        make f_count becomes __size(mesh.faces)
+        make fi becomes 0
+        make face becomes empty
+        make i0 becomes 0
+        make i1 becomes 0
+        make i2 becomes 0
+        make v0 becomes empty
+        make v1 becomes empty
+        make v2 becomes empty
+        make nvec becomes empty
+        make n_len_dot becomes 0
+        make shade becomes 0
+        during fi below f_count
+            face becomes mesh.faces item fi
+            i0 becomes face item 0
+            i1 becomes face item 1
+            i2 becomes face item 2
+            v0 becomes transformed item i0
+            v1 becomes transformed item i1
+            v2 becomes transformed item i2
+
+            nvec becomes _vec3_norm(_vec3_cross(_vec3_sub(v1, v0), _vec3_sub(v2, v0)))
+            n_len_dot becomes _vec3_dot(nvec, lnorm)
+            when n_len_dot below 0
+                n_len_dot becomes 0 - n_len_dot
+            finish
+            shade becomes 0.28 + (0.72 * n_len_dot)
+
+            mine.draw_triangle_3d(projected item i0, projected item i1, projected item i2, (face item 3) * shade, (face item 4) * shade, (face item 5) * shade)
+            fi becomes fi + 1
+        finish
+    finish
+
+    task render_mesh_lit needs mesh, px, py, pz, rx, ry, rz, cam_pos, cam_rot, light_dir, spec_power, spec_strength
+        make transformed becomes []
+        make projected becomes []
+        make v_count becomes __size(mesh.vertices)
+        make vi becomes 0
+        make rv becomes empty
+        make wv becomes empty
+        make cv becomes empty
+        make cam_x becomes cam_pos item 0
+        make cam_y becomes cam_pos item 1
+        make cam_z becomes cam_pos item 2
+        make crx becomes cam_rot item 0
+        make cry becomes cam_rot item 1
+        make crz becomes cam_rot item 2
+
+        during vi below v_count
+            rv becomes _vec3_rotate(mesh.vertices item vi, rx, ry, rz)
+            wv becomes [(rv item 0) + px, (rv item 1) + py, (rv item 2) + pz]
+            cv becomes _vec3_rotate([(wv item 0) - cam_x, (wv item 1) - cam_y, (wv item 2) - cam_z], crx, cry, crz)
+            put cv into transformed
+            put mine.project(cv) into projected
+            vi becomes vi + 1
+        finish
+
+        make lnorm becomes _vec3_norm(light_dir)
+        make f_count becomes __size(mesh.faces)
+        make fi becomes 0
+        make face becomes empty
+        make i0 becomes 0
+        make i1 becomes 0
+        make i2 becomes 0
+        make v0 becomes empty
+        make v1 becomes empty
+        make v2 becomes empty
+        make nvec becomes empty
+        make diff becomes 0
+        make spec becomes 0
+        make half_vec becomes empty
+        make view_dir becomes empty
+        make center_v becomes empty
+        make r_col becomes 0
+        make g_col becomes 0
+        make b_col becomes 0
+
+        during fi below f_count
+            face becomes mesh.faces item fi
+            i0 becomes face item 0
+            i1 becomes face item 1
+            i2 becomes face item 2
+            v0 becomes transformed item i0
+            v1 becomes transformed item i1
+            v2 becomes transformed item i2
+
+            when (v0 item 2) above 0.25 and (v1 item 2) above 0.25 and (v2 item 2) above 0.25
+                nvec becomes _vec3_norm(_vec3_cross(_vec3_sub(v1, v0), _vec3_sub(v2, v0)))
+                diff becomes _vec3_dot(nvec, lnorm)
+                when diff below 0
+                    diff becomes 0 - diff
+                finish
+                center_v becomes [((v0 item 0) + (v1 item 0) + (v2 item 0)) / 3, ((v0 item 1) + (v1 item 1) + (v2 item 1)) / 3, ((v0 item 2) + (v1 item 2) + (v2 item 2)) / 3]
+                view_dir becomes _vec3_norm([0 - (center_v item 0), 0 - (center_v item 1), 0 - (center_v item 2)])
+                half_vec becomes _vec3_norm([(lnorm item 0) + (view_dir item 0), (lnorm item 1) + (view_dir item 1), (lnorm item 2) + (view_dir item 2)])
+                spec becomes _vec3_dot(nvec, half_vec)
+                when spec below 0
+                    spec becomes 0
+                finish
+                spec becomes __math_pow(spec, spec_power) * spec_strength
+
+                r_col becomes ((face item 3) * (0.22 + (0.78 * diff))) + (255 * spec)
+                g_col becomes ((face item 4) * (0.22 + (0.78 * diff))) + (255 * spec)
+                b_col becomes ((face item 5) * (0.22 + (0.78 * diff))) + (255 * spec)
+
+                mine.draw_triangle_3d(projected item i0, projected item i1, projected item i2, r_col, g_col, b_col)
+            finish
+            fi becomes fi + 1
+        finish
+    finish
+
+    task draw_particle_3d needs wx, wy, wz, radius_world, r, g, b, cam_pos, cam_rot
+        make cv becomes _vec3_rotate([wx - (cam_pos item 0), wy - (cam_pos item 1), wz - (cam_pos item 2)], cam_rot item 0, cam_rot item 1, cam_rot item 2)
+        make pz becomes cv item 2
+        when pz below 0.3
+            send empty
+        finish
+        make p becomes mine.project(cv)
+        make cx becomes p item 0
+        make cy becomes p item 1
+        make pr becomes (radius_world * mine.fov) / pz
+        when pr below 1
+            pr becomes 1
+        finish
+        make r2 becomes pr * pr
+        make x0 becomes __math_floor(cx - pr)
+        make y0 becomes __math_floor(cy - pr)
+        make x1 becomes __math_ceil(cx + pr)
+        make y1 becomes __math_ceil(cy + pr)
+        when x0 below 0
+            x0 becomes 0
+        finish
+        when y0 below 0
+            y0 becomes 0
+        finish
+        when x1 above (mine.width - 1)
+            x1 becomes mine.width - 1
+        finish
+        when y1 above (mine.height - 1)
+            y1 becomes mine.height - 1
+        finish
+        make y becomes y0
+        make x becomes 0
+        make dx becomes 0
+        make dy becomes 0
+        make z_idx becomes 0
+        make c_idx becomes 0
+        during y below (y1 + 1)
+            dy becomes y - cy
+            x becomes x0
+            during x below (x1 + 1)
+                dx becomes x - cx
+                when ((dx * dx) + (dy * dy)) below (r2 + 0.5)
+                    z_idx becomes (y * mine.width) + x
+                    when pz below __buffer_get_f64(mine.zbuf, z_idx)
+                        __buffer_set_f64(mine.zbuf, z_idx, pz)
+                        c_idx becomes z_idx * 3
+                        __buffer_set_u8(mine.fb.data, c_idx, _clamp_u8(r))
+                        __buffer_set_u8(mine.fb.data, c_idx + 1, _clamp_u8(g))
+                        __buffer_set_u8(mine.fb.data, c_idx + 2, _clamp_u8(b))
+                    finish
+                finish
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+    finish
+
+    task apply_depth_fog needs fog_r, fog_g, fog_b, fog_start, fog_end
+        make total becomes mine.width * mine.height
+        make span becomes fog_end - fog_start
+        when span below 0.01
+            span becomes 0.01
+        finish
+        make i becomes 0
+        make z becomes 0
+        make f becomes 0
+        make inv becomes 0
+        make idx becomes 0
+        during i below total
+            z becomes __buffer_get_f64(mine.zbuf, i)
+            when z below 999999.0 and z above fog_start
+                f becomes (z - fog_start) / span
+                when f above 1
+                    f becomes 1
+                finish
+                inv becomes 1 - f
+                idx becomes i * 3
+                __buffer_set_u8(mine.fb.data, idx, _clamp_u8((__buffer_get_u8(mine.fb.data, idx) * inv) + (fog_r * f)))
+                __buffer_set_u8(mine.fb.data, idx + 1, _clamp_u8((__buffer_get_u8(mine.fb.data, idx + 1) * inv) + (fog_g * f)))
+                __buffer_set_u8(mine.fb.data, idx + 2, _clamp_u8((__buffer_get_u8(mine.fb.data, idx + 2) * inv) + (fog_b * f)))
+            finish
+            i becomes i + 1
+        finish
+    finish
+finish
+
+note === Procedural Advanced 3D Meshes & Bloom VFX ===
+
+task mesh_sphere needs radius, rings, sectors
+    make verts becomes []
+    make faces becomes []
+    make pi becomes 3.14159265
+    make r_idx becomes 0
+    make s_idx becomes 0
+    make phi becomes 0
+    make theta becomes 0
+    make vx becomes 0
+    make vy becomes 0
+    make vz becomes 0
+    during r_idx below (rings + 1)
+        phi becomes (pi * r_idx) / rings
+        s_idx becomes 0
+        during s_idx below (sectors + 1)
+            theta becomes (2 * pi * s_idx) / sectors
+            vx becomes radius * __math_sin(phi) * __math_cos(theta)
+            vy becomes radius * __math_cos(phi)
+            vz becomes radius * __math_sin(phi) * __math_sin(theta)
+            put [vx, vy, vz] into verts
+            s_idx becomes s_idx + 1
+        finish
+        r_idx becomes r_idx + 1
+    finish
+
+    make stride becomes sectors + 1
+    make p0 becomes 0
+    make p1 becomes 0
+    make p2 becomes 0
+    make p3 becomes 0
+    make cr becomes 0
+    make cg becomes 0
+    make cb becomes 0
+    r_idx becomes 0
+    during r_idx below rings
+        s_idx becomes 0
+        during s_idx below sectors
+            p0 becomes (r_idx * stride) + s_idx
+            p1 becomes p0 + stride
+            p2 becomes p1 + 1
+            p3 becomes p0 + 1
+            cr becomes 60 + ((r_idx * 180) / rings)
+            cg becomes 140 + ((s_idx * 100) / sectors)
+            cb becomes 255 - ((r_idx * 140) / rings)
+            put [p0, p1, p2, cr, cg, cb] into faces
+            put [p0, p2, p3, cr, cg, cb] into faces
+            s_idx becomes s_idx + 1
+        finish
+        r_idx becomes r_idx + 1
+    finish
+    send Mesh3D(verts, faces)
+finish
+
+task mesh_torus needs major_r, minor_r, segs, sides
+    make verts becomes []
+    make faces becomes []
+    make two_pi becomes 6.2831853
+    make i becomes 0
+    make j becomes 0
+    make u becomes 0
+    make v becomes 0
+    make ring_r becomes 0
+    make vx becomes 0
+    make vy becomes 0
+    make vz becomes 0
+    during i below segs
+        u becomes (two_pi * i) / segs
+        j becomes 0
+        during j below sides
+            v becomes (two_pi * j) / sides
+            ring_r becomes major_r + (minor_r * __math_cos(v))
+            vx becomes ring_r * __math_cos(u)
+            vy becomes minor_r * __math_sin(v)
+            vz becomes ring_r * __math_sin(u)
+            put [vx, vy, vz] into verts
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+
+    make ni becomes 0
+    make nj becomes 0
+    make a becomes 0
+    make b becomes 0
+    make c becomes 0
+    make d becomes 0
+    make cr becomes 0
+    make cg becomes 0
+    make cb becomes 0
+    i becomes 0
+    during i below segs
+        ni becomes (i + 1) % segs
+        j becomes 0
+        during j below sides
+            nj becomes (j + 1) % sides
+            a becomes (i * sides) + j
+            b becomes (ni * sides) + j
+            c becomes (ni * sides) + nj
+            d becomes (i * sides) + nj
+            cr becomes 180 + (__math_sin((two_pi * i) / segs) * 70)
+            cg becomes 90 + (__math_cos((two_pi * j) / sides) * 70)
+            cb becomes 230
+            put [a, b, c, cr, cg, cb] into faces
+            put [a, c, d, cr, cg, cb] into faces
+            j becomes j + 1
+        finish
+        i becomes i + 1
+    finish
+    send Mesh3D(verts, faces)
+finish
+
+task mesh_terrain needs grid_n, cell_sz, wave_amp, phase
+    make verts becomes []
+    make faces becomes []
+    make half becomes (grid_n * cell_sz) / 2
+    make r becomes 0
+    make c becomes 0
+    make wx becomes 0
+    make wz becomes 0
+    make wy becomes 0
+    during r below (grid_n + 1)
+        c becomes 0
+        during c below (grid_n + 1)
+            wx becomes (c * cell_sz) - half
+            wz becomes (r * cell_sz) - half
+            wy becomes (__math_sin((wx * 1.3) + phase) + __math_cos((wz * 1.3) - phase)) * wave_amp
+            put [wx, wy, wz] into verts
+            c becomes c + 1
+        finish
+        r becomes r + 1
+    finish
+
+    make stride becomes grid_n + 1
+    make p0 becomes 0
+    make p1 becomes 0
+    make p2 becomes 0
+    make p3 becomes 0
+    make alt becomes 0
+    r becomes 0
+    during r below grid_n
+        c becomes 0
+        during c below grid_n
+            p0 becomes (r * stride) + c
+            p1 becomes p0 + stride
+            p2 becomes p1 + 1
+            p3 becomes p0 + 1
+            alt becomes (r + c) % 2
+            when alt same_as 0
+                put [p0, p1, p2, 30, 180, 220] into faces
+                put [p0, p2, p3, 30, 180, 220] into faces
+            otherwise
+                put [p0, p1, p2, 60, 120, 240] into faces
+                put [p0, p2, p3, 60, 120, 240] into faces
+            finish
+            c becomes c + 1
+        finish
+        r becomes r + 1
+    finish
+    send Mesh3D(verts, faces)
+finish
+
+task fx_bloom needs frame, threshold, intensity
+    make src becomes frame.clone()
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 1
+    make x becomes 1
+    make idx becomes 0
+    make r becomes 0
+    make g becomes 0
+    make b becomes 0
+    make luma becomes 0
+    make nidx becomes 0
+    make add_r becomes 0
+    make add_g becomes 0
+    make add_b becomes 0
+    during y below (h - 1)
+        x becomes 1
+        during x below (w - 1)
+            idx becomes ((y * w) + x) * 3
+            r becomes __buffer_get_u8(src.data, idx)
+            g becomes __buffer_get_u8(src.data, idx + 1)
+            b becomes __buffer_get_u8(src.data, idx + 2)
+            luma becomes (r + g + b) / 3
+            when luma above threshold
+                add_r becomes r * intensity
+                add_g becomes g * intensity
+                add_b becomes b * intensity
+                nidx becomes ((y * w) + (x - 1)) * 3
+                __buffer_set_u8(frame.data, nidx, _clamp_u8(__buffer_get_u8(frame.data, nidx) + add_r))
+                __buffer_set_u8(frame.data, nidx + 1, _clamp_u8(__buffer_get_u8(frame.data, nidx + 1) + add_g))
+                __buffer_set_u8(frame.data, nidx + 2, _clamp_u8(__buffer_get_u8(frame.data, nidx + 2) + add_b))
+                nidx becomes ((y * w) + (x + 1)) * 3
+                __buffer_set_u8(frame.data, nidx, _clamp_u8(__buffer_get_u8(frame.data, nidx) + add_r))
+                __buffer_set_u8(frame.data, nidx + 1, _clamp_u8(__buffer_get_u8(frame.data, nidx + 1) + add_g))
+                __buffer_set_u8(frame.data, nidx + 2, _clamp_u8(__buffer_get_u8(frame.data, nidx + 2) + add_b))
+                nidx becomes (((y - 1) * w) + x) * 3
+                __buffer_set_u8(frame.data, nidx, _clamp_u8(__buffer_get_u8(frame.data, nidx) + add_r))
+                __buffer_set_u8(frame.data, nidx + 1, _clamp_u8(__buffer_get_u8(frame.data, nidx + 1) + add_g))
+                __buffer_set_u8(frame.data, nidx + 2, _clamp_u8(__buffer_get_u8(frame.data, nidx + 2) + add_b))
+                nidx becomes (((y + 1) * w) + x) * 3
+                __buffer_set_u8(frame.data, nidx, _clamp_u8(__buffer_get_u8(frame.data, nidx) + add_r))
+                __buffer_set_u8(frame.data, nidx + 1, _clamp_u8(__buffer_get_u8(frame.data, nidx + 1) + add_g))
+                __buffer_set_u8(frame.data, nidx + 2, _clamp_u8(__buffer_get_u8(frame.data, nidx + 2) + add_b))
+            finish
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+note === FFmpeg-Style Video & Audio Filters ===
+
+task resize_frame needs frame, new_w, new_h
+    make out becomes FrameBuffer(new_w, new_h)
+    make sw becomes frame.width
+    make sh becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make sx becomes 0
+    make sy becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below new_h
+        sy becomes __math_floor((y * sh) / new_h)
+        x becomes 0
+        during x below new_w
+            sx becomes __math_floor((x * sw) / new_w)
+            sidx becomes ((sy * sw) + sx) * 3
+            didx becomes ((y * new_w) + x) * 3
+            __buffer_set_u8(out.data, didx, __buffer_get_u8(frame.data, sidx))
+            __buffer_set_u8(out.data, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
+            __buffer_set_u8(out.data, didx + 2, __buffer_get_u8(frame.data, sidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send out
+finish
+
+task crop_frame needs frame, cx, cy, cw, ch
+    make out becomes FrameBuffer(cw, ch)
+    make y becomes 0
+    make x becomes 0
+    make sx becomes 0
+    make sy becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below ch
+        sy becomes cy + y
+        when sy above -1 and sy below frame.height
+            x becomes 0
+            during x below cw
+                sx becomes cx + x
+                when sx above -1 and sx below frame.width
+                    sidx becomes ((sy * frame.width) + sx) * 3
+                    didx becomes ((y * cw) + x) * 3
+                    __buffer_set_u8(out.data, didx, __buffer_get_u8(frame.data, sidx))
+                    __buffer_set_u8(out.data, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
+                    __buffer_set_u8(out.data, didx + 2, __buffer_get_u8(frame.data, sidx + 2))
+                finish
+                x becomes x + 1
+            finish
+        finish
+        y becomes y + 1
+    finish
+    send out
+finish
+
+task flip_h needs frame
+    make out becomes FrameBuffer(frame.width, frame.height)
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below h
+        x becomes 0
+        during x below w
+            sidx becomes ((y * w) + (w - 1 - x)) * 3
+            didx becomes ((y * w) + x) * 3
+            __buffer_set_u8(out.data, didx, __buffer_get_u8(frame.data, sidx))
+            __buffer_set_u8(out.data, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
+            __buffer_set_u8(out.data, didx + 2, __buffer_get_u8(frame.data, sidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send out
+finish
+
+task flip_v needs frame
+    make out becomes FrameBuffer(frame.width, frame.height)
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 0
+    make x becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below h
+        x becomes 0
+        during x below w
+            sidx becomes (((h - 1 - y) * w) + x) * 3
+            didx becomes ((y * w) + x) * 3
+            __buffer_set_u8(out.data, didx, __buffer_get_u8(frame.data, sidx))
+            __buffer_set_u8(out.data, didx + 1, __buffer_get_u8(frame.data, sidx + 1))
+            __buffer_set_u8(out.data, didx + 2, __buffer_get_u8(frame.data, sidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send out
+finish
+
+task trim_frames needs frames, start_idx, end_idx
+    make n becomes __size(frames)
+    make s becomes start_idx
+    make e becomes end_idx
+    when s below 0
+        s becomes 0
+    finish
+    when e above n
+        e becomes n
+    finish
+    make out becomes []
+    make i becomes s
+    during i below e
+        put (frames item i) into out
+        i becomes i + 1
+    finish
+    send out
+finish
+
+task reverse_frames needs frames
+    make n becomes __size(frames)
+    make out becomes []
+    make i becomes n - 1
+    during i above -1
+        put (frames item i) into out
+        i becomes i - 1
+    finish
+    send out
+finish
+
+task concat_frames needs frame_lists
+    make out becomes []
+    repeat each flist in frame_lists
+        repeat each f in flist
+            put f into out
+        finish
+    finish
+    send out
+finish
+
+task synth_square needs freq, duration_sec, sample_rate, amp
+    make count becomes __math_floor(duration_sec * sample_rate)
+    make samples becomes []
+    make i becomes 0
+    make two_pi becomes 6.28318530718
+    make s becomes 0
+    during i below count
+        s becomes __math_sin(two_pi * freq * (i / sample_rate))
+        when s above 0
+            put amp into samples
+        otherwise
+            put (0 - amp) into samples
+        finish
+        i becomes i + 1
+    finish
+    send samples
+finish
+
+task audio_mix needs tracks
+    make max_len becomes 0
+    repeat each tr in tracks
+        when __size(tr) above max_len
+            max_len becomes __size(tr)
+        finish
+    finish
+    make out becomes []
+    make i becomes 0
+    make sum becomes 0
+    make tlen becomes 0
+    during i below max_len
+        sum becomes 0
+        repeat each tr in tracks
+            tlen becomes __size(tr)
+            when i below tlen
+                sum becomes sum + (tr item i)
+            finish
+        finish
+        when sum above 1
+            sum becomes 1
+        finish
+        when sum below -1
+            sum becomes -1
+        finish
+        put sum into out
+        i becomes i + 1
+    finish
+    send out
+finish
+
+task audio_echo needs samples, delay_samples, decay
+    make n becomes __size(samples)
+    make out becomes []
+    make i becomes 0
+    make val becomes 0
+    during i below n
+        val becomes samples item i
+        when i above delay_samples
+            val becomes val + ((out item (i - delay_samples)) * decay)
+        finish
+        when val above 1
+            val becomes 1
+        finish
+        when val below -1
+            val becomes -1
+        finish
+        put val into out
+        i becomes i + 1
+    finish
+    send out
+finish
+
+note === PNG Image Encoder (Pure VSS: IHDR + Uncompressed DEFLATE IDAT + CRC32 + Adler32) ===
+
+task _write_u32_be needs buf, offset, val
+    make v becomes __math_floor(val)
+    __buffer_set_u8(buf, offset, __math_floor(v / 16777216) % 256)
+    __buffer_set_u8(buf, offset + 1, __math_floor(v / 65536) % 256)
+    __buffer_set_u8(buf, offset + 2, __math_floor(v / 256) % 256)
+    __buffer_set_u8(buf, offset + 3, v % 256)
+finish
+
+task _crc32_buf needs buf, start, len
+    send __crc32(buf, start, len)
+finish
+
+task encode_png needs frame, out_path
+    make w becomes frame.width
+    make h becomes frame.height
+    make raw_row becomes 1 + (w * 3)
+    make raw_len becomes raw_row * h
+    note Split into <= 65535-byte uncompressed DEFLATE blocks (here 1 block if raw_len <= 65535)
+    make max_blk becomes 65535
+    make num_blocks becomes __math_ceil(raw_len / max_blk)
+    when num_blocks below 1
+        num_blocks becomes 1
+    finish
+    make zlib_len becomes 2 + (num_blocks * 5) + raw_len + 4
+    make total_len becomes 8 + (12 + 13) + (12 + zlib_len) + 12
+    make buf becomes __buffer_alloc(total_len)
+
+    note PNG signature
+    __buffer_set_u8(buf, 0, 137)
+    __buffer_set_u8(buf, 1, 80)
+    __buffer_set_u8(buf, 2, 78)
+    __buffer_set_u8(buf, 3, 71)
+    __buffer_set_u8(buf, 4, 13)
+    __buffer_set_u8(buf, 5, 10)
+    __buffer_set_u8(buf, 6, 26)
+    __buffer_set_u8(buf, 7, 10)
+
+    note IHDR chunk at offset 8
+    _write_u32_be(buf, 8, 13)
+    _write_fourcc(buf, 12, 73, 72, 68, 82)
+    _write_u32_be(buf, 16, w)
+    _write_u32_be(buf, 20, h)
+    __buffer_set_u8(buf, 24, 8)
+    __buffer_set_u8(buf, 25, 2)
+    __buffer_set_u8(buf, 26, 0)
+    __buffer_set_u8(buf, 27, 0)
+    __buffer_set_u8(buf, 28, 0)
+    _write_u32_be(buf, 29, _crc32_buf(buf, 12, 17))
+
+    note Build raw scanline buffer first to compute Adler-32 cleanly
+    make raw becomes __buffer_alloc(raw_len)
+    make y becomes 0
+    make x becomes 0
+    make sidx becomes 0
+    make ridx becomes 0
+    make a1 becomes 1
+    make a2 becomes 0
+    during y below h
+        ridx becomes y * raw_row
+        __buffer_set_u8(raw, ridx, 0)
+        x becomes 0
+        during x below w
+            sidx becomes ((y * w) + x) * 3
+            __buffer_set_u8(raw, ridx + 1 + (x * 3), __buffer_get_u8(frame.data, sidx))
+            __buffer_set_u8(raw, ridx + 2 + (x * 3), __buffer_get_u8(frame.data, sidx + 1))
+            __buffer_set_u8(raw, ridx + 3 + (x * 3), __buffer_get_u8(frame.data, sidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+
+    make ai becomes 0
+    during ai below raw_len
+        a1 becomes (a1 + __buffer_get_u8(raw, ai)) % 65521
+        a2 becomes (a2 + a1) % 65521
+        ai becomes ai + 1
+    finish
+    make adler becomes (a2 * 65536) + a1
+
+    note IDAT chunk at offset 33
+    make idat_off becomes 33
+    _write_u32_be(buf, idat_off, zlib_len)
+    _write_fourcc(buf, idat_off + 4, 73, 68, 65, 84)
+    make zoff becomes idat_off + 8
+    __buffer_set_u8(buf, zoff, 120)
+    __buffer_set_u8(buf, zoff + 1, 1)
+    zoff becomes zoff + 2
+
+    make rem becomes raw_len
+    make rpos becomes 0
+    make blk_len becomes 0
+    make bfinal becomes 0
+    make bi becomes 0
+    during rem above 0
+        blk_len becomes rem
+        when blk_len above max_blk
+            blk_len becomes max_blk
+        finish
+        bfinal becomes 0
+        when blk_len same_as rem
+            bfinal becomes 1
+        finish
+        __buffer_set_u8(buf, zoff, bfinal)
+        _write_u16_le(buf, zoff + 1, blk_len)
+        _write_u16_le(buf, zoff + 3, 65535 - blk_len)
+        zoff becomes zoff + 5
+        bi becomes 0
+        during bi below blk_len
+            __buffer_set_u8(buf, zoff + bi, __buffer_get_u8(raw, rpos + bi))
+            bi becomes bi + 1
+        finish
+        zoff becomes zoff + blk_len
+        rpos becomes rpos + blk_len
+        rem becomes rem - blk_len
+    finish
+    _write_u32_be(buf, zoff, adler)
+    _write_u32_be(buf, idat_off + 8 + zlib_len, _crc32_buf(buf, idat_off + 4, 4 + zlib_len))
+
+    note IEND chunk
+    make iend_off becomes idat_off + 12 + zlib_len
+    _write_u32_be(buf, iend_off, 0)
+    _write_fourcc(buf, iend_off + 4, 73, 69, 78, 68)
+    _write_u32_be(buf, iend_off + 8, _crc32_buf(buf, iend_off + 4, 4))
+
+    __write_bytes(buf, out_path)
+    send total_len
+finish
+
+note === Animated GIF89a Encoder (6x6x6 Web Palette + Uncompressed LZW Blocks) ===
+
+task encode_gif needs frames, delay_cs, out_path
+    make num_frames becomes __size(frames)
+    when num_frames same_as 0
+        raise "encode_gif requires at least 1 frame"
+    finish
+    make first becomes frames item 0
+    make w becomes first.width
+    make h becomes first.height
+    make npix becomes w * h
+
+    note Each pixel emitted as 9-bit code (8-bit clear=256 every 120 pixels + pixel + end=257)
+    note Precompute total size generously and copy exact bytes at the end
+    make bytes_per_frame becomes 30 + (npix * 2)
+    make max_size becomes 16 + 768 + (num_frames * bytes_per_frame) + 64
+    make buf becomes __buffer_alloc(max_size)
+    make pos becomes 0
+
+    note GIF89a header + Logical Screen Descriptor
+    _write_fourcc(buf, 0, 71, 73, 70, 56)
+    __buffer_set_u8(buf, 4, 57)
+    __buffer_set_u8(buf, 5, 97)
+    _write_u16_le(buf, 6, w)
+    _write_u16_le(buf, 8, h)
+    __buffer_set_u8(buf, 10, 247)
+    __buffer_set_u8(buf, 11, 0)
+    __buffer_set_u8(buf, 12, 0)
+    pos becomes 13
+
+    note 256-entry Global Color Table (6x6x6 RGB cube in 0..215, zero-padded 216..255)
+    make r6 becomes 0
+    make g6 becomes 0
+    make b6 becomes 0
+    during r6 below 6
+        g6 becomes 0
+        during g6 below 6
+            b6 becomes 0
+            during b6 below 6
+                __buffer_set_u8(buf, pos, r6 * 51)
+                __buffer_set_u8(buf, pos + 1, g6 * 51)
+                __buffer_set_u8(buf, pos + 2, b6 * 51)
+                pos becomes pos + 3
+                b6 becomes b6 + 1
+            finish
+            g6 becomes g6 + 1
+        finish
+        r6 becomes r6 + 1
+    finish
+    pos becomes 13 + 768
+
+    note Netscape 2.0 loop extension
+    __buffer_set_u8(buf, pos, 33)
+    __buffer_set_u8(buf, pos + 1, 255)
+    __buffer_set_u8(buf, pos + 2, 11)
+    _write_fourcc(buf, pos + 3, 78, 69, 84, 83)
+    _write_fourcc(buf, pos + 7, 67, 65, 80, 69)
+    __buffer_set_u8(buf, pos + 11, 50)
+    __buffer_set_u8(buf, pos + 12, 46)
+    __buffer_set_u8(buf, pos + 13, 48)
+    __buffer_set_u8(buf, pos + 14, 3)
+    __buffer_set_u8(buf, pos + 15, 1)
+    _write_u16_le(buf, pos + 16, 0)
+    __buffer_set_u8(buf, pos + 18, 0)
+    pos becomes pos + 19
+
+    make fi becomes 0
+    make cf becomes empty
+    make bit_buf becomes 0
+    make bit_cnt becomes 0
+    make sub becomes __buffer_alloc(260)
+    make sub_len becomes 0
+    make pi becomes 0
+    make pidx becomes 0
+    make rr becomes 0
+    make gg becomes 0
+    make bb becomes 0
+    make cidx becomes 0
+    make code becomes 0
+    make k becomes 0
+
+    during fi below num_frames
+        cf becomes frames item fi
+
+        note Graphic Control Extension
+        __buffer_set_u8(buf, pos, 33)
+        __buffer_set_u8(buf, pos + 1, 249)
+        __buffer_set_u8(buf, pos + 2, 4)
+        __buffer_set_u8(buf, pos + 3, 4)
+        _write_u16_le(buf, pos + 4, delay_cs)
+        __buffer_set_u8(buf, pos + 6, 0)
+        __buffer_set_u8(buf, pos + 7, 0)
+        pos becomes pos + 8
+
+        note Image Descriptor
+        __buffer_set_u8(buf, pos, 44)
+        _write_u16_le(buf, pos + 1, 0)
+        _write_u16_le(buf, pos + 3, 0)
+        _write_u16_le(buf, pos + 5, w)
+        _write_u16_le(buf, pos + 7, h)
+        __buffer_set_u8(buf, pos + 9, 0)
+        pos becomes pos + 10
+
+        note LZW minimum code size = 8 (9-bit codes)
+        __buffer_set_u8(buf, pos, 8)
+        pos becomes pos + 1
+
+        bit_buf becomes 0
+        bit_cnt becomes 0
+        sub_len becomes 0
+
+        note Emit initial CLEAR code (256)
+        bit_buf becomes bit_buf + (256 * __math_pow(2, bit_cnt))
+        bit_cnt becomes bit_cnt + 9
+        during bit_cnt above 7
+            __buffer_set_u8(sub, sub_len, bit_buf % 256)
+            sub_len becomes sub_len + 1
+            bit_buf becomes __math_floor(bit_buf / 256)
+            bit_cnt becomes bit_cnt - 8
+        finish
+
+        pi becomes 0
+        during pi below npix
+            pidx becomes pi * 3
+            rr becomes __math_floor((__buffer_get_u8(cf.data, pidx) + 25) / 51)
+            gg becomes __math_floor((__buffer_get_u8(cf.data, pidx + 1) + 25) / 51)
+            bb becomes __math_floor((__buffer_get_u8(cf.data, pidx + 2) + 25) / 51)
+            when rr above 5
+                rr becomes 5
+            finish
+            when gg above 5
+                gg becomes 5
+            finish
+            when bb above 5
+                bb becomes 5
+            finish
+            cidx becomes (rr * 36) + (gg * 6) + bb
+
+            bit_buf becomes bit_buf + (cidx * __math_pow(2, bit_cnt))
+            bit_cnt becomes bit_cnt + 9
+            during bit_cnt above 7
+                __buffer_set_u8(sub, sub_len, bit_buf % 256)
+                sub_len becomes sub_len + 1
+                bit_buf becomes __math_floor(bit_buf / 256)
+                bit_cnt becomes bit_cnt - 8
+                when sub_len same_as 254
+                    __buffer_set_u8(buf, pos, 254)
+                    k becomes 0
+                    during k below 254
+                        __buffer_set_u8(buf, pos + 1 + k, __buffer_get_u8(sub, k))
+                        k becomes k + 1
+                    finish
+                    pos becomes pos + 255
+                    sub_len becomes 0
+                finish
+            finish
+
+            when ((pi + 1) % 200) same_as 0
+                bit_buf becomes bit_buf + (256 * __math_pow(2, bit_cnt))
+                bit_cnt becomes bit_cnt + 9
+                during bit_cnt above 7
+                    __buffer_set_u8(sub, sub_len, bit_buf % 256)
+                    sub_len becomes sub_len + 1
+                    bit_buf becomes __math_floor(bit_buf / 256)
+                    bit_cnt becomes bit_cnt - 8
+                    when sub_len same_as 254
+                        __buffer_set_u8(buf, pos, 254)
+                        k becomes 0
+                        during k below 254
+                            __buffer_set_u8(buf, pos + 1 + k, __buffer_get_u8(sub, k))
+                            k becomes k + 1
+                        finish
+                        pos becomes pos + 255
+                        sub_len becomes 0
+                    finish
+                finish
+            finish
+            pi becomes pi + 1
+        finish
+
+        note Emit EOI code (257) and flush bits
+        bit_buf becomes bit_buf + (257 * __math_pow(2, bit_cnt))
+        bit_cnt becomes bit_cnt + 9
+        during bit_cnt above 0
+            __buffer_set_u8(sub, sub_len, bit_buf % 256)
+            sub_len becomes sub_len + 1
+            bit_buf becomes __math_floor(bit_buf / 256)
+            bit_cnt becomes bit_cnt - 8
+            when sub_len same_as 254
+                __buffer_set_u8(buf, pos, 254)
+                k becomes 0
+                during k below 254
+                    __buffer_set_u8(buf, pos + 1 + k, __buffer_get_u8(sub, k))
+                    k becomes k + 1
+                finish
+                pos becomes pos + 255
+                sub_len becomes 0
+            finish
+        finish
+        when sub_len above 0
+            __buffer_set_u8(buf, pos, sub_len)
+            k becomes 0
+            during k below sub_len
+                __buffer_set_u8(buf, pos + 1 + k, __buffer_get_u8(sub, k))
+                k becomes k + 1
+            finish
+            pos becomes pos + 1 + sub_len
+        finish
+        __buffer_set_u8(buf, pos, 0)
+        pos becomes pos + 1
+
+        fi becomes fi + 1
+    finish
+
+    __buffer_set_u8(buf, pos, 59)
+    pos becomes pos + 1
+
+    make final_buf becomes __buffer_slice(buf, 0, pos)
+    __write_bytes(final_buf, out_path)
+    send pos
+finish
+
+note === Muxed Audio+Video AVI Encoder (00dc Video + 01wb PCM Audio) & AVI Demuxer ===
+
+task encode_avi_muxed needs frames, samples, sample_rate, fps, out_path
+    make num_frames becomes __size(frames)
+    when num_frames same_as 0
+        raise "encode_avi_muxed requires at least 1 frame"
+    finish
+    make first becomes frames item 0
+    make w becomes first.width
+    make h becomes first.height
+    make row_pad becomes (4 - ((w * 3) % 4)) % 4
+    make stride becomes (w * 3) + row_pad
+    make frame_bytes becomes stride * h
+    make vchunk_total becomes 8 + frame_bytes
+
+    make spf becomes __math_floor(sample_rate / fps)
+    make achunk_bytes becomes spf * 2
+    make achunk_total becomes 8 + achunk_bytes
+    make total_samples becomes __size(samples)
+
+    make movi_payload becomes 4 + (num_frames * (vchunk_total + achunk_total))
+    make idx_bytes becomes num_frames * 2 * 16
+    make strl_vid_size becomes 116
+    make strl_aud_size becomes 94
+    make hdrl_size becomes 4 + 64 + (8 + strl_vid_size) + (8 + strl_aud_size)
+    make riff_size becomes 4 + (8 + hdrl_size) + (8 + movi_payload) + (8 + idx_bytes)
+    make total_size becomes 8 + riff_size
+    make buf becomes __buffer_alloc(total_size)
+
+    _write_fourcc(buf, 0, 82, 73, 70, 70)
+    _write_u32_le(buf, 4, riff_size)
+    _write_fourcc(buf, 8, 65, 86, 73, 32)
+
+    _write_fourcc(buf, 12, 76, 73, 83, 84)
+    _write_u32_le(buf, 16, hdrl_size)
+    _write_fourcc(buf, 20, 104, 100, 114, 108)
+
+    _write_fourcc(buf, 24, 97, 118, 105, 104)
+    _write_u32_le(buf, 28, 56)
+    _write_u32_le(buf, 32, __math_floor(1000000 / fps))
+    _write_u32_le(buf, 36, (frame_bytes * fps) + (sample_rate * 2))
+    _write_u32_le(buf, 44, 16)
+    _write_u32_le(buf, 48, num_frames)
+    _write_u32_le(buf, 56, 2)
+    _write_u32_le(buf, 60, frame_bytes)
+    _write_u32_le(buf, 64, w)
+    _write_u32_le(buf, 68, h)
+
+    note Video stream LIST strl (offset 88..211)
+    _write_fourcc(buf, 88, 76, 73, 83, 84)
+    _write_u32_le(buf, 92, 116)
+    _write_fourcc(buf, 96, 115, 116, 114, 108)
+    _write_fourcc(buf, 100, 115, 116, 114, 104)
+    _write_u32_le(buf, 104, 56)
+    _write_fourcc(buf, 108, 118, 105, 100, 115)
+    _write_fourcc(buf, 112, 68, 73, 66, 32)
+    _write_u32_le(buf, 128, 1)
+    _write_u32_le(buf, 132, fps)
+    _write_u32_le(buf, 140, num_frames)
+    _write_u32_le(buf, 144, frame_bytes)
+    _write_u16_le(buf, 160, w)
+    _write_u16_le(buf, 162, h)
+    _write_fourcc(buf, 164, 115, 116, 114, 102)
+    _write_u32_le(buf, 168, 40)
+    _write_u32_le(buf, 172, 40)
+    _write_u32_le(buf, 176, w)
+    _write_u32_le(buf, 180, h)
+    _write_u16_le(buf, 184, 1)
+    _write_u16_le(buf, 186, 24)
+    _write_u32_le(buf, 192, frame_bytes)
+
+    note Audio stream LIST strl (offset 212..305)
+    _write_fourcc(buf, 212, 76, 73, 83, 84)
+    _write_u32_le(buf, 216, 86)
+    _write_fourcc(buf, 220, 115, 116, 114, 108)
+    _write_fourcc(buf, 224, 115, 116, 114, 104)
+    _write_u32_le(buf, 228, 56)
+    _write_fourcc(buf, 232, 97, 117, 100, 115)
+    _write_u32_le(buf, 252, 1)
+    _write_u32_le(buf, 256, sample_rate)
+    _write_u32_le(buf, 264, num_frames * spf)
+    _write_u32_le(buf, 268, achunk_bytes)
+    _write_u32_le(buf, 276, 2)
+    _write_fourcc(buf, 288, 115, 116, 114, 102)
+    _write_u32_le(buf, 292, 18)
+    _write_u16_le(buf, 296, 1)
+    _write_u16_le(buf, 298, 1)
+    _write_u32_le(buf, 300, sample_rate)
+    _write_u32_le(buf, 304, sample_rate * 2)
+    _write_u16_le(buf, 308, 2)
+    _write_u16_le(buf, 310, 16)
+    _write_u16_le(buf, 312, 0)
+
+    note LIST movi at offset 306? Wait: 212 + 8 + 86 = 306, but 288 + 8 + 18 = 314! Let us place movi at 314
+    make movi_off becomes 314
+    _write_u32_le(buf, 216, 94)
+    _write_u32_le(buf, 16, hdrl_size)
+    _write_fourcc(buf, movi_off, 76, 73, 83, 84)
+    _write_u32_le(buf, movi_off + 4, movi_payload)
+    _write_fourcc(buf, movi_off + 8, 109, 111, 118, 105)
+
+    make cur_off becomes movi_off + 12
+    make movi_list_start becomes movi_off + 8
+    make idx_base becomes cur_off + (num_frames * (vchunk_total + achunk_total)) + 8
+    make f_idx becomes 0
+    make cur_frame becomes empty
+    make y becomes 0
+    make x becomes 0
+    make src_y becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    make idx_off becomes 0
+    make si becomes 0
+    make s_pos becomes 0
+    make sv becomes 0
+    make iv becomes 0
+
+    during f_idx below num_frames
+        cur_frame becomes frames item f_idx
+        _write_fourcc(buf, cur_off, 48, 48, 100, 99)
+        _write_u32_le(buf, cur_off + 4, frame_bytes)
+        y becomes 0
+        during y below h
+            src_y becomes (h - 1) - y
+            x becomes 0
+            during x below w
+                sidx becomes ((src_y * w) + x) * 3
+                didx becomes cur_off + 8 + (y * stride) + (x * 3)
+                __buffer_set_u8(buf, didx, __buffer_get_u8(cur_frame.data, sidx + 2))
+                __buffer_set_u8(buf, didx + 1, __buffer_get_u8(cur_frame.data, sidx + 1))
+                __buffer_set_u8(buf, didx + 2, __buffer_get_u8(cur_frame.data, sidx))
+                x becomes x + 1
+            finish
+            y becomes y + 1
+        finish
+
+        idx_off becomes idx_base + (f_idx * 32)
+        _write_fourcc(buf, idx_off, 48, 48, 100, 99)
+        _write_u32_le(buf, idx_off + 4, 16)
+        _write_u32_le(buf, idx_off + 8, cur_off - movi_list_start)
+        _write_u32_le(buf, idx_off + 12, frame_bytes)
+        cur_off becomes cur_off + vchunk_total
+
+        _write_fourcc(buf, cur_off, 48, 49, 119, 98)
+        _write_u32_le(buf, cur_off + 4, achunk_bytes)
+        si becomes 0
+        during si below spf
+            s_pos becomes (f_idx * spf) + si
+            sv becomes 0
+            when s_pos below total_samples
+                sv becomes samples item s_pos
+            finish
+            iv becomes __math_floor(sv * 32767)
+            when iv below 0
+                iv becomes 65536 + iv
+            finish
+            _write_u16_le(buf, cur_off + 8 + (si * 2), iv)
+            si becomes si + 1
+        finish
+
+        _write_fourcc(buf, idx_off + 16, 48, 49, 119, 98)
+        _write_u32_le(buf, idx_off + 20, 16)
+        _write_u32_le(buf, idx_off + 24, cur_off - movi_list_start)
+        _write_u32_le(buf, idx_off + 28, achunk_bytes)
+        cur_off becomes cur_off + achunk_total
+
+        f_idx becomes f_idx + 1
+    finish
+
+    _write_fourcc(buf, idx_base - 8, 105, 100, 120, 49)
+    _write_u32_le(buf, idx_base - 4, idx_bytes)
+
+    make actual_len becomes idx_base + idx_bytes
+    _write_u32_le(buf, 4, actual_len - 8)
+    make final_buf becomes __buffer_slice(buf, 0, actual_len)
+    __write_bytes(final_buf, out_path)
+    send actual_len
+finish
+
+task decode_avi needs path
+    make buf becomes __read_bytes(path)
+    make sz becomes __buffer_size(buf)
+    when sz below 230
+        raise "Not a valid AVI file"
+    finish
+    make w becomes _read_u32_le(buf, 64)
+    make h becomes _read_u32_le(buf, 68)
+    make row_pad becomes (4 - ((w * 3) % 4)) % 4
+    make stride becomes (w * 3) + row_pad
+
+    note Scan for 'movi' marker
+    make pos becomes 12
+    make movi_pos becomes -1
+    during pos below (sz - 4)
+        when __buffer_get_u8(buf, pos) same_as 109 and __buffer_get_u8(buf, pos + 1) same_as 111 and __buffer_get_u8(buf, pos + 2) same_as 118 and __buffer_get_u8(buf, pos + 3) same_as 105
+            movi_pos becomes pos + 4
+            leave
+        finish
+        pos becomes pos + 1
+    finish
+    when movi_pos below 0
+        raise "AVI missing movi chunk"
+    finish
+
+    make frames becomes []
+    make cur becomes movi_pos
+    make b0 becomes 0
+    make b1 becomes 0
+    make b2 becomes 0
+    make b3 becomes 0
+    make csz becomes 0
+    make fr becomes empty
+    make y becomes 0
+    make x becomes 0
+    make src_y becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+
+    during cur below (sz - 8)
+        b0 becomes __buffer_get_u8(buf, cur)
+        b1 becomes __buffer_get_u8(buf, cur + 1)
+        b2 becomes __buffer_get_u8(buf, cur + 2)
+        b3 becomes __buffer_get_u8(buf, cur + 3)
+        when b0 same_as 105 and b1 same_as 100 and b2 same_as 120 and b3 same_as 49
+            leave
+        finish
+        csz becomes _read_u32_le(buf, cur + 4)
+        when b0 same_as 48 and b1 same_as 48 and b2 same_as 100 and b3 same_as 99
+            fr becomes FrameBuffer(w, h)
+            y becomes 0
+            during y below h
+                src_y becomes (h - 1) - y
+                x becomes 0
+                during x below w
+                    sidx becomes cur + 8 + (y * stride) + (x * 3)
+                    didx becomes ((src_y * w) + x) * 3
+                    __buffer_set_u8(fr.data, didx, __buffer_get_u8(buf, sidx + 2))
+                    __buffer_set_u8(fr.data, didx + 1, __buffer_get_u8(buf, sidx + 1))
+                    __buffer_set_u8(fr.data, didx + 2, __buffer_get_u8(buf, sidx))
+                    x becomes x + 1
+                finish
+                y becomes y + 1
+            finish
+            put fr into frames
+        finish
+        cur becomes cur + 8 + csz + (csz % 2)
+    finish
+    send frames
+finish
+
+task transcode_via_ffmpeg needs in_path, out_path, extra_args
+    make cmd becomes "ffmpeg -y -i \"" + in_path + "\" " + extra_args + " \"" + out_path + "\""
+    send __system_run(cmd)
+finish
+
+note === Additional FFmpeg Filters (Grayscale, Invert, Sepia, Sobel Edge Detect, Overlay, Audio Fade) ===
+
+task fx_grayscale needs frame
+    make total becomes frame.width * frame.height
+    make i becomes 0
+    make idx becomes 0
+    make luma becomes 0
+    during i below total
+        idx becomes i * 3
+        luma becomes _clamp_u8((__buffer_get_u8(frame.data, idx) * 0.299) + (__buffer_get_u8(frame.data, idx + 1) * 0.587) + (__buffer_get_u8(frame.data, idx + 2) * 0.114))
+        __buffer_set_u8(frame.data, idx, luma)
+        __buffer_set_u8(frame.data, idx + 1, luma)
+        __buffer_set_u8(frame.data, idx + 2, luma)
+        i becomes i + 1
+    finish
+    send frame
+finish
+
+task fx_invert needs frame
+    make total becomes frame.width * frame.height * 3
+    make i becomes 0
+    during i below total
+        __buffer_set_u8(frame.data, i, 255 - __buffer_get_u8(frame.data, i))
+        i becomes i + 1
+    finish
+    send frame
+finish
+
+task fx_sepia needs frame
+    make total becomes frame.width * frame.height
+    make i becomes 0
+    make idx becomes 0
+    make r becomes 0
+    make g becomes 0
+    make b becomes 0
+    during i below total
+        idx becomes i * 3
+        r becomes __buffer_get_u8(frame.data, idx)
+        g becomes __buffer_get_u8(frame.data, idx + 1)
+        b becomes __buffer_get_u8(frame.data, idx + 2)
+        __buffer_set_u8(frame.data, idx, _clamp_u8((r * 0.393) + (g * 0.769) + (b * 0.189)))
+        __buffer_set_u8(frame.data, idx + 1, _clamp_u8((r * 0.349) + (g * 0.686) + (b * 0.168)))
+        __buffer_set_u8(frame.data, idx + 2, _clamp_u8((r * 0.272) + (g * 0.534) + (b * 0.131)))
+        i becomes i + 1
+    finish
+    send frame
+finish
+
+task fx_edge_detect needs frame
+    make src becomes frame.clone()
+    make w becomes frame.width
+    make h becomes frame.height
+    make y becomes 1
+    make x becomes 1
+    make idx becomes 0
+    make gx becomes 0
+    make gy becomes 0
+    make mag becomes 0
+    make l_tl becomes 0
+    make l_tr becomes 0
+    make l_bl becomes 0
+    make l_br becomes 0
+    make l_ml becomes 0
+    make l_mr becomes 0
+    make l_tm becomes 0
+    make l_bm becomes 0
+    during y below (h - 1)
+        x becomes 1
+        during x below (w - 1)
+            l_tl becomes __buffer_get_u8(src.data, (((y - 1) * w) + (x - 1)) * 3)
+            l_tm becomes __buffer_get_u8(src.data, (((y - 1) * w) + x) * 3)
+            l_tr becomes __buffer_get_u8(src.data, (((y - 1) * w) + (x + 1)) * 3)
+            l_ml becomes __buffer_get_u8(src.data, ((y * w) + (x - 1)) * 3)
+            l_mr becomes __buffer_get_u8(src.data, ((y * w) + (x + 1)) * 3)
+            l_bl becomes __buffer_get_u8(src.data, (((y + 1) * w) + (x - 1)) * 3)
+            l_bm becomes __buffer_get_u8(src.data, (((y + 1) * w) + x) * 3)
+            l_br becomes __buffer_get_u8(src.data, (((y + 1) * w) + (x + 1)) * 3)
+            gx becomes (0 - l_tl - (2 * l_ml) - l_bl) + (l_tr + (2 * l_mr) + l_br)
+            gy becomes (0 - l_tl - (2 * l_tm) - l_tr) + (l_bl + (2 * l_bm) + l_br)
+            when gx below 0
+                gx becomes 0 - gx
+            finish
+            when gy below 0
+                gy becomes 0 - gy
+            finish
+            mag becomes _clamp_u8(gx + gy)
+            idx becomes ((y * w) + x) * 3
+            __buffer_set_u8(frame.data, idx, mag)
+            __buffer_set_u8(frame.data, idx + 1, mag)
+            __buffer_set_u8(frame.data, idx + 2, mag)
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send frame
+finish
+
+task fx_overlay needs bg_frame, fg_frame, ox, oy, alpha
+    make inv_a becomes 1 - alpha
+    make y becomes 0
+    make x becomes 0
+    make dx becomes 0
+    make dy becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below fg_frame.height
+        dy becomes oy + y
+        when dy above -1 and dy below bg_frame.height
+            x becomes 0
+            during x below fg_frame.width
+                dx becomes ox + x
+                when dx above -1 and dx below bg_frame.width
+                    sidx becomes ((y * fg_frame.width) + x) * 3
+                    didx becomes ((dy * bg_frame.width) + dx) * 3
+                    __buffer_set_u8(bg_frame.data, didx, _clamp_u8((__buffer_get_u8(bg_frame.data, didx) * inv_a) + (__buffer_get_u8(fg_frame.data, sidx) * alpha)))
+                    __buffer_set_u8(bg_frame.data, didx + 1, _clamp_u8((__buffer_get_u8(bg_frame.data, didx + 1) * inv_a) + (__buffer_get_u8(fg_frame.data, sidx + 1) * alpha)))
+                    __buffer_set_u8(bg_frame.data, didx + 2, _clamp_u8((__buffer_get_u8(bg_frame.data, didx + 2) * inv_a) + (__buffer_get_u8(fg_frame.data, sidx + 2) * alpha)))
+                finish
+                x becomes x + 1
+            finish
+        finish
+        y becomes y + 1
+    finish
+    send bg_frame
+finish
+
+task fx_audio_fade needs samples, fade_in_sec, fade_out_sec, sample_rate
+    make n becomes __size(samples)
+    make fi_n becomes __math_floor(fade_in_sec * sample_rate)
+    make fo_n becomes __math_floor(fade_out_sec * sample_rate)
+    make out becomes []
+    make i becomes 0
+    make g becomes 1
+    during i below n
+        g becomes 1
+        when fi_n above 0 and i below fi_n
+            g becomes i / fi_n
+        finish
+        when fo_n above 0 and i above (n - fo_n - 1)
+            g becomes (n - 1 - i) / fo_n
+            when g below 0
+                g becomes 0
+            finish
+        finish
+        put ((samples item i) * g) into out
+        i becomes i + 1
+    finish
+    send out
+finish
+
+note === Bitmap Font Text & Subtitle Burn-In (3x5 Pixel Font) ===
+
+task _glyph_rows needs ch
+    make c becomes __string_upper(ch)
+    when c same_as "A"
+        send [2, 5, 7, 5, 5]
+    finish
+    when c same_as "B"
+        send [6, 5, 6, 5, 6]
+    finish
+    when c same_as "C"
+        send [7, 4, 4, 4, 7]
+    finish
+    when c same_as "D"
+        send [6, 5, 5, 5, 6]
+    finish
+    when c same_as "E"
+        send [7, 4, 6, 4, 7]
+    finish
+    when c same_as "F"
+        send [7, 4, 6, 4, 4]
+    finish
+    when c same_as "G"
+        send [7, 4, 5, 5, 7]
+    finish
+    when c same_as "H"
+        send [5, 5, 7, 5, 5]
+    finish
+    when c same_as "I"
+        send [7, 2, 2, 2, 7]
+    finish
+    when c same_as "L"
+        send [4, 4, 4, 4, 7]
+    finish
+    when c same_as "M"
+        send [5, 7, 5, 5, 5]
+    finish
+    when c same_as "N"
+        send [5, 7, 7, 5, 5]
+    finish
+    when c same_as "O"
+        send [7, 5, 5, 5, 7]
+    finish
+    when c same_as "P"
+        send [7, 5, 7, 4, 4]
+    finish
+    when c same_as "R"
+        send [6, 5, 6, 5, 5]
+    finish
+    when c same_as "S"
+        send [7, 4, 7, 1, 7]
+    finish
+    when c same_as "T"
+        send [7, 2, 2, 2, 2]
+    finish
+    when c same_as "U"
+        send [5, 5, 5, 5, 7]
+    finish
+    when c same_as "V"
+        send [5, 5, 5, 5, 2]
+    finish
+    when c same_as "X"
+        send [5, 5, 2, 5, 5]
+    finish
+    when c same_as "Y"
+        send [5, 5, 2, 2, 2]
+    finish
+    when c same_as "0"
+        send [7, 5, 5, 5, 7]
+    finish
+    when c same_as "1"
+        send [2, 6, 2, 2, 7]
+    finish
+    when c same_as "2"
+        send [7, 1, 7, 4, 7]
+    finish
+    when c same_as "3"
+        send [7, 1, 7, 1, 7]
+    finish
+    when c same_as "4"
+        send [5, 5, 7, 1, 1]
+    finish
+    when c same_as "5"
+        send [7, 4, 7, 1, 7]
+    finish
+    when c same_as "6"
+        send [7, 4, 7, 5, 7]
+    finish
+    when c same_as "7"
+        send [7, 1, 1, 2, 2]
+    finish
+    when c same_as "8"
+        send [7, 5, 7, 5, 7]
+    finish
+    when c same_as "9"
+        send [7, 5, 7, 1, 7]
+    finish
+    when c same_as ":"
+        send [0, 2, 0, 2, 0]
+    finish
+    when c same_as "-"
+        send [0, 0, 7, 0, 0]
+    finish
+    when c same_as "."
+        send [0, 0, 0, 0, 2]
+    finish
+    send [0, 0, 0, 0, 0]
+finish
+
+task draw_text needs frame, text, ox, oy, scale, r, g, b
+    make n becomes __size(text)
+    make ci becomes 0
+    make ch becomes ""
+    make rows becomes []
+    make ry becomes 0
+    make rx becomes 0
+    make row_bits becomes 0
+    make mask becomes 0
+    during ci below n
+        ch becomes text item ci
+        rows becomes _glyph_rows(ch)
+        ry becomes 0
+        during ry below 5
+            row_bits becomes rows item ry
+            rx becomes 0
+            during rx below 3
+                mask becomes __bit_shl(1, 2 - rx)
+                when __bit_and(row_bits, mask) not_same_as 0
+                    frame.fill_rect(ox + (ci * 4 * scale) + (rx * scale), oy + (ry * scale), scale, scale, r, g, b)
+                finish
+                rx becomes rx + 1
+            finish
+            ry becomes ry + 1
+        finish
+        ci becomes ci + 1
+    finish
+    send frame
+finish
+
+note === Input Decoders (BMP, WAV, PNG) & Universal Probe ===
+
+task decode_bmp needs path
+    make buf becomes __read_bytes(path)
+    make sz becomes __buffer_size(buf)
+    when sz below 54
+        raise "Not a valid BMP file"
+    finish
+    make off becomes _read_u32_le(buf, 10)
+    make w becomes _read_u32_le(buf, 18)
+    make h becomes _read_u32_le(buf, 22)
+    make row_pad becomes (4 - ((w * 3) % 4)) % 4
+    make stride becomes (w * 3) + row_pad
+    make fr becomes FrameBuffer(w, h)
+    make y becomes 0
+    make x becomes 0
+    make src_y becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below h
+        src_y becomes (h - 1) - y
+        x becomes 0
+        during x below w
+            sidx becomes off + (y * stride) + (x * 3)
+            didx becomes ((src_y * w) + x) * 3
+            __buffer_set_u8(fr.data, didx, __buffer_get_u8(buf, sidx + 2))
+            __buffer_set_u8(fr.data, didx + 1, __buffer_get_u8(buf, sidx + 1))
+            __buffer_set_u8(fr.data, didx + 2, __buffer_get_u8(buf, sidx))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send fr
+finish
+
+task decode_wav needs path
+    make buf becomes __read_bytes(path)
+    make sz becomes __buffer_size(buf)
+    when sz below 44
+        raise "Not a valid WAV file"
+    finish
+    make sr becomes _read_u32_le(buf, 24)
+    make pos becomes 12
+    make data_off becomes -1
+    make data_bytes becomes 0
+    during pos below (sz - 8)
+        when __buffer_get_u8(buf, pos) same_as 100 and __buffer_get_u8(buf, pos + 1) same_as 97 and __buffer_get_u8(buf, pos + 2) same_as 116 and __buffer_get_u8(buf, pos + 3) same_as 97
+            data_bytes becomes _read_u32_le(buf, pos + 4)
+            data_off becomes pos + 8
+            leave
+        finish
+        pos becomes pos + 8 + _read_u32_le(buf, pos + 4)
+    finish
+    when data_off below 0
+        raise "WAV missing data chunk"
+    finish
+    when (data_off + data_bytes) above sz
+        data_bytes becomes sz - data_off
+    finish
+    make n becomes __math_floor(data_bytes / 2)
+    make samples becomes []
+    make i becomes 0
+    make lo_b becomes 0
+    make hi_b becomes 0
+    make v becomes 0
+    during i below n
+        lo_b becomes __buffer_get_u8(buf, data_off + (i * 2))
+        hi_b becomes __buffer_get_u8(buf, data_off + (i * 2) + 1)
+        v becomes lo_b + (hi_b * 256)
+        when v above 32767
+            v becomes v - 65536
+        finish
+        put (v / 32767) into samples
+        i becomes i + 1
+    finish
+    make out becomes map []
+    out field "sample_rate" becomes sr
+    out field "samples" becomes samples
+    send out
+finish
+
+task decode_png needs path
+    make buf becomes __read_bytes(path)
+    make sz becomes __buffer_size(buf)
+    when sz below 57
+        raise "Not a valid PNG file"
+    finish
+    make w becomes (__buffer_get_u8(buf, 16) * 16777216) + (__buffer_get_u8(buf, 17) * 65536) + (__buffer_get_u8(buf, 18) * 256) + __buffer_get_u8(buf, 19)
+    make h becomes (__buffer_get_u8(buf, 20) * 16777216) + (__buffer_get_u8(buf, 21) * 65536) + (__buffer_get_u8(buf, 22) * 256) + __buffer_get_u8(buf, 23)
+    make fr becomes FrameBuffer(w, h)
+    note Locate IDAT at offset 33 (for standard IHDR->IDAT layout)
+    make raw_row becomes 1 + (w * 3)
+    make zoff becomes 33 + 8 + 2 + 5
+    make y becomes 0
+    make x becomes 0
+    make sidx becomes 0
+    make didx becomes 0
+    during y below h
+        x becomes 0
+        during x below w
+            sidx becomes zoff + (y * raw_row) + 1 + (x * 3)
+            didx becomes ((y * w) + x) * 3
+            __buffer_set_u8(fr.data, didx, __buffer_get_u8(buf, sidx))
+            __buffer_set_u8(fr.data, didx + 1, __buffer_get_u8(buf, sidx + 1))
+            __buffer_set_u8(fr.data, didx + 2, __buffer_get_u8(buf, sidx + 2))
+            x becomes x + 1
+        finish
+        y becomes y + 1
+    finish
+    send fr
+finish
+
+note === ISO BMFF MP4 Container Encoder (ftyp + mdat + moov) ===
+
+task _write_box_hdr needs buf, offset, box_sz, a, b, c, d
+    _write_u32_be(buf, offset, box_sz)
+    _write_fourcc(buf, offset + 4, a, b, c, d)
+finish
+
+task encode_mp4 needs frames, fps, out_path
+    make num_frames becomes __size(frames)
+    when num_frames same_as 0
+        raise "encode_mp4 requires at least 1 frame"
+    finish
+    make first becomes frames item 0
+    make w becomes first.width
+    make h becomes first.height
+    make frame_bytes becomes w * h * 3
+
+    make ftyp_sz becomes 24
+    make mdat_sz becomes 8 + (num_frames * frame_bytes)
+
+    make stsd_sz becomes 16 + 86
+    make stts_sz becomes 24
+    make stsc_sz becomes 28
+    make stsz_sz becomes 20 + (num_frames * 4)
+    make stco_sz becomes 16 + (num_frames * 4)
+    make stbl_sz becomes 8 + stsd_sz + stts_sz + stsc_sz + stsz_sz + stco_sz
+    make dinf_sz becomes 36
+    make vmhd_sz becomes 20
+    make minf_sz becomes 8 + vmhd_sz + dinf_sz + stbl_sz
+    make hdlr_sz becomes 33
+    make mdhd_sz becomes 32
+    make mdia_sz becomes 8 + mdhd_sz + hdlr_sz + minf_sz
+    make tkhd_sz becomes 92
+    make trak_sz becomes 8 + tkhd_sz + mdia_sz
+    make mvhd_sz becomes 108
+    make moov_sz becomes 8 + mvhd_sz + trak_sz
+
+    make total_sz becomes ftyp_sz + mdat_sz + moov_sz
+    make buf becomes __buffer_alloc(total_sz)
+
+    note ftyp box (isom)
+    _write_box_hdr(buf, 0, ftyp_sz, 102, 116, 121, 112)
+    _write_fourcc(buf, 8, 105, 115, 111, 109)
+    _write_u32_be(buf, 12, 512)
+    _write_fourcc(buf, 16, 105, 115, 111, 109)
+    _write_fourcc(buf, 20, 109, 112, 52, 49)
+
+    note mdat box
+    make mdat_off becomes ftyp_sz
+    _write_box_hdr(buf, mdat_off, mdat_sz, 109, 100, 97, 116)
+    make fi becomes 0
+    make cur becomes mdat_off + 8
+    make cf becomes empty
+    make pi becomes 0
+    during fi below num_frames
+        cf becomes frames item fi
+        pi becomes 0
+        during pi below frame_bytes
+            __buffer_set_u8(buf, cur + pi, __buffer_get_u8(cf.data, pi))
+            pi becomes pi + 1
+        finish
+        cur becomes cur + frame_bytes
+        fi becomes fi + 1
+    finish
+
+    note moov box
+    make moov_off becomes ftyp_sz + mdat_sz
+    _write_box_hdr(buf, moov_off, moov_sz, 109, 111, 111, 118)
+    make p becomes moov_off + 8
+
+    note mvhd
+    _write_box_hdr(buf, p, mvhd_sz, 109, 118, 104, 100)
+    _write_u32_be(buf, p + 20, fps)
+    _write_u32_be(buf, p + 24, num_frames)
+    _write_u32_be(buf, p + 28, 65536)
+    _write_u16_le(buf, p + 32, 256)
+    _write_u32_be(buf, p + 44, 65536)
+    _write_u32_be(buf, p + 60, 65536)
+    _write_u32_be(buf, p + 76, 1073741824)
+    _write_u32_be(buf, p + 104, 2)
+    p becomes p + mvhd_sz
+
+    note trak
+    _write_box_hdr(buf, p, trak_sz, 116, 114, 97, 107)
+    p becomes p + 8
+
+    note tkhd
+    _write_box_hdr(buf, p, tkhd_sz, 116, 107, 104, 100)
+    _write_u32_be(buf, p + 8, 3)
+    _write_u32_be(buf, p + 20, 1)
+    _write_u32_be(buf, p + 28, num_frames)
+    _write_u32_be(buf, p + 48, 65536)
+    _write_u32_be(buf, p + 64, 65536)
+    _write_u32_be(buf, p + 80, 1073741824)
+    _write_u32_be(buf, p + 84, w * 65536)
+    _write_u32_be(buf, p + 88, h * 65536)
+    p becomes p + tkhd_sz
+
+    note mdia
+    _write_box_hdr(buf, p, mdia_sz, 109, 100, 105, 97)
+    p becomes p + 8
+
+    note mdhd
+    _write_box_hdr(buf, p, mdhd_sz, 109, 100, 104, 100)
+    _write_u32_be(buf, p + 20, fps)
+    _write_u32_be(buf, p + 24, num_frames)
+    p becomes p + mdhd_sz
+
+    note hdlr
+    _write_box_hdr(buf, p, hdlr_sz, 104, 100, 108, 114)
+    _write_fourcc(buf, p + 16, 118, 105, 100, 101)
+    p becomes p + hdlr_sz
+
+    note minf
+    _write_box_hdr(buf, p, minf_sz, 109, 105, 110, 102)
+    p becomes p + 8
+
+    note vmhd
+    _write_box_hdr(buf, p, vmhd_sz, 118, 109, 104, 100)
+    _write_u32_be(buf, p + 8, 1)
+    p becomes p + vmhd_sz
+
+    note dinf + dref
+    _write_box_hdr(buf, p, dinf_sz, 100, 105, 110, 102)
+    _write_box_hdr(buf, p + 8, 28, 100, 114, 101, 102)
+    _write_u32_be(buf, p + 20, 1)
+    _write_box_hdr(buf, p + 24, 12, 117, 114, 108, 32)
+    _write_u32_be(buf, p + 32, 1)
+    p becomes p + dinf_sz
+
+    note stbl
+    _write_box_hdr(buf, p, stbl_sz, 115, 116, 98, 108)
+    p becomes p + 8
+
+    note stsd (raw RGB24)
+    _write_box_hdr(buf, p, stsd_sz, 115, 116, 115, 100)
+    _write_u32_be(buf, p + 12, 1)
+    _write_box_hdr(buf, p + 16, 86, 114, 97, 119, 32)
+    _write_u16_le(buf, p + 30, 256)
+    _write_u32_be(buf, p + 48, w * 65536)
+    _write_u32_be(buf, p + 50, h * 65536)
+    _write_u32_be(buf, p + 52, 4718592)
+    _write_u32_be(buf, p + 56, 4718592)
+    _write_u16_le(buf, p + 96, 256)
+    _write_u16_le(buf, p + 98, 6144)
+    p becomes p + stsd_sz
+
+    note stts
+    _write_box_hdr(buf, p, stts_sz, 115, 116, 116, 115)
+    _write_u32_be(buf, p + 12, 1)
+    _write_u32_be(buf, p + 16, num_frames)
+    _write_u32_be(buf, p + 20, 1)
+    p becomes p + stts_sz
+
+    note stsc
+    _write_box_hdr(buf, p, stsc_sz, 115, 116, 115, 99)
+    _write_u32_be(buf, p + 12, 1)
+    _write_u32_be(buf, p + 16, 1)
+    _write_u32_be(buf, p + 20, 1)
+    _write_u32_be(buf, p + 24, 1)
+    p becomes p + stsc_sz
+
+    note stsz
+    _write_box_hdr(buf, p, stsz_sz, 115, 116, 115, 122)
+    _write_u32_be(buf, p + 16, num_frames)
+    fi becomes 0
+    during fi below num_frames
+        _write_u32_be(buf, p + 20 + (fi * 4), frame_bytes)
+        fi becomes fi + 1
+    finish
+    p becomes p + stsz_sz
+
+    note stco
+    _write_box_hdr(buf, p, stco_sz, 115, 116, 99, 111)
+    _write_u32_be(buf, p + 12, num_frames)
+    fi becomes 0
+    during fi below num_frames
+        _write_u32_be(buf, p + 16 + (fi * 4), mdat_off + 8 + (fi * frame_bytes))
+        fi becomes fi + 1
+    finish
+
+    __write_bytes(buf, out_path)
+    send total_sz
+finish
+
+
+
+

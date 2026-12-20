@@ -1,0 +1,91 @@
+note VSS Launch Film: Easing, Interpolation & Formatting Helpers
+
+task clamp01 needs t
+    when t below 0
+        send 0.0
+    finish
+    when t above 1
+        send 1.0
+    finish
+    send t
+finish
+
+task lerp needs a, b, t
+    send a + ((b - a) * t)
+finish
+
+task lerp_color needs c1, c2, t
+    make ct becomes clamp01(t)
+    make r becomes lerp(c1 item 0, c2 item 0, ct)
+    make g becomes lerp(c1 item 1, c2 item 1, ct)
+    make b becomes lerp(c1 item 2, c2 item 2, ct)
+    send [r, g, b]
+finish
+
+task ease_out_cubic needs t
+    make u becomes clamp01(t)
+    make inv becomes 1.0 - u
+    send 1.0 - (inv * inv * inv)
+finish
+
+task ease_in_out_cubic needs t
+    make u becomes clamp01(t)
+    when u below 0.5
+        send 4.0 * u * u * u
+    finish
+    make k becomes (-2.0 * u) + 2.0
+    send 1.0 - ((k * k * k) / 2.0)
+finish
+
+task ease_out_expo needs t
+    make u becomes clamp01(t)
+    when u above 0.999
+        send 1.0
+    finish
+    send 1.0 - __math_pow(2.0, -10.0 * u)
+finish
+
+task ease_out_back needs t
+    make u becomes clamp01(t)
+    make c1 becomes 1.70158
+    make c3 becomes c1 + 1.0
+    make k becomes u - 1.0
+    send 1.0 + (c3 * k * k * k) + (c1 * k * k)
+finish
+
+task seg_t needs t, t0, t1
+    when t1 below t0 + 0.0001
+        when t below t0
+            send 0.0
+        finish
+        send 1.0
+    finish
+    send clamp01((t - t0) / (t1 - t0))
+finish
+
+task pad_left needs val, width, ch becomes "0"
+    make s becomes "" + __math_floor(val)
+    during __string_length(s) below width
+        s becomes ch + s
+    finish
+    send s
+finish
+
+task format_int_commas needs n
+    make val becomes __math_floor(n)
+    when val below 1
+        send "0"
+    finish
+    make out becomes ""
+    make cnt becomes 0
+    during val above 0
+        when cnt above 0 and (cnt % 3) same_as 0
+            out becomes "," + out
+        finish
+        make digit becomes val % 10
+        out becomes ("" + digit) + out
+        val becomes __math_floor(val / 10)
+        cnt becomes cnt + 1
+    finish
+    send out
+finish
