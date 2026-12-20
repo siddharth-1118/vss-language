@@ -171,11 +171,27 @@ bool vss_artifact_resolve_output_dir(const char *source_path, const char *job_na
 }
 
 static void join_path(const char *base, const char *rel, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    size_t blen = base ? strlen(base) : 0;
+    size_t rlen = rel ? strlen(rel) : 0;
+    if (blen >= cap) blen = cap - 1;
+    if (blen > 0) memcpy(out, base, blen);
+    if (blen + 1 < cap) {
 #ifdef _WIN32
-    snprintf(out, cap, "%s\\%s", base, rel);
+        out[blen++] = '\\';
+#else
+        out[blen++] = '/';
+#endif
+        size_t rem = cap - 1 - blen;
+        if (rlen > rem) rlen = rem;
+        if (rlen > 0) memcpy(out + blen, rel, rlen);
+        out[blen + rlen] = '\0';
+    } else {
+        out[blen] = '\0';
+    }
+#ifdef _WIN32
     for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
 #else
-    snprintf(out, cap, "%s/%s", base, rel);
     for (char *p = out; *p; p++) if (*p == '\\') *p = '/';
 #endif
 }
@@ -647,7 +663,7 @@ bool vss_artifact_reconcile_for_resume(
                     out_sum->verified_count++;
                 } else {
                     a->publication_state = VSS_ART_CONFLICT;
-                    snprintf(a->last_error, sizeof(a->last_error), "R1005: Externally modified or truncated output '%s'.", a->managed_relative_path);
+                    snprintf(a->last_error, sizeof(a->last_error), "R1005: Externally modified or truncated output '%.440s'.", a->managed_relative_path);
                     vss_run_store_upsert_artifact(store, a, err_buf, err_cap);
                     out_sum->modified_conflict_count++;
                 }

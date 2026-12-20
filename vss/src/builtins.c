@@ -220,8 +220,12 @@ static char *safe_strdup(const char *s) {
 // ─────────────────────────────────────────────────────────────────────────────
 // SQLITE DYNAMIC LINKER & MOCK ENGINE
 // ─────────────────────────────────────────────────────────────────────────────
+#ifdef VSS_SQLITE_STATIC
+#include "../third_party/sqlite3/sqlite3.h"
+#else
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
+#endif
 
 typedef int (*fn_sqlite3_open)(const char *filename, sqlite3 **ppDb);
 typedef int (*fn_sqlite3_close)(sqlite3*);
@@ -233,7 +237,7 @@ typedef int (*fn_sqlite3_column_count)(sqlite3_stmt *pStmt);
 typedef const char *(*fn_sqlite3_column_name)(sqlite3_stmt*, int N);
 typedef const unsigned char *(*fn_sqlite3_column_text)(sqlite3_stmt*, int iCol);
 typedef int (*fn_sqlite3_bind_text)(sqlite3_stmt*, int, const char*, int n, void(*)(void*));
-typedef int (*fn_sqlite3_bind_int64)(sqlite3_stmt*, int, int64_t);
+typedef int (*fn_sqlite3_bind_int64)(sqlite3_stmt*, int, long long);
 typedef int (*fn_sqlite3_bind_double)(sqlite3_stmt*, int, double);
 typedef int (*fn_sqlite3_bind_null)(sqlite3_stmt*, int);
 typedef int (*fn_sqlite3_bind_parameter_count)(sqlite3_stmt*);
@@ -255,10 +259,6 @@ static fn_sqlite3_bind_parameter_count p_sqlite3_bind_parameter_count = NULL;
 
 static bool sqlite_loaded = false;
 static void *sqlite_lib = NULL;
-
-#ifdef VSS_SQLITE_STATIC
-#include "../third_party/sqlite3/sqlite3.h"
-#endif
 
 static void load_sqlite(void) {
     if (sqlite_loaded) return;
