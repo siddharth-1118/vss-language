@@ -294,6 +294,10 @@ static int run_file(const char *path) {
         }
         
         main_func = vss_compile_program(ast);
+        if (main_func && !main_func->source_path && path) {
+            main_func->source_path = malloc(strlen(path) + 1);
+            if (main_func->source_path) strcpy(main_func->source_path, path);
+        }
         vss_block_free(ast);
         free(source);
         vss_current_source = NULL;
@@ -697,6 +701,10 @@ static int build_file_ex(const char *path, const char *out_override, bool releas
     }
 
     VSS_ObjFunction *main_func = vss_compile_program(ast);
+    if (main_func && !main_func->source_path && path) {
+        main_func->source_path = malloc(strlen(path) + 1);
+        if (main_func->source_path) strcpy(main_func->source_path, path);
+    }
     vss_block_free(ast);
     free(source);
     vss_current_source = NULL;
@@ -2698,7 +2706,7 @@ int vss_run_cli(int argc, char **argv) {
         if (dir_to_scan) {
             char **files = NULL;
             int count = vss_list_dir(dir_to_scan, &files);
-            int passed = 0, failed = 0;
+            int passed = 0, failed = 0, skipped = 0;
             printf("\033[1;36mRunning VSS tests in %s/...\033[0m\n", dir_to_scan);
             for (int i = 0; i < count; i++) {
                 size_t flen = strlen(files[i]);
@@ -2717,6 +2725,9 @@ int vss_run_cli(int argc, char **argv) {
                     if (rc == 0) {
                         passed++;
                         printf("  \033[1;32mPASS\033[0m %-36s (%.1f ms)\n", files[i], dt);
+                    } else if (rc == 77) {
+                        skipped++;
+                        printf("  \033[1;33mSKIP\033[0m %-36s (%.1f ms)\n", files[i], dt);
                     } else {
                         failed++;
                         printf("  \033[1;31mFAIL\033[0m %-36s (exit %d, %.1f ms)\n", files[i], rc, dt);
@@ -2725,7 +2736,7 @@ int vss_run_cli(int argc, char **argv) {
                 free(files[i]);
             }
             free(files);
-            printf("\nTest Summary: %d passed, %d failed (total %d)\n", passed, failed, passed + failed);
+            printf("\nTest Summary: %d passed, %d skipped, %d failed (total %d)\n", passed, skipped, failed, passed + skipped + failed);
             return failed > 0 ? 1 : 0;
         }
         if (vss_file_exists("examples/test_suite.vss")) {

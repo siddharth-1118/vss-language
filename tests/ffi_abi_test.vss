@@ -2,6 +2,11 @@ grab ffi
 grab buffer
 grab math
 
+when __exists("scratch/ffi_test_lib.dll") same_as no
+    say "SKIP: scratch/ffi_test_lib.dll not built (run nmake /f Makefile.win test)"
+    __system_exit(77)
+finish
+
 make lib becomes ffi.open_lib("scratch/ffi_test_lib.dll")
 make fn_add becomes ffi.lookup(lib, "add_doubles")
 make sum becomes ffi.invoke_typed(fn_add, "double", ["double", "double"], [1.5, 2.25])

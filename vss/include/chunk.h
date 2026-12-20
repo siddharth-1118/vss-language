@@ -93,7 +93,29 @@ typedef enum {
 
     // VSS 3.4 Typed Exceptions
     VSS_OP_RAISE,
-    VSS_OP_ATTEMPT_TYPED
+    VSS_OP_ATTEMPT_TYPED,
+
+    // Structural Pattern Matching Opcodes
+    VSS_OP_IS_LIST,
+    VSS_OP_IS_MAP,
+    VSS_OP_IS_TYPE,
+    VSS_OP_IS_TYPE_LONG,
+    VSS_OP_RANGE_CHECK,
+
+    // Lazy Iteration Protocol (lists, strings, buffers, maps, and Generators)
+    VSS_OP_ITER_NEXT,
+    VSS_OP_ITER_NEXT_PAIR,
+
+    // Deterministic Exception Unwinding & Multi-Rescue
+    VSS_OP_FINALLY,
+    VSS_OP_MATCH_ERR,
+    VSS_OP_RETHROW,
+    VSS_OP_RETHROW_AT,
+    VSS_OP_UNWIND,
+
+    // Module Aliasing
+    VSS_OP_GRAB_AS,
+    VSS_OP_GRAB_AS_LONG
 } VSS_OpCode;
 
 typedef struct {

@@ -1,4 +1,9 @@
 note Test read file
+__mkdir("user_data")
+__mkdir("user_data/pages")
+when __exists("user_data/pages/system_style.css") same_as no
+    __write("body { background: #030509; color: #F8FAFC; }\n", "user_data/pages/system_style.css")
+finish
 make content becomes read "user_data/pages/system_style.css"
 say "Read style length: " + (size of content)
 when (size of content) at_most 0

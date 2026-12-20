@@ -13,7 +13,7 @@ CARGO ?= cargo
 AR ?= ar
 TARGET = vss
 
-VERSION ?= 3.4.0-phase17
+VERSION ?= 3.4.0-phase17-rc1
 BUILD ?= release
 ENABLE_SYSTEMS ?= 1
 ENABLE_CRANELIFT ?= 1
@@ -106,7 +106,8 @@ CORE_VM_SRCS = src/ast.c \
                src/semantic.c \
                src/token.c \
                src/value.c \
-               src/vm.c
+               src/vm.c \
+               src/vss_regex.c
 
 SYSTEMS_FE_SRCS = src/systems/type.c \
                   src/systems/type_diag.c \
@@ -122,7 +123,7 @@ SYSTEMS_FE_SRCS = src/systems/type.c \
 SYSTEMS_BE_SRCS = src/systems/layout.c \
                   src/systems/backend.c
 
-SRCS = $(CORE_VM_SRCS) src/cli.c src/interpreter.c src/main.c \
+SRCS = $(CORE_VM_SRCS) src/cli.c src/interpreter.c src/main.c src/prism_native.c \
        src/run_store.c src/checkpoint.c src/durable_serde.c src/artifact.c src/durable.c src/recovery.c $(SQLITE_SRCS)
 
 ifeq ($(ENABLE_SYSTEMS),1)

@@ -3,12 +3,10 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
-#include <limits.h>
 #include "vm.h"
 #include "platform.h"
 #include "lexer.h"
 #include "parser.h"
-#include "semantic.h"
 #include "compiler.h"
 #include "interpreter.h" // for vss_register_builtins
 #include "explorer.h"
@@ -19,8 +17,16 @@ typedef struct {
     bool is_loading;
 } CachedModule;
 
+typedef struct {
+    char *canonical;
+    char *display;
+} LoadingModuleEntry;
+
 static VSS_THREAD_LOCAL CachedModule *module_cache = NULL;
 static VSS_THREAD_LOCAL size_t module_cache_count = 0;
+static VSS_THREAD_LOCAL LoadingModuleEntry *loading_stack = NULL;
+static VSS_THREAD_LOCAL size_t loading_stack_count = 0;
+static VSS_THREAD_LOCAL char last_vm_error_msg[512] = {0};
 
 static void clear_module_cache(void) {
     for (size_t i = 0; i < module_cache_count; i++) {
@@ -30,6 +36,14 @@ static void clear_module_cache(void) {
     free(module_cache);
     module_cache = NULL;
     module_cache_count = 0;
+
+    for (size_t i = 0; i < loading_stack_count; i++) {
+        free(loading_stack[i].canonical);
+        free(loading_stack[i].display);
+    }
+    free(loading_stack);
+    loading_stack = NULL;
+    loading_stack_count = 0;
 }
 
 void vss_vm_clear_module_cache(void) {
@@ -51,9 +65,7 @@ static char *safe_strdup(const char *s) {
 }
 
 static void add_cached_module(const char *name, VSS_Value exports, bool is_loading) {
-    CachedModule *next = realloc(module_cache, sizeof(CachedModule) * (module_cache_count + 1));
-    if (!next) return;
-    module_cache = next;
+    module_cache = realloc(module_cache, sizeof(CachedModule) * (module_cache_count + 1));
     module_cache[module_cache_count].name = safe_strdup(name);
     module_cache[module_cache_count].exports = exports;
     vss_value_retain(exports);
@@ -66,12 +78,58 @@ static void remove_cached_module(const char *name) {
         if (strcmp(module_cache[i].name, name) == 0) {
             free(module_cache[i].name);
             vss_value_release(module_cache[i].exports);
-            for (size_t j = i + 1; j < module_cache_count; j++) {
-                module_cache[j - 1] = module_cache[j];
+            if (i + 1 < module_cache_count) {
+                module_cache[i] = module_cache[module_cache_count - 1];
             }
             module_cache_count--;
             return;
         }
+    }
+}
+
+static void push_loading_module(const char *canonical, const char *display) {
+    loading_stack = realloc(loading_stack, sizeof(LoadingModuleEntry) * (loading_stack_count + 1));
+    loading_stack[loading_stack_count].canonical = safe_strdup(canonical);
+    loading_stack[loading_stack_count].display = safe_strdup(display);
+    loading_stack_count++;
+}
+
+static void pop_loading_module(void) {
+    if (loading_stack_count == 0) return;
+    loading_stack_count--;
+    free(loading_stack[loading_stack_count].canonical);
+    free(loading_stack[loading_stack_count].display);
+}
+
+static void append_bounded(char *out, size_t *pos, size_t out_size, const char *s) {
+    if (!s || *pos + 1 >= out_size) return;
+    size_t len = strlen(s);
+    size_t avail = out_size - 1 - *pos;
+    if (len > avail) len = avail;
+    memcpy(out + *pos, s, len);
+    *pos += len;
+    out[*pos] = '\0';
+}
+
+static void format_cycle_chain(const char *canonical, const char *target_display, char *out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    size_t start_idx = 0;
+    for (size_t i = 0; i < loading_stack_count; i++) {
+        if (strcmp(loading_stack[i].canonical, canonical) == 0) {
+            start_idx = i;
+            break;
+        }
+    }
+    size_t pos = 0;
+    for (size_t i = start_idx; i < loading_stack_count && pos + 4 < out_size; i++) {
+        const char *label = loading_stack[i].display ? loading_stack[i].display : loading_stack[i].canonical;
+        if (i > start_idx) append_bounded(out, &pos, out_size, " -> ");
+        append_bounded(out, &pos, out_size, label);
+    }
+    if (pos + 5 < out_size) {
+        if (loading_stack_count > start_idx) append_bounded(out, &pos, out_size, " -> ");
+        append_bounded(out, &pos, out_size, target_display ? target_display : canonical);
     }
 }
 
@@ -132,28 +190,42 @@ void vss_vm_profile_print(void) {
 }
 
 static bool runtime_error(const char *format, ...);
+static void close_upvalues(VSS_VM *vm, VSS_Value *last);
 
 void vss_vm_init(VSS_VM *vm, VSS_Env *global_env) {
     vm->stack_top = vm->stack;
     vm->frame_count = 0;
     vm->trap_count = 0;
+    vm->last_error_line = 0;
     vm->open_upvalues = NULL;
     vm->globals = global_env;
     if (global_env) {
         vss_env_retain(global_env);
     }
+    vm->module_ns = vss_value_new_empty();
     vm->prev_vm_instance = current_vm_instance;
     vm->yielded = false;
+    vm->suppress_error_print = false;
+    vm->last_error = NULL;
     current_vm_instance = vm;
 }
 
+static void close_upvalues(VSS_VM *vm, VSS_Value *last);
+
 void vss_vm_free(VSS_VM *vm) {
+    close_upvalues(vm, vm->stack);
+    vss_value_release(vm->module_ns);
+    vm->module_ns = vss_value_new_empty();
     if (vm->globals) {
         vss_env_release(vm->globals);
     }
     while (vm->stack_top > vm->stack) {
         vm->stack_top--;
         vss_value_release(*vm->stack_top);
+    }
+    if (vm->last_error) {
+        free(vm->last_error);
+        vm->last_error = NULL;
     }
     current_vm_instance = vm->prev_vm_instance;
 }
@@ -213,6 +285,39 @@ static void close_upvalues(VSS_VM *vm, VSS_Value *last) {
         vss_value_retain(uv->closed_value);
         uv->location = &uv->closed_value;
         vm->open_upvalues = uv->next;
+        uv->next = NULL;
+        vss_upvalue_release(uv);
+    }
+}
+
+static void format_error_message(VSS_Value err_val, char *err_msg, size_t cap) {
+    if (err_val.type == VSS_VAL_STRING && err_val.as.string && err_val.as.string->chars) {
+        snprintf(err_msg, cap, "%s", err_val.as.string->chars);
+    } else if (err_val.type == VSS_VAL_INSTANCE && err_val.as.instance && err_val.as.instance->klass) {
+        snprintf(err_msg, cap, "%s", err_val.as.instance->klass->name);
+    } else if (err_val.type == VSS_VAL_MAP && err_val.as.map) {
+        const char *name = NULL;
+        const char *msg = NULL;
+        for (size_t i = 0; i < err_val.as.map->count; i++) {
+            VSS_ValMapEntry *e = &err_val.as.map->entries[i];
+            if (!e->key || e->value.type != VSS_VAL_STRING || !e->value.as.string) continue;
+            if (strcmp(e->key, "name") == 0) name = e->value.as.string->chars;
+            else if (strcmp(e->key, "message") == 0) msg = e->value.as.string->chars;
+        }
+        if (name && msg) {
+            snprintf(err_msg, cap, "%s: %s", name, msg);
+            return;
+        } else if (name) {
+            snprintf(err_msg, cap, "%s", name);
+            return;
+        }
+        char *s = vss_value_to_string(err_val);
+        snprintf(err_msg, cap, "%s", s ? s : "Error");
+        free(s);
+    } else {
+        char *s = vss_value_to_string(err_val);
+        snprintf(err_msg, cap, "%s", s ? s : "Error");
+        free(s);
     }
 }
 
@@ -228,25 +333,75 @@ static bool error_type_matches(const char *expected, VSS_Value err_val, const ch
         }
     }
 
-    if (err_msg) {
+    if (err_val.type == VSS_VAL_MAP && err_val.as.map) {
+        for (size_t i = 0; i < err_val.as.map->count; i++) {
+            VSS_ValMapEntry *e = &err_val.as.map->entries[i];
+            if (!e->key || e->value.type != VSS_VAL_STRING || !e->value.as.string) continue;
+            if ((strcmp(e->key, "name") == 0 || strcmp(e->key, "type") == 0) &&
+                strcmp(e->value.as.string->chars, expected) == 0) {
+                return true;
+            }
+        }
+    }
+
+    const char *msg = err_msg;
+    if (!msg && err_val.type == VSS_VAL_STRING && err_val.as.string) {
+        msg = err_val.as.string->chars;
+    }
+
+    if (msg) {
         if (strcmp(expected, "ZeroDivisionError") == 0 &&
-            (strstr(err_msg, "Division by zero") || strstr(err_msg, "Modulo by zero"))) {
+            (strstr(msg, "Division by zero") || strstr(msg, "Modulo by zero"))) {
             return true;
         }
-        if (strcmp(expected, "NameError") == 0 && strstr(err_msg, "Undefined variable")) {
+        if (strcmp(expected, "NameError") == 0 &&
+            (strstr(msg, "Undefined variable") || strstr(msg, "Cannot reassign to"))) {
             return true;
         }
-        if (strcmp(expected, "IOError") == 0 && strstr(err_msg, "Could not open file")) {
+        if (strcmp(expected, "IOError") == 0 &&
+            (strstr(msg, "Could not open file") || strstr(msg, "Failed to open") ||
+             strstr(msg, "Failed to read") || strstr(msg, "Failed to write") ||
+             strstr(msg, "Failed to seek file") || strstr(msg, "Failed to close") ||
+             strstr(msg, "Could not determine file size") || strstr(msg, "Out of memory reading file"))) {
             return true;
         }
         if (strcmp(expected, "TypeError") == 0 &&
-            (strstr(err_msg, "must be") || strstr(err_msg, "expects") || strstr(err_msg, "Can only add"))) {
+            (strstr(msg, "must be") || strstr(msg, "expects") || strstr(msg, "Can only add") ||
+             strstr(msg, "Can only set") || strstr(msg, "is not callable") ||
+             strstr(msg, "Cannot access fields") || strstr(msg, "Cannot set fields") ||
+             strstr(msg, "Expected at least") || strstr(msg, "Expected at most"))) {
             return true;
         }
         if (strcmp(expected, "IndexError") == 0 &&
-            (strstr(err_msg, "out of bounds") || strstr(err_msg, "bounds"))) {
+            (strstr(msg, "out of bounds") || strstr(msg, "bounds") ||
+             strstr(msg, "index out of range") || strstr(msg, "rear offset"))) {
             return true;
         }
+        if (strcmp(expected, "KeyError") == 0 &&
+            (strstr(msg, "Map key") || strstr(msg, "Field or method") ||
+             strstr(msg, "Enum member") || strstr(msg, "Static method") ||
+             (strstr(msg, "Method '") && strstr(msg, "not found")))) {
+            return true;
+        }
+        if (strcmp(expected, "ValueError") == 0 &&
+            (strstr(msg, "finite integer") || strstr(msg, "Invalid ") ||
+             strstr(msg, "size out of range"))) {
+            return true;
+        }
+        if ((strcmp(expected, "ImportError") == 0 || strcmp(expected, "ModuleNotFoundError") == 0) &&
+            (strstr(msg, "Grab module") || strstr(msg, "grabbing module") ||
+             strstr(msg, "Syntax error in module"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool has_enclosing_trap(VSS_VM *vm_inst) {
+    VSS_VM *curr = vm_inst;
+    while (curr) {
+        if (curr->trap_count > 0) return true;
+        curr = curr->prev_vm_instance;
     }
     return false;
 }
@@ -254,10 +409,40 @@ static bool error_type_matches(const char *expected, VSS_Value err_val, const ch
 static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int line) {
     VSS_VM *vm = current_vm_instance;
     VSS_CallFrame *frame = &vm->frames[vm->frame_count - 1];
+    vm->last_error_line = line;
 
     while (vm->trap_count > 0) {
         vm->trap_count--;
         VSS_TrapFrame trap = vm->traps[vm->trap_count];
+
+        if (trap.kind == VSS_TRAP_FINALLY) {
+            close_upvalues(vm, vm->stack + trap.depth);
+            while (vm->stack_top > vm->stack + trap.depth) {
+                vss_value_release(pop());
+            }
+
+            vm->frame_count = trap.frame_index;
+            frame = &vm->frames[vm->frame_count - 1];
+
+            if (trap.depth >= 3) {
+                VSS_Value stored_err = (err_val.type != VSS_VAL_EMPTY)
+                    ? err_val
+                    : vss_value_new_string(err_msg ? err_msg : "Runtime error");
+                if (err_val.type != VSS_VAL_EMPTY) {
+                    vss_value_retain(stored_err);
+                }
+                vss_value_release(vm->stack[trap.depth - 3]);
+                vm->stack[trap.depth - 3] = vss_value_new_number(2.0);
+                vss_value_release(vm->stack[trap.depth - 2]);
+                vm->stack[trap.depth - 2] = stored_err;
+                vss_value_release(vm->stack[trap.depth - 1]);
+                vm->stack[trap.depth - 1] = vss_value_new_number((double)line);
+            }
+
+            frame->ip = trap.handler_ip;
+            return true;
+        }
+
         if (!error_type_matches(trap.error_type, err_val, err_msg)) {
             continue;
         }
@@ -282,11 +467,11 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
     }
 
     if (vss_explorer_is_active()) {
-        vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
-    } else {
-        if (vm->trap_count > 0) {
-            fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
+        if (!vm->suppress_error_print) {
+            vss_explorer_vm_abort(VSS_STAGE_VM_ERROR, line, 0, err_msg ? err_msg : "Runtime error");
         }
+    } else if (!vm->suppress_error_print && !has_enclosing_trap(vm->prev_vm_instance)) {
+        fprintf(stderr, "runtime error line %d: %s\n", line, err_msg ? err_msg : "Runtime error");
         for (int i = vm->frame_count - 1; i >= 0; i--) {
             VSS_CallFrame *f = &vm->frames[i];
             VSS_ObjFunction *func = f->closure->function;
@@ -296,6 +481,7 @@ static bool dispatch_error_to_trap(VSS_Value err_val, const char *err_msg, int l
         }
     }
 
+    snprintf(last_vm_error_msg, sizeof(last_vm_error_msg), "%s", err_msg ? err_msg : "Runtime error");
     return false;
 }
 
@@ -311,38 +497,25 @@ static bool runtime_error(const char *format, ...) {
     vsnprintf(err_msg, sizeof(err_msg), format, args);
     va_end(args);
 
-    if (!vss_explorer_is_active() && vm->trap_count == 0) {
-        fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-    }
-
+    free(vm->last_error);
+    vm->last_error = safe_strdup(err_msg);
     return dispatch_error_to_trap(vss_value_new_empty(), err_msg, line);
 }
 
 static char *read_file_text(const char *path) {
     FILE *file = fopen(path, "rb");
     if (!file) return NULL;
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return NULL;
-    }
+    fseek(file, 0, SEEK_END);
     long size = ftell(file);
-    if (size < 0) {
-        fclose(file);
-        return NULL;
-    }
     rewind(file);
-    char *buffer = malloc((size_t)size + 1);
-    if (!buffer) {
-        fclose(file);
-        return NULL;
-    }
-    size_t read_bytes = fread(buffer, 1, (size_t)size, file);
+    char *buffer = malloc(size + 1);
+    size_t read_bytes = fread(buffer, 1, size, file);
     fclose(file);
     buffer[read_bytes] = '\0';
     return buffer;
 }
 
-bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
+static bool vm_run_internal(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Value module_ns) {
     if (current_vm_instance == NULL) {
         clear_module_cache();
     }
@@ -358,7 +531,15 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
         vm_ptr = malloc(sizeof(VSS_VM));
         is_resumed = false;
         vss_vm_init(vm_ptr, global_env);
+        if (module_ns.type == VSS_VAL_MAP) {
+            vm_ptr->module_ns = module_ns;
+            vss_value_retain(module_ns);
+        }
         VSS_ObjClosure *closure = vss_closure_new(func);
+        if (module_ns.type == VSS_VAL_MAP) {
+            closure->module_ns = module_ns;
+            vss_value_retain(module_ns);
+        }
         push(vss_value_new_closure(closure));
         
         frame = &vm_ptr->frames[vm_ptr->frame_count++];
@@ -371,7 +552,12 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
 #define vm (*vm_ptr)
 #define raise_runtime_error(...) do { \
     if (runtime_error(__VA_ARGS__)) goto vm_dispatch; \
-    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); } \
+    if (!is_resumed) { \
+        VSS_VM *prev = vm.prev_vm_instance; \
+        vss_vm_free(vm_ptr); \
+        free(vm_ptr); \
+        if (prev == NULL) { clear_module_cache(); vss_generator_cleanup_thread(); } \
+    } \
     return false; \
 } while (0)
 
@@ -454,11 +640,25 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_retain(val);
                     push(val);
                 } else {
-                    if (!vss_env_get(vm.globals, name, &val)) {
-                        raise_runtime_error("Undefined variable '%s'.", name);
+                    bool found_mod = false;
+                    if (frame->closure->module_ns.type == VSS_VAL_MAP) {
+                        VSS_ValMap *ns = frame->closure->module_ns.as.map;
+                        for (size_t i = 0; i < ns->count; i++) {
+                            if (strcmp(ns->entries[i].key, name) == 0) {
+                                val = ns->entries[i].value;
+                                vss_value_retain(val);
+                                push(val);
+                                found_mod = true;
+                                break;
+                            }
+                        }
                     }
-                    vss_value_retain(val);
-                    push(val);
+                    if (!found_mod) {
+                        if (!vss_env_get(vm.globals, name, &val)) {
+                            raise_runtime_error("Undefined variable '%s'.", name);
+                        }
+                        push(val);
+                    }
                 }
                 break;
             }
@@ -499,7 +699,24 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_Value name_val = frame->closure->function->chunk.constants[constant];
                 const char *name = name_val.as.string->chars;
                 VSS_Value val = peek(0);
-                if (!vss_env_assign(vm.globals, name, val)) {
+                bool updated_mod = false;
+                if (frame->closure->module_ns.type == VSS_VAL_MAP) {
+                    VSS_ValMap *ns = frame->closure->module_ns.as.map;
+                    for (size_t i = 0; i < ns->count; i++) {
+                        if (strcmp(ns->entries[i].key, name) == 0) {
+                            vss_value_release(ns->entries[i].value);
+                            ns->entries[i].value = val;
+                            vss_value_retain(val);
+                            updated_mod = true;
+                            break;
+                        }
+                    }
+                }
+                if (updated_mod) {
+                    if (vm.module_ns.type == VSS_VAL_MAP) {
+                        vss_env_assign(vm.globals, name, val);
+                    }
+                } else if (!vss_env_assign(vm.globals, name, val)) {
                     raise_runtime_error("Cannot reassign to '%s' (either constant or undefined).", name);
                 }
                 break;
@@ -562,28 +779,10 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     push(vss_value_new_number(lv / rv));
                 } else {
-                    if (!isfinite(lv) || !isfinite(rv)) {
-                        raise_runtime_error("Modulo operands must be finite numbers.");
-                    }
                     if (rv == 0.0) {
                         raise_runtime_error("Modulo by zero.");
                     }
-                    if (floor(lv) == lv && floor(rv) == rv &&
-                        lv >= -9007199254740991.0 && lv <= 9007199254740991.0 &&
-                        rv >= -9007199254740991.0 && rv <= 9007199254740991.0) {
-                        long long li = (long long)lv;
-                        long long ri = (long long)rv;
-                        if (ri == 0) {
-                            raise_runtime_error("Modulo by zero.");
-                        }
-                        if (li == LLONG_MIN && ri == -1) {
-                            push(vss_value_new_number(0.0));
-                        } else {
-                            push(vss_value_new_number((double)(li % ri)));
-                        }
-                    } else {
-                        push(vss_value_new_number(fmod(lv, rv)));
-                    }
+                    push(vss_value_new_number(fmod(lv, rv)));
                 }
                 break;
             }
@@ -729,7 +928,8 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
             case VSS_OP_CALL: {
                 uint8_t arg_count = *frame->ip++;
                 VSS_Value callee_val = peek(arg_count);
-                if (callee_val.type != VSS_VAL_CLOSURE && callee_val.type != VSS_VAL_NATIVE && callee_val.type != VSS_VAL_CLASS) {
+                if (callee_val.type != VSS_VAL_CLOSURE && callee_val.type != VSS_VAL_NATIVE &&
+                    callee_val.type != VSS_VAL_BOUND_NATIVE && callee_val.type != VSS_VAL_CLASS) {
                     raise_runtime_error("VSS_Value is not callable.");
                 }
                 
@@ -762,10 +962,14 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                             }
                             bound->receiver = inst;
                             vss_value_retain(inst);
+                            bound->module_ns = create_val.as.closure->module_ns;
+                            vss_value_retain(bound->module_ns);
                         } else if (create_val.type == VSS_VAL_FUNCTION) {
                             bound = vss_closure_new(create_val.as.function);
                             bound->receiver = inst;
                             vss_value_retain(inst);
+                            bound->module_ns = create_val.as.closure->module_ns;
+                            vss_value_retain(bound->module_ns);
                         } else {
                             for (int i = 0; i <= arg_count; i++) {
                                 vss_value_release(pop());
@@ -872,6 +1076,37 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     next_frame->prof_start_ms = vss_vm_profile_enabled ? vss_time_ms() : 0.0;
                     
                     frame = next_frame;
+                } else if (callee_val.type == VSS_VAL_BOUND_NATIVE) {
+                    VSS_ObjBoundNative *bn = callee_val.as.bound_native;
+                    VSS_Value *args = vm.stack_top - arg_count;
+                    VSS_Value stack_buf[32];
+                    VSS_Value *full_args = (arg_count + 1 <= 32)
+                        ? stack_buf
+                        : (VSS_Value *)malloc(sizeof(VSS_Value) * ((size_t)arg_count + 1));
+                    full_args[0] = bn->receiver;
+                    for (size_t i = 0; i < (size_t)arg_count; i++) {
+                        full_args[i + 1] = args[i];
+                    }
+
+                    bool err = false;
+                    char *err_msg = NULL;
+                    VSS_Value ret = bn->method((size_t)arg_count + 1, full_args, &err, &err_msg);
+                    if (full_args != stack_buf) {
+                        free(full_args);
+                    }
+                    current_vm_instance = vm_ptr;
+
+                    if (err) {
+                        char err_copy[512];
+                        snprintf(err_copy, sizeof(err_copy), "%s", err_msg ? err_msg : "Runtime error");
+                        free(err_msg);
+                        raise_runtime_error("%s", err_copy);
+                    }
+
+                    for (int i = 0; i <= arg_count; i++) {
+                        vss_value_release(pop());
+                    }
+                    push(ret);
                 } else {
                     VSS_NativeFnPtr native = callee_val.as.native;
                     VSS_Value *args = vm.stack_top - arg_count;
@@ -912,6 +1147,13 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 VSS_ObjClosure *cls = vss_closure_new(func);
                 cls->receiver = frame->closure->receiver;
                 vss_value_retain(cls->receiver);
+                if (frame->closure->module_ns.type == VSS_VAL_MAP) {
+                    cls->module_ns = frame->closure->module_ns;
+                    vss_value_retain(cls->module_ns);
+                } else if (vm.module_ns.type == VSS_VAL_MAP) {
+                    cls->module_ns = vm.module_ns;
+                    vss_value_retain(cls->module_ns);
+                }
                 VSS_Value cls_val = vss_value_new_closure(cls);
                 push(cls_val);
                 
@@ -941,19 +1183,27 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_value_retain(ret_val);
                 }
                 
+                while (vm.trap_count > 0 && vm.traps[vm.trap_count - 1].frame_index >= vm.frame_count) {
+                    vm.trap_count--;
+                }
                 vm.frame_count--;
                 if (vm.frame_count == 0) {
-                    vss_value_release(pop()); // pop closure
+                    while (vm.stack_top > frame->slots) {
+                        vss_value_release(pop());
+                    }
                     push(ret_val);
                     if (is_resumed) {
                         vm.yielded = false;
-                        *vss_yield_target = vm;
+                        if (vss_yield_target && vss_yield_target != &vm) {
+                            *vss_yield_target = vm;
+                        }
                         current_vm_instance = vm.prev_vm_instance;
                         return true;
                     }
                     vss_vm_free(&vm);
                     if (vm.prev_vm_instance == NULL) {
                         clear_module_cache();
+                        vss_generator_cleanup_thread();
                     }
                     if (!is_resumed) {
                         free(vm_ptr);
@@ -980,6 +1230,9 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     return true;
                 } else {
                     close_upvalues(&vm, frame->slots);
+                    while (vm.trap_count > 0 && vm.traps[vm.trap_count - 1].frame_index >= vm.frame_count) {
+                        vm.trap_count--;
+                    }
                     vm.frame_count--;
                     if (vm.frame_count == 0) {
                         vss_value_release(pop());
@@ -987,6 +1240,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                         vss_vm_free(&vm);
                         if (vm.prev_vm_instance == NULL) {
                             clear_module_cache();
+                            vss_generator_cleanup_thread();
                         }
                         if (!is_resumed) {
                             free(vm_ptr);
@@ -1124,9 +1378,28 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                             break;
                         }
                     }
+                    if (!found) {
+                        VSS_Value bound;
+                        if (vss_lookup_builtin_method(receiver, key, &bound)) {
+                            push(bound);
+                            found = true;
+                        }
+                    }
                     vss_value_release(receiver); vss_value_release(field);
                     if (!found) {
                         raise_runtime_error("Map key '%s' not found.", key);
+                    }
+                } else if (receiver.type == VSS_VAL_STRING || receiver.type == VSS_VAL_LIST || receiver.type == VSS_VAL_BUFFER) {
+                    VSS_Value bound;
+                    bool found = vss_lookup_builtin_method(receiver, key, &bound);
+                    VSS_ValueType rtype = receiver.type;
+                    vss_value_release(receiver); vss_value_release(field);
+                    if (found) {
+                        push(bound);
+                    } else {
+                        const char *tname = (rtype == VSS_VAL_STRING) ? "string" :
+                                            (rtype == VSS_VAL_LIST) ? "list" : "buffer";
+                        raise_runtime_error("Unknown %s method '%s'.", tname, key);
                     }
                 } else if (receiver.type == VSS_VAL_INSTANCE) {
                     VSS_ValMap *m = receiver.as.instance->fields;
@@ -1469,11 +1742,15 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     }
                     bound->receiver = mine_val;
                     vss_value_retain(mine_val);
+                    bound->module_ns = method_val.as.closure->module_ns;
+                    vss_value_retain(bound->module_ns);
                     push(vss_value_new_closure(bound));
                 } else if (method_val.type == VSS_VAL_FUNCTION) {
                     VSS_ObjClosure *bound = vss_closure_new(method_val.as.function);
                     bound->receiver = mine_val;
                     vss_value_retain(mine_val);
+                    bound->module_ns = method_val.as.closure->module_ns;
+                    vss_value_retain(bound->module_ns);
                     push(vss_value_new_closure(bound));
                 } else {
                     vss_value_retain(method_val);
@@ -1508,6 +1785,7 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 trap->frame_index = vm.frame_count;
                 trap->handler_ip = frame->ip + offset;
                 trap->error_type = NULL;
+                trap->kind = VSS_TRAP_RESCUE;
                 break;
             }
             case VSS_OP_ATTEMPT_TYPED: {
@@ -1524,6 +1802,34 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 trap->frame_index = vm.frame_count;
                 trap->handler_ip = base_ip + offset;
                 trap->error_type = (type_val.type == VSS_VAL_STRING) ? type_val.as.string->chars : NULL;
+                trap->kind = VSS_TRAP_RESCUE;
+                break;
+            }
+            case VSS_OP_FINALLY: {
+                uint16_t offset = (uint16_t)(frame->ip[0] << 8) | frame->ip[1];
+                frame->ip += 2;
+                if (vm.trap_count >= VSS_TRAPS_MAX) {
+                    raise_runtime_error("Too many nested rescue attempt traps.");
+                }
+                VSS_TrapFrame *trap = &vm.traps[vm.trap_count++];
+                trap->depth = (int)(vm.stack_top - vm.stack);
+                trap->frame_index = vm.frame_count;
+                trap->handler_ip = frame->ip + offset;
+                trap->error_type = NULL;
+                trap->kind = VSS_TRAP_FINALLY;
+                break;
+            }
+            case VSS_OP_MATCH_ERR: {
+                uint16_t type_const = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value err_val = peek(0);
+                VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
+                const char *expected = (type_val.type == VSS_VAL_STRING && type_val.as.string)
+                    ? type_val.as.string->chars : NULL;
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                bool matched = error_type_matches(expected, err_val, err_msg);
+                push(vss_value_new_bool(matched));
                 break;
             }
             case VSS_OP_RAISE: {
@@ -1531,18 +1837,28 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 size_t off = frame->ip - frame->closure->function->chunk.code - 1;
                 int line = frame->closure->function->chunk.lines[off];
                 char err_msg[512];
-                if (err_val.type == VSS_VAL_STRING && err_val.as.string) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.string->chars);
-                } else if (err_val.type == VSS_VAL_INSTANCE && err_val.as.instance && err_val.as.instance->klass) {
-                    snprintf(err_msg, sizeof(err_msg), "%s", err_val.as.instance->klass->name);
-                } else {
-                    char *s = vss_value_to_string(err_val);
-                    snprintf(err_msg, sizeof(err_msg), "%s", s ? s : "Error");
-                    free(s);
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                free(vm.last_error);
+                vm.last_error = safe_strdup(err_msg);
+                bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
+                vss_value_release(err_val);
+                if (!trapped) {
+                    if (!is_resumed) {
+                        VSS_VM *prev = vm.prev_vm_instance;
+                        vss_vm_free(vm_ptr);
+                        free(vm_ptr);
+                        if (prev == NULL) { clear_module_cache(); vss_generator_cleanup_thread(); }
+                    }
+                    return false;
                 }
-                if (!vss_explorer_is_active() && vm.trap_count == 0) {
-                    fprintf(stderr, "runtime error line %d: %s\n", line, err_msg);
-                }
+                break;
+            }
+            case VSS_OP_RETHROW: {
+                VSS_Value err_val = pop();
+                size_t off = frame->ip - frame->closure->function->chunk.code - 1;
+                int line = (vm.last_error_line > 0) ? vm.last_error_line : frame->closure->function->chunk.lines[off];
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
                 bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
                 vss_value_release(err_val);
                 if (!trapped) {
@@ -1551,97 +1867,97 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 }
                 break;
             }
+            case VSS_OP_RETHROW_AT: {
+                VSS_Value line_val = pop();
+                VSS_Value err_val = pop();
+                size_t off = frame->ip - frame->closure->function->chunk.code - 1;
+                int line = (line_val.type == VSS_VAL_NUMBER && line_val.as.number > 0)
+                    ? (int)line_val.as.number
+                    : frame->closure->function->chunk.lines[off];
+                vss_value_release(line_val);
+                char err_msg[512];
+                format_error_message(err_val, err_msg, sizeof(err_msg));
+                bool trapped = dispatch_error_to_trap(err_val, err_msg, line);
+                vss_value_release(err_val);
+                if (!trapped) {
+                    if (!is_resumed) { vss_vm_free(vm_ptr); free(vm_ptr); }
+                    return false;
+                }
+                break;
+            }
+            case VSS_OP_UNWIND: {
+                uint8_t slot = *frame->ip++;
+                VSS_Value *target = frame->slots + slot;
+                if (target < vm.stack_top) {
+                    close_upvalues(&vm, target);
+                    while (vm.stack_top > target) {
+                        vss_value_release(pop());
+                    }
+                }
+                break;
+            }
             case VSS_OP_END_ATTEMPT: {
                 if (vm.trap_count > 0) vm.trap_count--;
                 break;
             }
             case VSS_OP_GRAB:
-            case VSS_OP_GRAB_LONG: {
-                uint32_t name_const;
+            case VSS_OP_GRAB_LONG:
+            case VSS_OP_GRAB_AS:
+            case VSS_OP_GRAB_AS_LONG: {
+                uint32_t name_const = 0;
+                const char *alias_name = NULL;
                 if (instruction == VSS_OP_GRAB) {
                     name_const = *frame->ip++;
+                } else if (instruction == VSS_OP_GRAB_LONG) {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    name_const = (uint32_t)b1 | ((uint32_t)b2 << 8) | ((uint32_t)b3 << 16);
+                } else if (instruction == VSS_OP_GRAB_AS) {
+                    name_const = *frame->ip++;
+                    uint8_t alias_const = *frame->ip++;
+                    alias_name = frame->closure->function->chunk.constants[alias_const].as.string->chars;
                 } else {
                     uint8_t b1 = *frame->ip++;
                     uint8_t b2 = *frame->ip++;
                     uint8_t b3 = *frame->ip++;
-                    name_const = b1 | (b2 << 8) | (b3 << 16);
+                    name_const = (uint32_t)b1 | ((uint32_t)b2 << 8) | ((uint32_t)b3 << 16);
+                    uint8_t a1 = *frame->ip++;
+                    uint8_t a2 = *frame->ip++;
+                    uint8_t a3 = *frame->ip++;
+                    uint32_t alias_const = (uint32_t)a1 | ((uint32_t)a2 << 8) | ((uint32_t)a3 << 16);
+                    alias_name = frame->closure->function->chunk.constants[alias_const].as.string->chars;
                 }
                 VSS_Value name_val = frame->closure->function->chunk.constants[name_const];
                 const char *module_name = name_val.as.string->chars;
-                
-                CachedModule *cached = get_cached_module(module_name);
+                const char *importer_path = frame->closure->function->source_path;
+
+                char filepath[1024];
+                char canonical_path[1024];
+                if (!vss_resolve_module_path(module_name, importer_path,
+                                             filepath, sizeof(filepath),
+                                             canonical_path, sizeof(canonical_path))) {
+                    raise_runtime_error("Grab module '%s' not found.", module_name);
+                }
+
+                char derived_bind[256];
+                vss_derive_module_binding_name(module_name, derived_bind, sizeof(derived_bind));
+
+                CachedModule *cached = get_cached_module(canonical_path);
                 VSS_Value exports;
-                
+
                 if (cached) {
                     if (cached->is_loading) {
-                        raise_runtime_error("Circular dependency detected grabbing module '%s'.", module_name);
+                        char cycle_chain[384];
+                        format_cycle_chain(canonical_path, module_name, cycle_chain, sizeof(cycle_chain));
+                        raise_runtime_error("Circular dependency detected: %s", cycle_chain);
                     }
                     exports = cached->exports;
+                    vss_value_retain(exports);
                 } else {
-                    char filepath[512];
-                    const char *clean_mod = module_name;
-                    if (strncmp(clean_mod, "./", 2) == 0 || strncmp(clean_mod, ".\\", 2) == 0) {
-                        clean_mod += 2;
-                    }
-                    const char *candidates[10];
-                    char cand_buf[10][512];
-                    int cand_count = 0;
-                    char exe_dir[384] = {0};
-                    vss_get_exe_dir(exe_dir, sizeof(exe_dir));
-                    const char *stdlib_env = getenv("VSS_STDLIB_DIR");
-
-                    /* 1. Explicit project modules */
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "src/%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-
-                    /* 2. Installed project dependencies */
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), ".vss_modules/%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), ".vss_modules/%s/index.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-
-                    /* 3. Explicit stdlib override, then authoritative exe-relative packages */
-                    if (stdlib_env && stdlib_env[0]) {
-                        snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "%s/%s.vss", stdlib_env, clean_mod);
-                        candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    }
-                    if (exe_dir[0]) {
-                        snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "%s/../packages/%s.vss", exe_dir, clean_mod);
-                        candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                        snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "%s/packages/%s.vss", exe_dir, clean_mod);
-                        candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    }
-
-                    /* 4. CWD-relative standard library / workspace fallbacks */
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "packages/%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "browser/%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-                    snprintf(cand_buf[cand_count], sizeof(cand_buf[0]), "examples/%s.vss", clean_mod);
-                    candidates[cand_count] = cand_buf[cand_count]; cand_count++;
-
-                    FILE *f = NULL;
-                    for (int ci = 0; ci < cand_count; ci++) {
-                        if (candidates[ci][0] == '\0') continue;
-                        f = fopen(candidates[ci], "rb");
-                        if (f) {
-                            size_t clen = strlen(candidates[ci]);
-                            if (clen >= sizeof(filepath)) clen = sizeof(filepath) - 1;
-                            memcpy(filepath, candidates[ci], clen);
-                            filepath[clen] = '\0';
-                            break;
-                        }
-                    }
-                    if (!f) {
-                        raise_runtime_error("Grab module '%s' not found.", module_name);
-                    }
-                    fclose(f);
-                    
                     char *source = read_file_text(filepath);
                     if (!source) {
-                        raise_runtime_error("Could not read module '%s'.", module_name);
+                        raise_runtime_error("Could not read module '%s'.", filepath);
                     }
                     vss_compile_lock();
                     VSS_Lexer mod_lexer;
@@ -1650,95 +1966,83 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                     vss_parser_init(&mod_parser, &mod_lexer);
                     VSS_Block mod_ast = vss_parse_program(&mod_parser);
                     free(source);
-                    
+
                     if (mod_parser.had_error) {
                         vss_block_free(mod_ast);
                         vss_compile_unlock();
                         raise_runtime_error("Syntax error in module '%s'.", module_name);
                     }
-                    if (!vss_semantic_analyze(mod_ast)) {
-                        vss_block_free(mod_ast);
-                        vss_compile_unlock();
-                        raise_runtime_error("Semantic error in module '%s'.", module_name);
-                    }
-                    
-                    VSS_ObjFunction *mod_func = vss_compile_program(mod_ast);
+
+                    VSS_ObjFunction *mod_func = vss_compile_program_with_path(mod_ast, filepath);
                     vss_block_free(mod_ast);
-                    if (!mod_func) {
-                        vss_compile_unlock();
-                        raise_runtime_error("Compilation failed for module '%s'.", module_name);
-                    }
-                    
+
                     VSS_Env *mod_env = vss_env_new(NULL);
                     vss_register_builtins(mod_env);
                     vss_compile_unlock();
-                    
-                    VSS_Value empty_map = vss_value_new_map();
-                    add_cached_module(module_name, empty_map, true);
-                    vss_value_release(empty_map);
-                    
-                    bool run_success = vss_vm_run(mod_func, mod_env);
-                    vss_function_release(mod_func);
-                    
-                    if (!run_success) {
-                        remove_cached_module(module_name);
-                        vss_env_release(mod_env);
-                        raise_runtime_error("Runtime error while loading module '%s'.", module_name);
-                    }
-                    
+
                     exports = vss_value_new_map();
+                    add_cached_module(canonical_path, exports, true);
+                    push_loading_module(canonical_path, module_name);
+
+                    last_vm_error_msg[0] = '\0';
+                    bool run_success = vss_vm_run_module(mod_func, mod_env, exports);
+                    vss_function_release(mod_func);
+
+                    pop_loading_module();
+
+                    if (!run_success) {
+                        remove_cached_module(canonical_path);
+                        vss_value_release(exports);
+                        vss_env_release(mod_env);
+                        if (last_vm_error_msg[0] != '\0') {
+                            char propagated[512];
+                            snprintf(propagated, sizeof(propagated), "%s", last_vm_error_msg);
+                            last_vm_error_msg[0] = '\0';
+                            raise_runtime_error("%s", propagated);
+                        }
+                        raise_runtime_error("Failed to initialize module '%s'.", module_name);
+                    }
+
                     VSS_ValMap *m = exports.as.map;
                     for (size_t i = 0; i < mod_env->count; i++) {
                         if (strncmp(mod_env->items[i].name, "__", 2) == 0) continue;
-                        VSS_ValMapEntry *next_entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
-                        if (!next_entries) {
-                            remove_cached_module(module_name);
-                            vss_value_release(exports);
-                            vss_env_release(mod_env);
-                            raise_runtime_error("Out of memory collecting exports from module '%s'.", module_name);
-                        }
-                        m->entries = next_entries;
+                        m->entries = realloc(m->entries, sizeof(VSS_ValMapEntry) * (m->count + 1));
                         m->entries[m->count].key = safe_strdup(mod_env->items[i].name);
                         m->entries[m->count].value = mod_env->items[i].value;
                         vss_value_retain(mod_env->items[i].value);
                         m->count++;
                     }
-                    
-                    if (m->count == 1 && strcmp(m->entries[0].key, module_name) == 0) {
+
+                    if (m->count == 1 &&
+                        (strcmp(m->entries[0].key, module_name) == 0 ||
+                         strcmp(m->entries[0].key, derived_bind) == 0)) {
                         VSS_Value inner = m->entries[0].value;
                         vss_value_retain(inner);
                         vss_value_release(exports);
                         exports = inner;
                     }
-                    
-                    CachedModule *load_entry = get_cached_module(module_name);
+
+                    CachedModule *load_entry = get_cached_module(canonical_path);
                     if (load_entry) {
                         vss_value_release(load_entry->exports);
                         load_entry->exports = exports;
                         vss_value_retain(exports);
                         load_entry->is_loading = false;
                     }
-                    
+
                     vss_env_release(mod_env);
                 }
-                
-                const char *bind_name = module_name;
-                const char *last_slash = strrchr(module_name, '/');
-                const char *last_bslash = strrchr(module_name, '\\');
-                if (last_slash && (!last_bslash || last_slash > last_bslash)) {
-                    bind_name = last_slash + 1;
-                } else if (last_bslash) {
-                    bind_name = last_bslash + 1;
-                }
+
+                const char *bind_name = (alias_name && alias_name[0] != '\0') ? alias_name : derived_bind;
                 vss_env_define(vm.globals, bind_name, exports);
-                
-                if (exports.type == VSS_VAL_MAP) {
+
+                if ((!alias_name || alias_name[0] == '\0') && exports.type == VSS_VAL_MAP) {
                     VSS_ValMap *m = exports.as.map;
                     for (size_t i = 0; i < m->count; i++) {
                         vss_env_define(vm.globals, m->entries[i].key, m->entries[i].value);
                     }
                 }
-                
+
                 vss_value_release(exports);
                 break;
             }
@@ -1904,10 +2208,385 @@ bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
                 vss_value_release(seq); vss_value_release(start_val); vss_value_release(stop_val);
                 break;
             }
+            case VSS_OP_IS_LIST: {
+                VSS_Value v = pop();
+                bool ok = (v.type == VSS_VAL_LIST);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_IS_MAP: {
+                VSS_Value v = pop();
+                bool ok = (v.type == VSS_VAL_MAP);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_IS_TYPE:
+            case VSS_OP_IS_TYPE_LONG: {
+                uint32_t type_const;
+                if (instruction == VSS_OP_IS_TYPE) {
+                    type_const = *frame->ip++;
+                } else {
+                    uint8_t b1 = *frame->ip++;
+                    uint8_t b2 = *frame->ip++;
+                    uint8_t b3 = *frame->ip++;
+                    type_const = b1 | (b2 << 8) | (b3 << 16);
+                }
+                VSS_Value type_val = frame->closure->function->chunk.constants[type_const];
+                const char *tname = (type_val.type == VSS_VAL_STRING && type_val.as.string) ? type_val.as.string->chars : "";
+                VSS_Value v = pop();
+                bool ok = vss_value_matches_type(v, tname);
+                vss_value_release(v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_RANGE_CHECK: {
+                uint8_t is_inc = *frame->ip++;
+                VSS_Value stop_v = pop();
+                VSS_Value start_v = pop();
+                VSS_Value val = pop();
+                bool ok = false;
+                if (val.type == VSS_VAL_NUMBER && start_v.type == VSS_VAL_NUMBER && stop_v.type == VSS_VAL_NUMBER) {
+                    double n = val.as.number;
+                    double lo = start_v.as.number;
+                    double hi = stop_v.as.number;
+                    if (!isnan(n) && !isnan(lo) && !isnan(hi)) {
+                        ok = (n >= lo) && (is_inc ? (n <= hi) : (n < hi));
+                    }
+                } else if (val.type == VSS_VAL_STRING && start_v.type == VSS_VAL_STRING && stop_v.type == VSS_VAL_STRING) {
+                    const char *s = val.as.string->chars ? val.as.string->chars : "";
+                    const char *lo = start_v.as.string->chars ? start_v.as.string->chars : "";
+                    const char *hi = stop_v.as.string->chars ? stop_v.as.string->chars : "";
+                    int c1 = strcmp(s, lo);
+                    int c2 = strcmp(s, hi);
+                    ok = (c1 >= 0) && (is_inc ? (c2 <= 0) : (c2 < 0));
+                }
+                vss_value_release(val);
+                vss_value_release(start_v);
+                vss_value_release(stop_v);
+                push(vss_value_new_bool(ok));
+                break;
+            }
+            case VSS_OP_ITER_NEXT: {
+                uint8_t idx_slot = *frame->ip++;
+                uint16_t exit_offset = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value target = pop();
+                if (target.type == VSS_VAL_LIST || target.type == VSS_VAL_STRING || target.type == VSS_VAL_BUFFER) {
+                    VSS_Value idx_val = frame->slots[idx_slot];
+                    size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                                 ? (size_t)idx_val.as.number
+                                 : 0;
+                    size_t len = 0;
+                    if (target.type == VSS_VAL_LIST) {
+                        len = target.as.list->count;
+                    } else if (target.type == VSS_VAL_BUFFER) {
+                        if (target.as.buffer->is_secret) {
+                            vss_value_release(target);
+                            raise_runtime_error("Iteration is not permitted on SecretBuffer.");
+                        }
+                        len = target.as.buffer->size;
+                    } else {
+                        len = target.as.string->chars ? strlen(target.as.string->chars) : 0;
+                    }
+
+                    if (idx < len) {
+                        VSS_Value item = vss_value_new_empty();
+                        if (target.type == VSS_VAL_LIST) {
+                            item = target.as.list->items[idx];
+                            vss_value_retain(item);
+                        } else if (target.type == VSS_VAL_BUFFER) {
+                            item = vss_value_new_number((double)target.as.buffer->data[idx]);
+                        } else {
+                            char ch_buf[2] = { target.as.string->chars[idx], '\0' };
+                            item = vss_value_new_string(ch_buf);
+                        }
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(item);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else if (target.type == VSS_VAL_MAP) {
+                    VSS_Value idx_val = frame->slots[idx_slot];
+                    size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                                 ? (size_t)idx_val.as.number : 0;
+                    if (idx < target.as.map->count) {
+                        VSS_Value key = vss_value_new_string(target.as.map->entries[idx].key);
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(key);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else if (vss_is_generator_instance(target)) {
+                    bool has_item = false;
+                    VSS_Value item = vss_value_new_empty();
+                    char *gen_err = NULL;
+                    bool ok = vss_generator_step_instance(target, &has_item, &item, &gen_err);
+                    vss_value_release(target);
+                    if (!ok) {
+                        char err_copy[512];
+                        snprintf(err_copy, sizeof(err_copy), "%s", gen_err ? gen_err : "Generator iteration error.");
+                        free(gen_err);
+                        raise_runtime_error("%s", err_copy);
+                    }
+                    if (has_item) {
+                        push(item);
+                    } else {
+                        vss_value_release(item);
+                        frame->ip += exit_offset;
+                    }
+                } else {
+                    vss_value_release(target);
+                    raise_runtime_error("Iteration expects a list, map, string, buffer, or Generator.");
+                }
+                break;
+            }
+            case VSS_OP_ITER_NEXT_PAIR: {
+                uint8_t idx_slot = *frame->ip++;
+                uint16_t exit_offset = (uint16_t)((frame->ip[0] << 8) | frame->ip[1]);
+                frame->ip += 2;
+                VSS_Value target = pop();
+                VSS_Value idx_val = frame->slots[idx_slot];
+                size_t idx = (idx_val.type == VSS_VAL_NUMBER && idx_val.as.number >= 0.0)
+                             ? (size_t)idx_val.as.number : 0;
+                if (target.type == VSS_VAL_MAP) {
+                    if (idx < target.as.map->count) {
+                        VSS_Value k = vss_value_new_string(target.as.map->entries[idx].key);
+                        VSS_Value v = target.as.map->entries[idx].value;
+                        vss_value_retain(v);
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(k);
+                        push(v);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else if (target.type == VSS_VAL_LIST || target.type == VSS_VAL_STRING || target.type == VSS_VAL_BUFFER) {
+                    size_t len = 0;
+                    if (target.type == VSS_VAL_LIST) len = target.as.list->count;
+                    else if (target.type == VSS_VAL_BUFFER) {
+                        if (target.as.buffer->is_secret) {
+                            vss_value_release(target);
+                            raise_runtime_error("Iteration is not permitted on SecretBuffer.");
+                        }
+                        len = target.as.buffer->size;
+                    } else {
+                        len = target.as.string->chars ? strlen(target.as.string->chars) : 0;
+                    }
+                    if (idx < len) {
+                        VSS_Value item = vss_value_new_empty();
+                        if (target.type == VSS_VAL_LIST) {
+                            item = target.as.list->items[idx];
+                            vss_value_retain(item);
+                        } else if (target.type == VSS_VAL_BUFFER) {
+                            item = vss_value_new_number((double)target.as.buffer->data[idx]);
+                        } else {
+                            char ch_buf[2] = { target.as.string->chars[idx], '\0' };
+                            item = vss_value_new_string(ch_buf);
+                        }
+                        vss_value_release(frame->slots[idx_slot]);
+                        frame->slots[idx_slot] = vss_value_new_number((double)(idx + 1));
+                        push(vss_value_new_number((double)idx));
+                        push(item);
+                    } else {
+                        frame->ip += exit_offset;
+                    }
+                    vss_value_release(target);
+                } else {
+                    vss_value_release(target);
+                    raise_runtime_error("Pair iteration expects a map, list, string, or buffer.");
+                }
+                break;
+            }
             default:
                 raise_runtime_error("Unknown VSS_VM instruction %d.", instruction);
         }
     }
 #undef raise_runtime_error
 #undef vm
+}
+
+bool vss_vm_run(VSS_ObjFunction *func, VSS_Env *global_env) {
+    return vm_run_internal(func, global_env, vss_value_new_empty());
+}
+
+bool vss_vm_run_module(VSS_ObjFunction *func, VSS_Env *global_env, VSS_Value module_ns) {
+    return vm_run_internal(func, global_env, module_ns);
+}
+
+VSS_Value vss_vm_invoke_value(VSS_Value callee, size_t arg_count, VSS_Value *args, bool *out_error, char **out_error_msg) {
+    if (callee.type == VSS_VAL_NATIVE) {
+        VSS_VM *caller_vm = current_vm_instance;
+        VSS_Value ret = callee.as.native(arg_count, args, out_error, out_error_msg);
+        current_vm_instance = caller_vm;
+        return ret;
+    }
+    if (callee.type == VSS_VAL_BOUND_NATIVE) {
+        VSS_ObjBoundNative *bn = callee.as.bound_native;
+        VSS_Value stack_buf[32];
+        VSS_Value *full_args = (arg_count + 1 <= 32)
+            ? stack_buf
+            : (VSS_Value *)malloc(sizeof(VSS_Value) * (arg_count + 1));
+        full_args[0] = bn->receiver;
+        for (size_t i = 0; i < arg_count; i++) {
+            full_args[i + 1] = args[i];
+        }
+        VSS_VM *caller_vm = current_vm_instance;
+        VSS_Value ret = bn->method(arg_count + 1, full_args, out_error, out_error_msg);
+        current_vm_instance = caller_vm;
+        if (full_args != stack_buf) free(full_args);
+        return ret;
+    }
+    if (callee.type == VSS_VAL_CLASS) {
+        VSS_Value inst = vss_value_new_instance(callee.as.klass);
+        VSS_ObjClass *curr = callee.as.klass;
+        VSS_Value create_val = vss_value_new_empty();
+        bool found = false;
+        while (curr) {
+            for (size_t i = 0; i < curr->methods->count; i++) {
+                if (strcmp(curr->methods->entries[i].key, "create") == 0) {
+                    create_val = curr->methods->entries[i].value;
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+            curr = curr->parent;
+        }
+        if (!found) {
+            if (arg_count != 0) {
+                vss_value_release(inst);
+                char msg_buf[160];
+                snprintf(msg_buf, sizeof(msg_buf), "Constructor 'create' not found on class '%s'.",
+                         callee.as.klass->name ? callee.as.klass->name : "");
+                *out_error = true;
+                *out_error_msg = safe_strdup(msg_buf);
+                return vss_value_new_empty();
+            }
+            return inst;
+        }
+        VSS_ObjClosure *bound = NULL;
+        if (create_val.type == VSS_VAL_CLOSURE) {
+            bound = vss_closure_new(create_val.as.closure->function);
+            for (int i = 0; i < bound->upvalue_count; i++) {
+                bound->upvalues[i] = create_val.as.closure->upvalues[i];
+                if (bound->upvalues[i]) vss_upvalue_retain(bound->upvalues[i]);
+            }
+        } else if (create_val.type == VSS_VAL_FUNCTION) {
+            bound = vss_closure_new(create_val.as.function);
+        } else {
+            return inst;
+        }
+        bound->receiver = inst;
+        vss_value_retain(inst);
+        VSS_Value bound_val = vss_value_new_closure(bound);
+        VSS_Value res = vss_vm_invoke_value(bound_val, arg_count, args, out_error, out_error_msg);
+        vss_value_release(bound_val);
+        vss_value_release(inst);
+        return res;
+    }
+    if (callee.type != VSS_VAL_CLOSURE) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Callback value is not callable.");
+        return vss_value_new_empty();
+    }
+
+    VSS_ObjClosure *cl = callee.as.closure;
+    VSS_ObjFunction *fn = cl->function;
+    if (fn->param_count + 1 >= VSS_STACK_MAX || arg_count + 1 >= VSS_STACK_MAX) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Stack overflow preparing callback arguments.");
+        return vss_value_new_empty();
+    }
+    if (arg_count < fn->min_param_count) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Expected at least %zu arguments but got %zu.", fn->min_param_count, arg_count);
+        *out_error = true;
+        *out_error_msg = safe_strdup(buf);
+        return vss_value_new_empty();
+    }
+    if (!fn->has_gather && arg_count > fn->param_count) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Expected at most %zu arguments but got %zu.", fn->param_count, arg_count);
+        *out_error = true;
+        *out_error_msg = safe_strdup(buf);
+        return vss_value_new_empty();
+    }
+
+    VSS_VM *caller_vm = current_vm_instance;
+    VSS_VM *prev_yield_target = vss_yield_target;
+    VSS_VM *sub = (VSS_VM *)malloc(sizeof(VSS_VM));
+    if (!sub) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Out of memory allocating VM call frame.");
+        return vss_value_new_empty();
+    }
+    vss_vm_init(sub, caller_vm ? caller_vm->globals : NULL);
+    sub->suppress_error_print = true;
+
+    vss_value_retain(callee);
+    *sub->stack_top++ = callee;
+
+    if (fn->has_gather) {
+        size_t fixed_count = fn->param_count - 1;
+        for (size_t i = 0; i < fixed_count; i++) {
+            VSS_Value v = (i < arg_count) ? args[i] : vss_value_new_empty();
+            vss_value_retain(v);
+            *sub->stack_top++ = v;
+        }
+        VSS_Value gather_val = vss_value_new_list();
+        for (size_t i = fixed_count; i < arg_count; i++) {
+            vss_value_retain(args[i]);
+            vss_val_list_append(gather_val.as.list, args[i]);
+        }
+        *sub->stack_top++ = gather_val;
+    } else {
+        for (size_t i = 0; i < arg_count; i++) {
+            vss_value_retain(args[i]);
+            *sub->stack_top++ = args[i];
+        }
+        for (size_t i = arg_count; i < fn->param_count; i++) {
+            *sub->stack_top++ = vss_value_new_empty();
+        }
+    }
+
+    VSS_CallFrame *f = &sub->frames[sub->frame_count++];
+    f->closure = cl;
+    f->ip = fn->chunk.code;
+    f->slots = sub->stack;
+    f->prof_start_ms = vss_vm_profile_enabled ? vss_time_ms() : 0.0;
+
+    vss_resume_vm = sub;
+    vss_yield_target = sub;
+    bool ok = vss_vm_run(NULL, NULL);
+    vss_yield_target = prev_yield_target;
+
+    if (!ok) {
+        *out_error = true;
+        *out_error_msg = safe_strdup(sub->last_error ? sub->last_error : "Callback runtime error");
+        vss_vm_free(sub);
+        free(sub);
+        current_vm_instance = caller_vm;
+        return vss_value_new_empty();
+    }
+    if (sub->yielded) {
+        *out_error = true;
+        *out_error_msg = safe_strdup("Cannot yield from callback inside collection method.");
+        vss_vm_free(sub);
+        free(sub);
+        current_vm_instance = caller_vm;
+        return vss_value_new_empty();
+    }
+
+    VSS_Value ret = *(--sub->stack_top);
+    vss_vm_free(sub);
+    free(sub);
+    current_vm_instance = caller_vm;
+    return ret;
 }

@@ -65,6 +65,30 @@
       "recomputed_uncommitted_estimate": 253606,
       "clean_db_size_mb": 89.12,
       "stress_db_size_mb": 89.12
+    },
+    {
+      "run_id": "release_candidate_v3_4_0_rc1_final",
+      "recorded_at": "2026-12-20T15:44:00+05:30",
+      "branch": "release/vss-3.4.0-phase17-rc1",
+      "version_reported": "3.4.0-phase17-rc1",
+      "compiler": "MSVC cl.exe 19.52.37032 (x64, Release)",
+      "sqlite_runtime": "3.47.2 (static-amalgamation)",
+      "sqlite_verification_cli": "3.50.6",
+      "total_records": 1000000,
+      "distinct_committed_records": 1000000,
+      "batch_size": 5000,
+      "random_seed": 20261220,
+      "forced_interruptions": 100,
+      "missing_records": 0,
+      "duplicate_committed_results": 0,
+      "incorrect_values": 0,
+      "uninterrupted_durable_sec": 4.90,
+      "interrupted_stress_total_sec": 13.03,
+      "final_resume_latency_ms": 172.84,
+      "recomputed_uncommitted_estimate": 253606,
+      "clean_db_size_mb": 89.12,
+      "stress_db_size_mb": 89.12,
+      "raw_log": "docs/benchmarks/durable-1m/raw_results/stress_1m_rc1.txt"
     }
   ]
 }

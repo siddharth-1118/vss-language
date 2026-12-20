@@ -10,7 +10,7 @@ CARGO = cargo.exe
 TARGET = vss.exe
 
 !IFNDEF VERSION
-VERSION = 3.4.0-phase17
+VERSION = 3.4.0-phase17-rc1
 !ENDIF
 
 !IFNDEF BUILD
@@ -92,6 +92,7 @@ CORE_VM_OBJS = src\ast.obj \
                src\token.obj \
                src\value.obj \
                src\vm.obj \
+               src\vss_regex.obj \
                src\run_store.obj \
                src\checkpoint.obj \
                src\durable_serde.obj \
@@ -158,4 +159,6 @@ clean:
 	-del /f /q src\*.obj src\systems\*.obj third_party\sqlite3\*.obj runtime\vss_native_rt.obj runtime\vss_native_rt.lib $(TARGET) 2>NUL
 
 test: $(TARGET)
-	$(TARGET) test
+	if not exist ..\scratch mkdir ..\scratch
+	$(CC) /nologo /LD /O2 ..\tests\fixtures\ffi_test_lib.c /Fe:..\scratch\ffi_test_lib.dll
+	cd .. && vss\$(TARGET) test

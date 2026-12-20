@@ -1,6 +1,10 @@
 note Test VSS Native UI & Web Component System
 
 grab ui
+grab filesystem
+
+filesystem.create_directory("user_data")
+filesystem.create_directory("user_data/pages")
 
 say "Testing VSS Native UI Package..."
 

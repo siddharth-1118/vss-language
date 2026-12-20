@@ -453,8 +453,15 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_ATTEMPT_TYPED:      return "OP_ATTEMPT_TYPED";
         case VSS_OP_RAISE:              return "OP_RAISE";
         case VSS_OP_END_ATTEMPT:        return "OP_END_ATTEMPT";
+        case VSS_OP_FINALLY:            return "OP_FINALLY";
+        case VSS_OP_MATCH_ERR:          return "OP_MATCH_ERR";
+        case VSS_OP_RETHROW:            return "OP_RETHROW";
+        case VSS_OP_RETHROW_AT:         return "OP_RETHROW_AT";
+        case VSS_OP_UNWIND:             return "OP_UNWIND";
         case VSS_OP_GRAB:               return "OP_GRAB";
         case VSS_OP_GRAB_LONG:          return "OP_GRAB_LONG";
+        case VSS_OP_GRAB_AS:            return "OP_GRAB_AS";
+        case VSS_OP_GRAB_AS_LONG:       return "OP_GRAB_AS_LONG";
         case VSS_OP_HI_HTMVSS:          return "OP_HI_HTMVSS";
         case VSS_OP_BYE_HTMVSS:         return "OP_BYE_HTMVSS";
         case VSS_OP_CLASS:              return "OP_CLASS";
@@ -467,6 +474,12 @@ static const char *opcode_name(uint8_t op) {
         case VSS_OP_GET_REAR:           return "OP_GET_REAR";
         case VSS_OP_IN:                 return "OP_IN";
         case VSS_OP_SET_ITEM:           return "OP_SET_ITEM";
+        case VSS_OP_IS_LIST:            return "OP_IS_LIST";
+        case VSS_OP_IS_MAP:             return "OP_IS_MAP";
+        case VSS_OP_IS_TYPE:            return "OP_IS_TYPE";
+        case VSS_OP_IS_TYPE_LONG:       return "OP_IS_TYPE_LONG";
+        case VSS_OP_RANGE_CHECK:        return "OP_RANGE_CHECK";
+        case VSS_OP_ITER_NEXT:          return "OP_ITER_NEXT";
         default:                        return "OP_UNKNOWN";
     }
 }
@@ -549,6 +562,7 @@ static const char *stmt_kind_name(VSS_StmtKind k) {
         case VSS_STMT_ATTEMPT:      return "Attempt";
         case VSS_STMT_RAISE:        return "Raise";
         case VSS_STMT_CHOOSE:       return "Choose";
+        case VSS_STMT_MATCH:        return "Match";
         case VSS_STMT_PUT:          return "Put";
         case VSS_STMT_SET_FIELD:    return "SetField";
         case VSS_STMT_SET_ITEM:     return "SetItem";
@@ -827,14 +841,31 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
         case VSS_STMT_GRAB:
             vss_json_buf_append(b, ",\"module\":");
             vss_json_buf_append_json_str(b, stmt->as.grab.module_name);
+            if (stmt->as.grab.alias) {
+                vss_json_buf_append(b, ",\"alias\":");
+                vss_json_buf_append_json_str(b, stmt->as.grab.alias);
+            }
             break;
         case VSS_STMT_ATTEMPT:
             vss_json_buf_append(b, ",\"try_body\":");
             serialize_block(b, stmt->as.attempt.try_body);
-            vss_json_buf_append(b, ",\"problem_var\":");
-            vss_json_buf_append_json_str(b, stmt->as.attempt.problem_var);
-            vss_json_buf_append(b, ",\"rescue_body\":");
-            serialize_block(b, stmt->as.attempt.rescue_body);
+            vss_json_buf_append(b, ",\"rescues\":[");
+            for (size_t i = 0; i < stmt->as.attempt.rescue_count; i++) {
+                if (i > 0) vss_json_buf_append(b, ",");
+                vss_json_buf_append(b, "{\"error_type\":");
+                if (stmt->as.attempt.rescues[i].error_type) {
+                    vss_json_buf_append_json_str(b, stmt->as.attempt.rescues[i].error_type);
+                } else {
+                    vss_json_buf_append(b, "null");
+                }
+                vss_json_buf_append(b, ",\"problem_var\":");
+                vss_json_buf_append_json_str(b, stmt->as.attempt.rescues[i].problem_var);
+                vss_json_buf_append(b, ",\"rescue_body\":");
+                serialize_block(b, stmt->as.attempt.rescues[i].body);
+                vss_json_buf_append(b, "}");
+            }
+            vss_json_buf_append(b, "],\"always_body\":");
+            serialize_block(b, stmt->as.attempt.always_body);
             break;
         case VSS_STMT_CHOOSE:
             vss_json_buf_append(b, ",\"expr\":");
@@ -850,6 +881,25 @@ static void serialize_stmt(VSS_JsonBuf *b, VSS_Stmt *stmt) {
             }
             vss_json_buf_append(b, "],\"otherwise\":");
             serialize_block(b, stmt->as.choose.otherwise_branch);
+            break;
+        case VSS_STMT_MATCH:
+            vss_json_buf_append(b, ",\"expr\":");
+            serialize_expr(b, stmt->as.match_stmt.expr);
+            vss_json_buf_append(b, ",\"arms\":[");
+            for (size_t i = 0; i < stmt->as.match_stmt.arm_count; i++) {
+                if (i > 0) vss_json_buf_append(b, ",");
+                vss_json_buf_append(b, "{\"has_guard\":");
+                vss_json_buf_append(b, stmt->as.match_stmt.arms[i].guard ? "true" : "false");
+                if (stmt->as.match_stmt.arms[i].guard) {
+                    vss_json_buf_append(b, ",\"guard\":");
+                    serialize_expr(b, stmt->as.match_stmt.arms[i].guard);
+                }
+                vss_json_buf_append(b, ",\"block\":");
+                serialize_block(b, stmt->as.match_stmt.arms[i].block);
+                vss_json_buf_append(b, "}");
+            }
+            vss_json_buf_append(b, "],\"otherwise\":");
+            serialize_block(b, stmt->as.match_stmt.otherwise_branch);
             break;
         case VSS_STMT_PUT:
             vss_json_buf_append(b, ",\"value\":");
@@ -962,7 +1012,8 @@ static const char *value_type_label(VSS_Value v) {
         case VSS_VAL_MAP:      return "map";
         case VSS_VAL_FUNCTION: return "function";
         case VSS_VAL_CLOSURE:  return "closure";
-        case VSS_VAL_NATIVE:   return "native";
+        case VSS_VAL_NATIVE:       return "native";
+        case VSS_VAL_BOUND_NATIVE: return "native";
         case VSS_VAL_CLASS:    return "class";
         case VSS_VAL_INSTANCE: return "instance";
         case VSS_VAL_ENUM:     return "enum";
@@ -1012,6 +1063,32 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
             }
             return offset + 4;
         }
+        case VSS_OP_GRAB_AS: {
+            uint8_t idx = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;
+            uint8_t alias_idx = (offset + 2 < chunk->count) ? chunk->code[offset + 2] : 0;
+            if (idx < chunk->const_count && alias_idx < chunk->const_count) {
+                char *vs = vss_value_to_string(chunk->constants[idx]);
+                char *as = vss_value_to_string(chunk->constants[alias_idx]);
+                snprintf(operand_buf, operand_cap, "const[%u] (%s) as const[%u] (%s)", idx, vs, alias_idx, as);
+                free(vs);
+                free(as);
+            } else {
+                snprintf(operand_buf, operand_cap, "const[%u] as const[%u]", idx, alias_idx);
+            }
+            return offset + 3;
+        }
+        case VSS_OP_GRAB_AS_LONG: {
+            if (offset + 6 < chunk->count) {
+                uint32_t idx = (uint32_t)chunk->code[offset + 1] |
+                               ((uint32_t)chunk->code[offset + 2] << 8) |
+                               ((uint32_t)chunk->code[offset + 3] << 16);
+                uint32_t alias_idx = (uint32_t)chunk->code[offset + 4] |
+                                     ((uint32_t)chunk->code[offset + 5] << 8) |
+                                     ((uint32_t)chunk->code[offset + 6] << 16);
+                snprintf(operand_buf, operand_cap, "const[%u] as const[%u]", idx, alias_idx);
+            }
+            return offset + 7;
+        }
         case VSS_OP_GET_LOCAL:
         case VSS_OP_SET_LOCAL:
         case VSS_OP_GET_UPVALUE:
@@ -1019,7 +1096,8 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
         case VSS_OP_CALL:
         case VSS_OP_BUILD_LIST:
         case VSS_OP_BUILD_MAP:
-        case VSS_OP_PORTION: {
+        case VSS_OP_PORTION:
+        case VSS_OP_UNWIND: {
             uint8_t b = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;
             snprintf(operand_buf, operand_cap, "%u", b);
             return offset + 2;
@@ -1057,6 +1135,7 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
         case VSS_OP_JUMP:
         case VSS_OP_JUMP_IF_FALSE:
         case VSS_OP_ATTEMPT:
+        case VSS_OP_FINALLY:
         case VSS_OP_LOOP: {
             if (offset + 2 < chunk->count) {
                 uint16_t jmp = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
@@ -1064,6 +1143,34 @@ static int decode_chunk_instruction(VSS_Chunk *chunk, int offset, char *operand_
                 snprintf(operand_buf, operand_cap, "%d -> %d", offset, target);
             }
             return offset + 3;
+        }
+        case VSS_OP_ITER_NEXT: {
+            if (offset + 3 < chunk->count) {
+                uint8_t idx_slot = chunk->code[offset + 1];
+                uint16_t jmp = (uint16_t)((chunk->code[offset + 2] << 8) | chunk->code[offset + 3]);
+                snprintf(operand_buf, operand_cap, "slot[%u] -> %d", idx_slot, offset + 4 + jmp);
+            }
+            return offset + 4;
+        }
+        case VSS_OP_MATCH_ERR: {
+            if (offset + 2 < chunk->count) {
+                uint16_t idx = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+                if ((int)idx < chunk->const_count) {
+                    char *vs = vss_value_to_string(chunk->constants[idx]);
+                    snprintf(operand_buf, operand_cap, "type[%u] (%s)", idx, vs);
+                    free(vs);
+                } else {
+                    snprintf(operand_buf, operand_cap, "type[%u]", idx);
+                }
+            }
+            return offset + 3;
+        }
+        case VSS_OP_ATTEMPT_TYPED: {
+            if (offset + 3 < chunk->count) {
+                uint16_t jmp = (uint16_t)((chunk->code[offset + 1] << 8) | chunk->code[offset + 2]);
+                snprintf(operand_buf, operand_cap, "%d -> %d", offset, offset + 4 + jmp);
+            }
+            return offset + 4;
         }
         case VSS_OP_CLOSURE: {
             uint8_t idx = (offset + 1 < chunk->count) ? chunk->code[offset + 1] : 0;
