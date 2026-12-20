@@ -17,20 +17,6 @@
   <a href="#reproduce-the-recovery-benchmark"><strong>Recovery Benchmark</strong></a>
 </p>
 
-<p align="center">
-  <img src="docs/assets/vss_hero.png" alt="VSS — Built to Resume Launch Hero" width="100%" />
-</p>
-
----
-
-## Demonstration
-
-<p align="center">
-  <img src="docs/assets/vss_demo.gif" alt="VSS Built to Resume Launch Film Demo" width="320" />
-</p>
-
-*The promotional animation above was programmed in VSS itself using the Prism graphics and audio package (`examples/flagship/vss_launch_film/`).*
-
 ---
 
 ## Benchmark Summary
@@ -45,7 +31,7 @@ In our deterministic local workload benchmark (`1,000,000` records computing `id
 | **100-Crash Stress Total Time** | `14.49 s` | `16.51 s` |
 | **Final Resume Latency** | `213.87 ms` | `423.99 ms` |
 
-> **Scope:** These are **deterministic local workload benchmarks** under forced process termination (`Process.Kill()`). Forced process termination is **not equivalent to physical power-loss testing**. Full methodology and raw outputs are in [`docs/benchmarks/durable-1m/`](docs/benchmarks/durable-1m/README.md).
+> **Scope:** These are **deterministic local workload benchmarks** under forced process termination (`Process.Kill()`). Forced process termination is **not equivalent to physical power-loss testing**. See the [portable test harness](tests/durable/run_acceptance.py) and [recorded results](docs/benchmarks/durable-1m/benchmark_results.json).
 
 ---
 
@@ -210,17 +196,6 @@ powershell -ExecutionPolicy Bypass -File tests/durable/run_acceptance.ps1
 
 ---
 
-## How the Launch Animation Was Programmed in VSS
-
-The official 45-second launch film (`examples/flagship/vss_launch_film/`) was authored in VSS:
-- **VSS** authored all 11 scene timelines, easing functions, color interpolation, responsive layouts (`9:16`, `16:9`, `4:5`), terminal UI, 10×10 stress matrix, vector VSS logo, and procedural stereo audio composition.
-- **Prism** (`packages/prism.vss`) provided the `FrameBuffer`, `Font`, and `AudioBuffer` abstractions, backed by generic native C primitives (`vss/src/prism_native.c`, `stb_truetype.h`, `stb_image.h`) for high-throughput 1080p rendering and WAV export.
-- **FFmpeg** was used strictly for final H.264/AAC encoding, GIF palette generation, and `ffprobe` verification.
-
-See [`examples/flagship/vss_launch_film/README.md`](examples/flagship/vss_launch_film/README.md) for full details and reproduction commands.
-
----
-
 ## Compiler Architecture
 
 VSS combines a bytecode virtual machine, a static systems checker/compiler, and a durable execution engine:
@@ -259,28 +234,13 @@ Standard library modules live in `packages/` and are imported with `grab "packag
 - **No arbitrary program recovery**: Only deterministic `durable task` loops over explicit input ranges are recoverable.
 - **No guaranteed exactly-once external effects**: Arbitrary filesystem writes and network calls inside `durable task` bodies are rejected at compile time by rule `R1001`.
 - **Process termination vs. physical power loss**: Tested against forced OS process termination (`TerminateProcess`), not physical disk/power-cut hardware.
-- **Platform verification**: Windows x64 is the primary verified release target; WASM Explorer requires `emcc` (not installed on host) and macOS hardware was not tested.
-
----
-
-## Documentation
-
-- [Durable Execution Design](docs/phase17/DURABLE_EXECUTION_DESIGN.md)
-- [Recovery Contract & Safety](docs/phase17/RECOVERY_CONTRACT.md)
-- [1M Benchmark Evidence](docs/benchmarks/durable-1m/README.md)
-- [Launch Film Project](examples/flagship/vss_launch_film/README.md)
+- **Platform verification**: RC2 builds passed CI on Windows x64, Linux x64 and ARM64, and macOS Intel and Apple Silicon. The macOS binaries are unsigned and not notarized. WASM Explorer requires `emcc`.
 
 ---
 
 ## Contribution Guidelines
 
 We welcome contributions! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
-
----
-
-## Public Roadmap
-
-See [ROADMAP.md](ROADMAP.md) for upcoming milestones (Phase 18+ durable artifacts, Linux/macOS CI verification, and tooling).
 
 ---
 
