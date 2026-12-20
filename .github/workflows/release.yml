@@ -124,15 +124,17 @@ jobs:
           mv vss/vss vss/vss_durable_test
           mv /tmp/vss_prod_bin vss/vss
           if [ "${{ matrix.run_stress_1m }}" = "true" ]; then
-            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-1m
+            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-1m --evidence-json "evidence-${{ matrix.target }}.json"
           else
-            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-10k
+            python3 tests/durable/run_acceptance.py --vss-prod vss/vss --vss-test vss/vss_durable_test --stress-10k --evidence-json "evidence-${{ matrix.target }}.json"
           fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
-          path: ${{ steps.ver.outputs.arch }}
+          path: |
+            ${{ steps.ver.outputs.arch }}
+            evidence-${{ matrix.target }}.json
 
   build-windows:
     name: Build & Verify (windows-x64)
@@ -212,12 +214,14 @@ jobs:
           nmake /f Makefile.win TARGET=vss_durable_test.exe VERSION=${{ steps.ver.outputs.version }} ENABLE_DURABLE_TEST_HOOKS=1 vss_durable_test.exe
           cd ..
           copy /Y %TEMP%\vss_prod.exe vss\vss.exe
-          python tests\durable\run_acceptance.py --vss-prod vss\vss.exe --vss-test vss\vss_durable_test.exe --stress-1m
+          python tests\durable\run_acceptance.py --vss-prod vss\vss.exe --vss-test vss\vss_durable_test.exe --stress-1m --evidence-json evidence-windows-x64.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x64
-          path: ${{ steps.ver.outputs.arch }}
+          path: |
+            ${{ steps.ver.outputs.arch }}
+            evidence-windows-x64.json
 
   checksums-and-release:
     needs: [build-unix, build-windows]
@@ -231,7 +235,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd artifacts
-          sha256sum vss-* > SHA256SUMS.txt
+          sha256sum vss-*.zip vss-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
@@ -243,7 +247,15 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "VSS 3.4.0 RC2 — Built to Resume: Windows, Linux & macOS"
           prerelease: ${{ contains(github.ref, '-rc') }}
+          body: |
+            Experimental cross-platform release candidate **v3.4.0-phase17-rc2** for **Windows x64**, **Linux x64**, **Linux ARM64**, **macOS ARM64 (Apple Silicon)**, and **macOS x64 (Intel)**.
+
+            - **Features:** VSS VM, Systems compiler, Cranelift backend, Native Runtime (`runtime/`), Static SQLite `3.47.2`, Durable Execution & Recovery CLI, Standard Library (`packages/`).
+            - **Learn VSS:** https://learn-vss.vercel.app
+            - **macOS Notice:** Both macOS binaries are currently **unsigned and not Apple-notarized**.
           files: |
-            artifacts/vss-*
+            artifacts/vss-*.zip
+            artifacts/vss-*.tar.gz
             artifacts/SHA256SUMS.txt
