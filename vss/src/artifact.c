@@ -38,7 +38,8 @@ static void maybe_artifact_pause(const char *stage, int64_t item_id) {
 #ifdef _WIN32
         Sleep(50);
 #else
-        usleep(50000);
+        struct timespec ts = {0, 50000000L};
+        nanosleep(&ts, NULL);
 #endif
     }
 #else
