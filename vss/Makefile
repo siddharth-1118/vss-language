@@ -168,6 +168,9 @@ $(WASM_TARGET): $(CORE_VM_SRCS)
 	$(MKDIR_WASM)
 	$(EMCC) $(WASM_CFLAGS) $(CORE_VM_SRCS) -o $(WASM_TARGET) $(WASM_LDFLAGS)
 
+third_party/sqlite3/sqlite3.o: third_party/sqlite3/sqlite3.c
+	$(CC) $(ALL_CPPFLAGS) $(OPT_CFLAGS) -w -c $< -o $@
+
 %.o: %.c $(HDRS)
 	$(CC) $(ALL_CPPFLAGS) $(CFLAGS) -c $< -o $@
 
