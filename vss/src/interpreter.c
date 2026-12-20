@@ -1412,6 +1412,10 @@ static VSS_FlowResult exec_stmt(VSS_Stmt *stmt, VSS_Env *env) {
         case VSS_STMT_YIELD:
         case VSS_STMT_SET_ITEM:
         case VSS_STMT_DEREF_ASSIGN:
+        case VSS_STMT_EMIT:
+        case VSS_STMT_CHECKPOINT:
+        case VSS_STMT_STEP:
+        case VSS_STMT_RETRY:
             return flow_normal();
     }
 

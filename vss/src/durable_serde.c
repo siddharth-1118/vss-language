@@ -179,6 +179,7 @@ static bool ser_val(VSS_Value v, SerdeBuf *b, SerdeCtx *ctx, char *err_buf, size
             return false;
         case VSS_VAL_TASK:
         case VSS_VAL_NATIVE:
+        case VSS_VAL_BOUND_NATIVE:
         case VSS_VAL_CLOSURE:
         case VSS_VAL_FUNCTION:
             snprintf(err_buf, err_cap, "R1002: Tasks and closures cannot be serialized into durable state.");

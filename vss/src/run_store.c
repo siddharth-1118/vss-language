@@ -408,11 +408,11 @@ VssRunStore *vss_run_store_open(const char *state_dir_override, char *err_buf, s
         return NULL;
     }
 
-    char locks[512];
+    char locks[560];
 #ifdef _WIN32
-    snprintf(locks, sizeof(locks), "%s\\locks", dir);
+    snprintf(locks, sizeof(locks), "%.500s\\locks", dir);
 #else
-    snprintf(locks, sizeof(locks), "%s/locks", dir);
+    snprintf(locks, sizeof(locks), "%.500s/locks", dir);
 #endif
     if (!mkdir_recursive(locks)) {
         snprintf(err_buf, err_cap, "Cannot create durable locks directory '%s'.", locks);
@@ -424,12 +424,12 @@ VssRunStore *vss_run_store_open(const char *state_dir_override, char *err_buf, s
         snprintf(err_buf, err_cap, "Out of memory allocating VssRunStore.");
         return NULL;
     }
-    snprintf(store->state_dir, sizeof(store->state_dir), "%s", dir);
-    snprintf(store->locks_dir, sizeof(store->locks_dir), "%s", locks);
+    snprintf(store->state_dir, sizeof(store->state_dir), "%.511s", dir);
+    snprintf(store->locks_dir, sizeof(store->locks_dir), "%.511s", locks);
 #ifdef _WIN32
-    snprintf(store->db_path, sizeof(store->db_path), "%s\\durable.sqlite", dir);
+    snprintf(store->db_path, sizeof(store->db_path), "%.495s\\durable.sqlite", dir);
 #else
-    snprintf(store->db_path, sizeof(store->db_path), "%s/durable.sqlite", dir);
+    snprintf(store->db_path, sizeof(store->db_path), "%.495s/durable.sqlite", dir);
 #endif
     snprintf(store->sqlite_ver, sizeof(store->sqlite_ver), "%s", g_sq.libversion());
 
@@ -603,7 +603,7 @@ VssRunLock *vss_run_lock_acquire(const VssRunStore *store, const char *run_id, c
         return NULL;
     }
 #ifdef _WIN32
-    snprintf(lk->path, sizeof(lk->path), "%s\\%s.lock", store->locks_dir, run_id);
+    snprintf(lk->path, sizeof(lk->path), "%.440s\\%.63s.lock", store->locks_dir, run_id);
     lk->hFile = CreateFileA(
         lk->path,
         GENERIC_READ | GENERIC_WRITE,
@@ -627,7 +627,7 @@ VssRunLock *vss_run_lock_acquire(const VssRunStore *store, const char *run_id, c
         return NULL;
     }
 #else
-    snprintf(lk->path, sizeof(lk->path), "%s/%s.lock", store->locks_dir, run_id);
+    snprintf(lk->path, sizeof(lk->path), "%.440s/%.63s.lock", store->locks_dir, run_id);
     lk->fd = open(lk->path, O_CREAT | O_RDWR, 0600);
     if (lk->fd < 0) {
         snprintf(err_buf, err_cap, "Failed to open lock file '%s': %s", lk->path, strerror(errno));
