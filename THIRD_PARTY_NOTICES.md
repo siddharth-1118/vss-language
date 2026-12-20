@@ -13,7 +13,7 @@ VSS incorporates and distributes the following third-party components and open-s
 ## 3. Rust & Cranelift Backend Dependencies (`vss/cranelift_bridge/`)
 - **License**: Apache-2.0 with LLVM Exception / MIT (per `Cargo.toml` and `Cargo.lock`, including `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, `cranelift-object`, `target-lexicon`).
 
-## 4. Launch Film Fonts (`examples/flagship/vss_launch_film/assets/fonts/`)
+## 4. Previously distributed launch film fonts (not bundled here)
 - **Poppins Bold (`Poppins-Bold.ttf`)**: SIL Open Font License 1.1 (Indian Type Foundry / Google Fonts)
 - **Inter (`Inter-Regular.ttf`)**: SIL Open Font License 1.1 (Rasmus Andersson)
 - **JetBrains Mono (`JetBrainsMono-Regular.ttf`, `JetBrainsMono-Bold.ttf`)**: SIL Open Font License 1.1 (JetBrains)
