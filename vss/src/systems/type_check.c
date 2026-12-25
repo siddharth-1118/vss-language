@@ -399,13 +399,96 @@ static bool block_has_send(VSS_Block block) {
         if (!s) continue;
         if (s->kind == VSS_STMT_SEND) return true;
         if (s->kind == VSS_STMT_WHEN) {
+            if (s->as.when.otherwise_branch.count == 0) continue;
+            bool all_branches = true;
             for (size_t b = 0; b < s->as.when.branch_count; b++) {
-                if (block_has_send(s->as.when.branches[b].block)) return true;
+                if (!block_has_send(s->as.when.branches[b].block)) {
+                    all_branches = false;
+                    break;
+                }
             }
-            if (block_has_send(s->as.when.otherwise_branch)) return true;
+            if (all_branches && block_has_send(s->as.when.otherwise_branch)) {
+                return true;
+            }
         }
     }
     return false;
+}
+
+static bool check_static_array_bounds(VSS_SysTypeChecker *tc,
+                                      const VSS_SysType *seq_t,
+                                      VSS_Expr *idx_expr,
+                                      int line,
+                                      int col) {
+    if (!seq_t || seq_t->kind != VSS_SYS_TYPE_ARRAY || !idx_expr) return true;
+    bool has_const = false;
+    long long const_idx = 0;
+    if (idx_expr->kind == VSS_EXPR_NUMBER && !idx_expr->is_float_literal) {
+        has_const = true;
+        const_idx = idx_expr->has_int_val ? (long long)idx_expr->int_val : (long long)idx_expr->as.number;
+    } else if (idx_expr->kind == VSS_EXPR_UNARY &&
+               idx_expr->as.unary.op == VSS_TOKEN_MINUS &&
+               idx_expr->as.unary.operand &&
+               idx_expr->as.unary.operand->kind == VSS_EXPR_NUMBER &&
+               !idx_expr->as.unary.operand->is_float_literal) {
+        has_const = true;
+        VSS_Expr *op = idx_expr->as.unary.operand;
+        const_idx = -(op->has_int_val ? (long long)op->int_val : (long long)op->as.number);
+    }
+    if (has_const && (const_idx < 0 || (size_t)const_idx >= seq_t->as.array.len)) {
+        vss_type_diag_emit(&tc->diags, "E0215", line, col, NULL, NULL,
+                           "Array index %lld is out of bounds for array of length %zu.",
+                           const_idx, seq_t->as.array.len);
+        return false;
+    }
+    return true;
+}
+
+static bool check_place_mutability(VSS_SysTypeChecker *tc,
+                                   VSS_Expr *tgt,
+                                   const char *immutable_code,
+                                   const char *view_code,
+                                   const char *action_desc,
+                                   int line,
+                                   int col) {
+    VSS_Expr *base = tgt;
+    while (base && (base->kind == VSS_EXPR_FIELD_ACCESS || base->kind == VSS_EXPR_ITEM_ACCESS)) {
+        base = (base->kind == VSS_EXPR_FIELD_ACCESS) ? base->as.field_access.map : base->as.item_access.list;
+    }
+    if (base && base->kind == VSS_EXPR_NAME) {
+        const VSS_SysSymbol *sym = vss_type_env_lookup(&tc->env, base->as.name);
+        if (sym && sym->type && sym->type->kind == VSS_SYS_TYPE_REF) {
+            if (!sym->type->as.ref.is_mut) {
+                vss_type_diag_emit(&tc->diags, view_code, line, col, "edit", "view",
+                                   "Cannot %s behind immutable 'view' reference '%s'.",
+                                   action_desc, base->as.name);
+                return false;
+            }
+            return true;
+        }
+        if (sym && !sym->is_mutable) {
+            vss_type_diag_emit(&tc->diags, immutable_code, line, col, NULL, NULL,
+                               "Cannot %s immutable binding '%s'.",
+                               action_desc, base->as.name);
+            return false;
+        }
+    } else if (base && base->kind == VSS_EXPR_DEREF) {
+        VSS_SysType *rt = vss_sys_check_expr(tc, base->as.deref.target);
+        if (rt->kind == VSS_SYS_TYPE_ERROR) return false;
+        if (rt->kind == VSS_SYS_TYPE_REF && !rt->as.ref.is_mut) {
+            vss_type_diag_emit(&tc->diags, view_code, line, col, "edit", "view",
+                               "Cannot %s behind an immutable 'view' reference.", action_desc);
+            return false;
+        }
+    } else if (base && base->kind == VSS_EXPR_MINE) {
+        const VSS_SysSymbol *sym = vss_type_env_lookup(&tc->env, "mine");
+        if (sym && sym->type && sym->type->kind == VSS_SYS_TYPE_REF && !sym->type->as.ref.is_mut) {
+            vss_type_diag_emit(&tc->diags, view_code, line, col, "edit", "view",
+                               "Cannot %s behind an immutable 'view' reference 'mine'.", action_desc);
+            return false;
+        }
+    }
+    return true;
 }
 
 VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
@@ -565,24 +648,7 @@ VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
                 return tc->arena.t_error;
             }
             if (seq_t->kind == VSS_SYS_TYPE_ARRAY) {
-                VSS_Expr *idx_expr = expr->as.item_access.index;
-                bool has_const = false;
-                long long const_idx = 0;
-                if (idx_expr->kind == VSS_EXPR_NUMBER && !idx_expr->is_float_literal) {
-                    has_const = true;
-                    const_idx = (long long)idx_expr->as.number;
-                } else if (idx_expr->kind == VSS_EXPR_UNARY &&
-                           idx_expr->as.unary.op == VSS_TOKEN_MINUS &&
-                           idx_expr->as.unary.operand &&
-                           idx_expr->as.unary.operand->kind == VSS_EXPR_NUMBER &&
-                           !idx_expr->as.unary.operand->is_float_literal) {
-                    has_const = true;
-                    const_idx = -(long long)idx_expr->as.unary.operand->as.number;
-                }
-                if (has_const && (const_idx < 0 || (size_t)const_idx >= seq_t->as.array.len)) {
-                    vss_type_diag_emit(&tc->diags, "E0215", expr->line, expr->column, NULL, NULL,
-                                       "Array index %lld is out of bounds for array of length %zu.",
-                                       const_idx, seq_t->as.array.len);
+                if (!check_static_array_bounds(tc, seq_t, expr->as.item_access.index, expr->line, expr->column)) {
                     return tc->arena.t_error;
                 }
                 return seq_t->as.array.elem;
@@ -795,7 +861,17 @@ VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
                                            "Value type mismatch in %s(...).", fn_name);
                         return tc->arena.t_error;
                     }
-                    return (strcmp(fn_name, "mutex_add") == 0) ? inner : tc->arena.t_unit;
+                    if (strcmp(fn_name, "mutex_add") == 0) {
+                        if (!vss_sys_type_is_numeric(inner)) {
+                            char tbuf[128];
+                            vss_sys_type_to_string(inner, tbuf, sizeof(tbuf));
+                            vss_type_diag_emit(&tc->diags, "E0203", expr->line, expr->column, "numeric", tbuf,
+                                               "mutex_add requires numeric inner type, got '%s'.", tbuf);
+                            return tc->arena.t_error;
+                        }
+                        return inner;
+                    }
+                    return tc->arena.t_unit;
                 }
                 if (strcmp(fn_name, "channel_new_i64") == 0 || strcmp(fn_name, "channel_new_text") == 0) {
                     if (expr->as.call.count != 1) {
@@ -949,24 +1025,9 @@ VSS_SysType *vss_sys_check_expr(VSS_SysTypeChecker *tc, VSS_Expr *expr) {
             if (inner_t->kind == VSS_SYS_TYPE_ERROR) return tc->arena.t_error;
             if (expr->as.borrow.is_mut) {
                 /* Check base mutability for `edit` borrow. */
-                VSS_Expr *base = tgt;
-                while (base && (base->kind == VSS_EXPR_FIELD_ACCESS || base->kind == VSS_EXPR_ITEM_ACCESS)) {
-                    base = (base->kind == VSS_EXPR_FIELD_ACCESS) ? base->as.field_access.map : base->as.item_access.list;
-                }
-                if (base && base->kind == VSS_EXPR_NAME) {
-                    const VSS_SysSymbol *sym = vss_type_env_lookup(&tc->env, base->as.name);
-                    if (sym && !sym->is_mutable) {
-                        vss_type_diag_emit(&tc->diags, "E0310", expr->line, expr->column, NULL, NULL,
-                                           "Cannot borrow immutable binding '%s' as 'edit'.", base->as.name);
-                        return tc->arena.t_error;
-                    }
-                } else if (base && base->kind == VSS_EXPR_DEREF) {
-                    VSS_SysType *rt = vss_sys_check_expr(tc, base->as.deref.target);
-                    if (rt->kind == VSS_SYS_TYPE_REF && !rt->as.ref.is_mut) {
-                        vss_type_diag_emit(&tc->diags, "E0310", expr->line, expr->column, NULL, NULL,
-                                           "Cannot take 'edit' borrow behind an immutable 'view' reference.");
-                        return tc->arena.t_error;
-                    }
+                if (!check_place_mutability(tc, tgt, "E0310", "E0310", "take 'edit' borrow on",
+                                            expr->line, expr->column)) {
+                    return tc->arena.t_error;
                 }
             }
             return vss_sys_type_ref(&tc->arena, inner_t, expr->as.borrow.is_mut);
@@ -1346,6 +1407,98 @@ bool vss_sys_check_stmt(VSS_SysTypeChecker *tc, VSS_Stmt *stmt) {
                 vss_sys_type_to_string(val_t, abuf, sizeof(abuf));
                 vss_type_diag_emit(&tc->diags, "E0201", stmt->line, stmt->column, ebuf, abuf,
                                    "Type mismatch in deref assignment: expected '%s', got '%s'.", ebuf, abuf);
+                return false;
+            }
+            return true;
+        }
+
+        case VSS_STMT_SET_FIELD: {
+            if (!check_place_mutability(tc, stmt->as.set_field.map, "E0101", "E0312",
+                                        "mutate field of", stmt->line, stmt->column)) {
+                return false;
+            }
+            VSS_SysType *recv_t = vss_sys_check_expr(tc, stmt->as.set_field.map);
+            VSS_SysType *val_t = vss_sys_check_expr(tc, stmt->as.set_field.value);
+            if (recv_t->kind == VSS_SYS_TYPE_ERROR || val_t->kind == VSS_SYS_TYPE_ERROR) return false;
+            if (recv_t->kind == VSS_SYS_TYPE_REF) {
+                if (!recv_t->as.ref.is_mut) {
+                    vss_type_diag_emit(&tc->diags, "E0312", stmt->line, stmt->column, "edit", "view",
+                                       "Cannot mutate field through an immutable 'view' reference.");
+                    return false;
+                }
+                recv_t = recv_t->as.ref.inner;
+            }
+            const char *fname = (stmt->as.set_field.field && stmt->as.set_field.field->kind == VSS_EXPR_STRING)
+                                    ? stmt->as.set_field.field->as.string
+                                    : NULL;
+            VSS_SysType *field_t = ((recv_t->kind == VSS_SYS_TYPE_SHAPE || recv_t->kind == VSS_SYS_TYPE_GENERIC_APP) && fname)
+                                       ? vss_sys_type_shape_field(&tc->arena, recv_t, fname)
+                                       : NULL;
+            if (!field_t) {
+                vss_type_diag_emit(&tc->diags, "E0212", stmt->line, stmt->column, NULL, NULL,
+                                   "Field '%s' not found on target shape.", fname ? fname : "<field>");
+                return false;
+            }
+            if (!vss_sys_type_unify(&tc->arena, field_t, val_t)) {
+                char ebuf[128], abuf[128];
+                vss_sys_type_to_string(field_t, ebuf, sizeof(ebuf));
+                vss_sys_type_to_string(val_t, abuf, sizeof(abuf));
+                vss_type_diag_emit(&tc->diags, "E0201", stmt->line, stmt->column, ebuf, abuf,
+                                   "Type mismatch in field assignment '%s': expected '%s', got '%s'.",
+                                   fname, ebuf, abuf);
+                return false;
+            }
+            return true;
+        }
+
+        case VSS_STMT_SET_ITEM: {
+            if (!check_place_mutability(tc, stmt->as.set_item.list, "E0101", "E0312",
+                                        "mutate element of", stmt->line, stmt->column)) {
+                return false;
+            }
+            VSS_SysType *seq_t = vss_sys_check_expr(tc, stmt->as.set_item.list);
+            VSS_SysType *idx_t = vss_sys_check_expr(tc, stmt->as.set_item.index);
+            VSS_SysType *val_t = vss_sys_check_expr(tc, stmt->as.set_item.value);
+            if (seq_t->kind == VSS_SYS_TYPE_ERROR || idx_t->kind == VSS_SYS_TYPE_ERROR ||
+                val_t->kind == VSS_SYS_TYPE_ERROR) {
+                return false;
+            }
+            if (seq_t->kind == VSS_SYS_TYPE_REF) {
+                if (!seq_t->as.ref.is_mut) {
+                    vss_type_diag_emit(&tc->diags, "E0312", stmt->line, stmt->column, "edit", "view",
+                                       "Cannot mutate element through an immutable 'view' reference.");
+                    return false;
+                }
+                seq_t = seq_t->as.ref.inner;
+            }
+            if (!vss_sys_type_is_integer(idx_t)) {
+                char ibuf[128];
+                vss_sys_type_to_string(idx_t, ibuf, sizeof(ibuf));
+                vss_type_diag_emit(&tc->diags, "E0201", stmt->line, stmt->column, "integer", ibuf,
+                                   "Array/slice index must be an integer, got '%s'.", ibuf);
+                return false;
+            }
+            VSS_SysType *elem_t = NULL;
+            if (seq_t->kind == VSS_SYS_TYPE_ARRAY) {
+                if (!check_static_array_bounds(tc, seq_t, stmt->as.set_item.index, stmt->line, stmt->column)) {
+                    return false;
+                }
+                elem_t = seq_t->as.array.elem;
+            } else if (seq_t->kind == VSS_SYS_TYPE_SLICE) {
+                elem_t = seq_t->as.slice.elem;
+            } else {
+                char sbuf[128];
+                vss_sys_type_to_string(seq_t, sbuf, sizeof(sbuf));
+                vss_type_diag_emit(&tc->diags, "E0203", stmt->line, stmt->column, "array or slice", sbuf,
+                                   "Cannot index-assign into type '%s'.", sbuf);
+                return false;
+            }
+            if (!vss_sys_type_unify(&tc->arena, elem_t, val_t)) {
+                char ebuf[128], abuf[128];
+                vss_sys_type_to_string(elem_t, ebuf, sizeof(ebuf));
+                vss_sys_type_to_string(val_t, abuf, sizeof(abuf));
+                vss_type_diag_emit(&tc->diags, "E0201", stmt->line, stmt->column, ebuf, abuf,
+                                   "Type mismatch in index assignment: expected '%s', got '%s'.", ebuf, abuf);
                 return false;
             }
             return true;

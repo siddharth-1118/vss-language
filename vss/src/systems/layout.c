@@ -36,6 +36,45 @@ static bool is_concurrency_handle_type(const VSS_SysType *t) {
            strcmp(nm, "JoinHandle") == 0;
 }
 
+static bool shape_needs_drop(const VSS_SysType *base) {
+    if (!base || base->kind != VSS_SYS_TYPE_SHAPE) return false;
+    if (base->as.shape.has_drop) return true;
+    for (size_t i = 0; i < base->as.shape.field_count; i++) {
+        if (vss_layout_type_needs_drop(base->as.shape.fields[i].type)) return true;
+    }
+    return false;
+}
+
+static bool compute_shape_layout(const VSS_TargetConfig *target,
+                                 const VSS_SysType *base,
+                                 VSS_TypeLayout *out) {
+    if (!base || base->kind != VSS_SYS_TYPE_SHAPE) return false;
+    size_t cnt = base->as.shape.field_count;
+    out->field_count = cnt;
+    out->field_offsets = cnt > 0 ? (size_t *)calloc(cnt, sizeof(size_t)) : NULL;
+    size_t off = 0;
+    size_t max_align = 1;
+    for (size_t i = 0; i < cnt; i++) {
+        VSS_TypeLayout fl;
+        if (!vss_layout_compute(target, base->as.shape.fields[i].type, &fl)) {
+            vss_layout_free(out);
+            return false;
+        }
+        if (fl.align > max_align) max_align = fl.align;
+        off = vss_layout_align_up(off, fl.align);
+        out->field_offsets[i] = off;
+        off += fl.size;
+        if (fl.needs_drop) out->needs_drop = true;
+        vss_layout_free(&fl);
+    }
+    if (base->as.shape.has_drop) out->needs_drop = true;
+    out->align = max_align;
+    out->size = vss_layout_align_up(off, max_align);
+    if (out->size == 0) out->size = 1;
+    out->is_aggregate = true;
+    return true;
+}
+
 bool vss_layout_type_needs_drop(const VSS_SysType *ty) {
     if (!ty) return false;
     switch (ty->kind) {
@@ -49,17 +88,16 @@ bool vss_layout_type_needs_drop(const VSS_SysType *ty) {
             }
             return false;
         case VSS_SYS_TYPE_SHAPE:
-            if (ty->as.shape.has_drop) return true;
-            for (size_t i = 0; i < ty->as.shape.field_count; i++) {
-                if (vss_layout_type_needs_drop(ty->as.shape.fields[i].type)) return true;
-            }
-            return false;
+            return shape_needs_drop(ty);
         case VSS_SYS_TYPE_GENERIC_APP:
             if (is_option_type(ty)) {
                 return vss_layout_type_needs_drop(ty->as.generic_app.args[0]);
             }
             if (is_concurrency_handle_type(ty)) {
                 return true;
+            }
+            if (ty->as.generic_app.base && ty->as.generic_app.base->kind == VSS_SYS_TYPE_SHAPE) {
+                return shape_needs_drop(ty->as.generic_app.base);
             }
             return false;
         default:
@@ -169,32 +207,8 @@ bool vss_layout_compute(const VSS_TargetConfig *target,
             return true;
         }
 
-        case VSS_SYS_TYPE_SHAPE: {
-            size_t cnt = ty->as.shape.field_count;
-            out->field_count = cnt;
-            out->field_offsets = cnt > 0 ? (size_t *)calloc(cnt, sizeof(size_t)) : NULL;
-            size_t off = 0;
-            size_t max_align = 1;
-            for (size_t i = 0; i < cnt; i++) {
-                VSS_TypeLayout fl;
-                if (!vss_layout_compute(target, ty->as.shape.fields[i].type, &fl)) {
-                    vss_layout_free(out);
-                    return false;
-                }
-                if (fl.align > max_align) max_align = fl.align;
-                off = vss_layout_align_up(off, fl.align);
-                out->field_offsets[i] = off;
-                off += fl.size;
-                if (fl.needs_drop) out->needs_drop = true;
-                vss_layout_free(&fl);
-            }
-            if (ty->as.shape.has_drop) out->needs_drop = true;
-            out->align = max_align;
-            out->size = vss_layout_align_up(off, max_align);
-            if (out->size == 0) out->size = 1;
-            out->is_aggregate = true;
-            return true;
-        }
+        case VSS_SYS_TYPE_SHAPE:
+            return compute_shape_layout(target, ty, out);
 
         case VSS_SYS_TYPE_CHOICES:
             /* Unit-variant choices represented as u32 discriminant */
@@ -225,6 +239,9 @@ bool vss_layout_compute(const VSS_TargetConfig *target,
                 out->is_aggregate = true;
                 out->needs_drop = true;
                 return true;
+            }
+            if (ty->as.generic_app.base && ty->as.generic_app.base->kind == VSS_SYS_TYPE_SHAPE) {
+                return compute_shape_layout(target, ty->as.generic_app.base, out);
             }
             return false;
         }

@@ -134,10 +134,13 @@ static VSS_MirLocalId lookup_var(MirBuilder *mb, const char *name) {
 /* Emits reverse-declaration-order drops & StorageDead for the current scope. */
 static void emit_scope_drops(MirBuilder *mb, MirScope *s, int line, int col) {
     if (!s || curr_terminated(mb)) return;
-    /* First end lifetimes of any temporaries created in this scope. */
+    /* First drop and end lifetimes of any temporaries created in this scope. */
     for (size_t i = mb->fn->local_count; i > 0; i--) {
         const VSS_MirLocal *loc = &mb->fn->locals[i - 1];
         if (loc->is_temp && !loc->is_param && loc->scope_depth == s->depth && loc->id != mb->fn->return_local) {
+            if (!vss_sys_type_is_copy(loc->type)) {
+                emit_drop_local(mb, loc->id, line, col);
+            }
             emit_storage_dead(mb, loc->id, line, col);
         }
     }
@@ -158,18 +161,84 @@ static void pop_scope(MirBuilder *mb, bool emit_drops, int line, int col) {
     free(s);
 }
 
+static VSS_SysType *expr_type(MirBuilder *mb, VSS_Expr *expr);
+
+static VSS_SysType *infer_builtin_call_ret_type(MirBuilder *mb,
+                                                const char *callee_name,
+                                                VSS_Expr **args,
+                                                size_t argc,
+                                                VSS_SysType *hint_type) {
+    if (!callee_name) return hint_type ? hint_type : mb->tc->arena.t_unit;
+    if (strcmp(callee_name, "Some") == 0 && argc == 1) {
+        VSS_SysType *inner_hint = (hint_type && hint_type->kind == VSS_SYS_TYPE_GENERIC_APP &&
+                                   hint_type->as.generic_app.arg_count == 1)
+                                      ? hint_type->as.generic_app.args[0]
+                                      : NULL;
+        VSS_SysType *a0 = inner_hint ? inner_hint : vss_sys_type_resolve_defaults(&mb->tc->arena, expr_type(mb, args[0]));
+        return hint_type ? hint_type : vss_sys_type_option(&mb->tc->arena, a0);
+    }
+    VSS_SysType *a0t = (argc > 0 && args) ? expr_type(mb, args[0]) : NULL;
+    if (a0t && a0t->kind == VSS_SYS_TYPE_REF) a0t = a0t->as.ref.inner;
+    if (strcmp(callee_name, "shared_new") == 0 && a0t) {
+        return vss_sys_type_shared(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
+    }
+    if (strcmp(callee_name, "sync_shared_new") == 0 && a0t) {
+        return vss_sys_type_sync_shared(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
+    }
+    if (strcmp(callee_name, "sync_shared_clone") == 0 && a0t) {
+        return a0t;
+    }
+    if (strcmp(callee_name, "sync_shared_inner") == 0 && a0t &&
+        a0t->kind == VSS_SYS_TYPE_GENERIC_APP && a0t->as.generic_app.arg_count == 1) {
+        return vss_sys_type_ref(&mb->tc->arena, a0t->as.generic_app.args[0], false);
+    }
+    if ((strcmp(callee_name, "sync_shared_get") == 0 ||
+         strcmp(callee_name, "mutex_get") == 0 ||
+         strcmp(callee_name, "mutex_add") == 0 ||
+         strcmp(callee_name, "channel_recv") == 0 ||
+         strcmp(callee_name, "thread_join") == 0) &&
+        a0t && a0t->kind == VSS_SYS_TYPE_GENERIC_APP && a0t->as.generic_app.arg_count == 1) {
+        return a0t->as.generic_app.args[0];
+    }
+    if (strcmp(callee_name, "mutex_new") == 0 && a0t) {
+        return vss_sys_type_mutex(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
+    }
+    if (strcmp(callee_name, "channel_new_i64") == 0) {
+        return vss_sys_type_channel(&mb->tc->arena, mb->tc->arena.t_i64);
+    }
+    if (strcmp(callee_name, "channel_new_text") == 0) {
+        return vss_sys_type_channel(&mb->tc->arena, mb->tc->arena.t_text);
+    }
+    if (strcmp(callee_name, "channel_send") == 0) {
+        return mb->tc->arena.t_bool;
+    }
+    if (strcmp(callee_name, "thread_spawn") == 0 && a0t && a0t->kind == VSS_SYS_TYPE_FN) {
+        return vss_sys_type_join_handle(&mb->tc->arena, a0t->as.fn.ret);
+    }
+    if (strcmp(callee_name, "mutex_set") == 0 || strcmp(callee_name, "channel_close") == 0) {
+        return mb->tc->arena.t_unit;
+    }
+    return hint_type ? hint_type : mb->tc->arena.t_unit;
+}
+
 static VSS_SysType *expr_type(MirBuilder *mb, VSS_Expr *expr) {
     /* Query M4 type checker in a side-effect-free way when possible, or resolve from local env. */
     if (!expr) return mb->tc->arena.t_unit;
     switch (expr->kind) {
         case VSS_EXPR_NUMBER:
-            return expr->is_float_literal ? mb->tc->arena.t_f64 : mb->tc->arena.t_i64;
+            return expr->is_float_literal ? mb->tc->arena.t_float_lit : mb->tc->arena.t_int_lit;
         case VSS_EXPR_STRING:
             return mb->tc->arena.t_text;
         case VSS_EXPR_BOOL:
             return mb->tc->arena.t_bool;
         case VSS_EXPR_EMPTY:
             return mb->tc->arena.t_unit;
+        case VSS_EXPR_MINE: {
+            VSS_MirLocalId id = lookup_var(mb, "mine");
+            if (id != VSS_MIR_INVALID_LOCAL) return mb->fn->locals[id].type;
+            const VSS_SysSymbol *sym = vss_type_env_lookup(&mb->tc->env, "mine");
+            return sym ? sym->type : mb->tc->arena.t_error;
+        }
         case VSS_EXPR_NAME: {
             VSS_MirLocalId id = lookup_var(mb, expr->as.name);
             if (id != VSS_MIR_INVALID_LOCAL) return mb->fn->locals[id].type;
@@ -196,9 +265,70 @@ static VSS_SysType *expr_type(MirBuilder *mb, VSS_Expr *expr) {
                 op == VSS_TOKEN_SAME_AS || op == VSS_TOKEN_NOT_SAME_AS) {
                 return mb->tc->arena.t_bool;
             }
-            return expr_type(mb, expr->as.binary.left);
+            VSS_SysType *lt = expr_type(mb, expr->as.binary.left);
+            VSS_SysType *rt = expr_type(mb, expr->as.binary.right);
+            VSS_SysType *u = vss_sys_type_unify(&mb->tc->arena, lt, rt);
+            return u ? u : lt;
+        }
+        case VSS_EXPR_LIST: {
+            if (expr->as.list.count == 0) return mb->tc->arena.t_error;
+            VSS_SysType *et = expr_type(mb, expr->as.list.elements[0]);
+            for (size_t i = 1; i < expr->as.list.count; i++) {
+                VSS_SysType *nt = expr_type(mb, expr->as.list.elements[i]);
+                VSS_SysType *u = vss_sys_type_unify(&mb->tc->arena, et, nt);
+                if (u) et = u;
+            }
+            et = vss_sys_type_resolve_defaults(&mb->tc->arena, et);
+            return vss_sys_type_array(&mb->tc->arena, et, expr->as.list.count);
+        }
+        case VSS_EXPR_TUPLE: {
+            size_t cnt = expr->as.tuple.count;
+            if (cnt == 0) return mb->tc->arena.t_unit;
+            VSS_SysType **et = (VSS_SysType **)malloc(cnt * sizeof(VSS_SysType *));
+            for (size_t i = 0; i < cnt; i++) {
+                et[i] = vss_sys_type_resolve_defaults(&mb->tc->arena, expr_type(mb, expr->as.tuple.elements[i]));
+            }
+            VSS_SysType *tup_t = vss_sys_type_tuple(&mb->tc->arena, et, cnt);
+            free(et);
+            return tup_t;
+        }
+        case VSS_EXPR_STRUCT_LITERAL: {
+            const VSS_SysSymbol *sym = vss_type_env_lookup(&mb->tc->env, expr->as.struct_literal.name);
+            return (sym && sym->type) ? sym->type : mb->tc->arena.t_error;
+        }
+        case VSS_EXPR_FIELD_ACCESS: {
+            const char *fname = (expr->as.field_access.field && expr->as.field_access.field->kind == VSS_EXPR_STRING)
+                                    ? expr->as.field_access.field->as.string
+                                    : "";
+            if (expr->as.field_access.map && expr->as.field_access.map->kind == VSS_EXPR_NAME) {
+                const VSS_SysSymbol *sym = vss_type_env_lookup(&mb->tc->env, expr->as.field_access.map->as.name);
+                if (sym && sym->kind == VSS_SYM_TYPE && sym->type && sym->type->kind == VSS_SYS_TYPE_CHOICES) {
+                    return sym->type;
+                }
+            }
+            VSS_SysType *bt = expr_type(mb, expr->as.field_access.map);
+            if (bt && bt->kind == VSS_SYS_TYPE_REF) bt = bt->as.ref.inner;
+            VSS_SysType *ft = vss_sys_type_shape_field(&mb->tc->arena, bt, fname);
+            return ft ? ft : mb->tc->arena.t_i64;
+        }
+        case VSS_EXPR_ITEM_ACCESS: {
+            VSS_SysType *bt = expr_type(mb, expr->as.item_access.list);
+            if (bt && bt->kind == VSS_SYS_TYPE_REF) bt = bt->as.ref.inner;
+            if (bt && bt->kind == VSS_SYS_TYPE_ARRAY) return bt->as.array.elem;
+            if (bt && bt->kind == VSS_SYS_TYPE_SLICE) return bt->as.slice.elem;
+            return mb->tc->arena.t_i64;
         }
         case VSS_EXPR_CALL: {
+            const char *callee_name = (expr->as.call.callee && expr->as.call.callee->kind == VSS_EXPR_NAME)
+                                          ? expr->as.call.callee->as.name
+                                          : NULL;
+            if (callee_name) {
+                const VSS_SysSymbol *sym = vss_type_env_lookup(&mb->tc->env, callee_name);
+                if (sym && sym->type && sym->type->kind == VSS_SYS_TYPE_FN && sym->type->as.fn.ret) {
+                    return sym->type->as.fn.ret;
+                }
+                return infer_builtin_call_ret_type(mb, callee_name, expr->as.call.args, expr->as.call.count, NULL);
+            }
             VSS_SysType *ct = expr_type(mb, expr->as.call.callee);
             return (ct && ct->kind == VSS_SYS_TYPE_FN && ct->as.fn.ret) ? ct->as.fn.ret : mb->tc->arena.t_i64;
         }
@@ -214,9 +344,71 @@ static VSS_MirLocalId new_temp(MirBuilder *mb, VSS_SysType *t, int line, int col
     return id;
 }
 
+static VSS_MirPlace clone_mir_place(const VSS_MirPlace *src) {
+    VSS_MirPlace dst = vss_mir_place_local(src->local);
+    for (size_t i = 0; i < src->proj_count; i++) {
+        const VSS_MirProjection *pr = &src->projections[i];
+        if (pr->kind == VSS_MIR_PROJ_DEREF) {
+            vss_mir_place_add_deref(&dst);
+        } else if (pr->kind == VSS_MIR_PROJ_FIELD) {
+            vss_mir_place_add_field(&dst, pr->as.field.name, pr->as.field.index);
+        } else if (pr->kind == VSS_MIR_PROJ_INDEX) {
+            vss_mir_place_add_index(&dst, pr->as.index_local);
+        }
+    }
+    return dst;
+}
+
+/* Materializes rhs before dropping old non-Copy place value so `x = f(x)` is sound. */
+static void prepare_noncopy_overwrite(MirBuilder *mb,
+                                      const VSS_MirPlace *target_place,
+                                      VSS_SysType *val_ty,
+                                      VSS_MirOperand *rhs_io,
+                                      int line,
+                                      int col) {
+    if (!val_ty || vss_sys_type_is_copy(val_ty)) return;
+    VSS_MirLocalId rhs_tmp = new_temp(mb, val_ty, line, col);
+    VSS_MirRvalue trv;
+    memset(&trv, 0, sizeof(trv));
+    trv.kind = VSS_MIR_RVAL_USE;
+    trv.as.use = *rhs_io;
+    emit_assign_local(mb, rhs_tmp, trv, line, col);
+
+    VSS_MirStmt ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.kind = VSS_MIR_STMT_DROP;
+    ds.line = line;
+    ds.col = col;
+    ds.as.drop.place = clone_mir_place(target_place);
+    emit_stmt(mb, ds);
+
+    *rhs_io = vss_mir_op_copy_or_move(vss_mir_place_local(rhs_tmp), val_ty);
+}
+
 static VSS_MirOperand lower_expr(MirBuilder *mb, VSS_Expr *expr, VSS_SysType *hint_type);
 static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt);
 static void lower_block(MirBuilder *mb, VSS_Block block, bool new_scope);
+
+static VSS_MirOperand lower_condition_expr(MirBuilder *mb, VSS_Expr *cond_expr, int line, int col) {
+    push_scope(mb);
+    VSS_MirOperand raw_cond = lower_expr(mb, cond_expr, mb->tc->arena.t_bool);
+    VSS_MirOperand cond = raw_cond;
+    if (raw_cond.kind != VSS_MIR_OP_CONST) {
+        /* Copy condition scalar to outer scope before dropping condition temporaries. */
+        MirScope *cond_scope = mb->scope;
+        mb->scope = cond_scope->parent;
+        VSS_MirLocalId cond_tmp = new_temp(mb, mb->tc->arena.t_bool, line, col);
+        mb->scope = cond_scope;
+        VSS_MirRvalue crv;
+        memset(&crv, 0, sizeof(crv));
+        crv.kind = VSS_MIR_RVAL_USE;
+        crv.as.use = raw_cond;
+        emit_assign_local(mb, cond_tmp, crv, line, col);
+        cond = vss_mir_op_copy_or_move(vss_mir_place_local(cond_tmp), mb->tc->arena.t_bool);
+    }
+    pop_scope(mb, true, line, col);
+    return cond;
+}
 
 static bool lower_place(MirBuilder *mb, VSS_Expr *expr, VSS_MirPlace *out_place, VSS_SysType **out_type) {
     if (!expr) return false;
@@ -305,8 +497,15 @@ static VSS_MirOperand lower_expr(MirBuilder *mb, VSS_Expr *expr, VSS_SysType *hi
             int64_t iv = expr->has_int_val ? expr->int_val : (int64_t)expr->as.number;
             return vss_mir_op_const_int(t, iv);
         }
-        case VSS_EXPR_STRING:
-            return vss_mir_op_const_text(&mb->tc->arena, expr->as.string);
+        case VSS_EXPR_STRING: {
+            VSS_MirLocalId tmp = new_temp(mb, mb->tc->arena.t_text, expr->line, expr->column);
+            VSS_MirRvalue rv;
+            memset(&rv, 0, sizeof(rv));
+            rv.kind = VSS_MIR_RVAL_USE;
+            rv.as.use = vss_mir_op_const_text(&mb->tc->arena, expr->as.string);
+            emit_assign_local(mb, tmp, rv, expr->line, expr->column);
+            return vss_mir_op_copy_or_move(vss_mir_place_local(tmp), mb->tc->arena.t_text);
+        }
         case VSS_EXPR_BOOL:
             return vss_mir_op_const_bool(&mb->tc->arena, expr->as.boolean);
         case VSS_EXPR_EMPTY:
@@ -363,10 +562,18 @@ static VSS_MirOperand lower_expr(MirBuilder *mb, VSS_Expr *expr, VSS_SysType *hi
                            op == VSS_TOKEN_AT_LEAST || op == VSS_TOKEN_AT_MOST ||
                            op == VSS_TOKEN_SAME_AS || op == VSS_TOKEN_NOT_SAME_AS);
             VSS_SysType *op_hint = is_cmp ? NULL : hint_type;
+            if (!op_hint) {
+                VSS_SysType *lt = expr_type(mb, expr->as.binary.left);
+                VSS_SysType *rt = expr_type(mb, expr->as.binary.right);
+                VSS_SysType *unified = vss_sys_type_unify(&mb->tc->arena, lt, rt);
+                if (unified && unified->kind != VSS_SYS_TYPE_ERROR) {
+                    op_hint = vss_sys_type_resolve_defaults(&mb->tc->arena, unified);
+                }
+            }
             VSS_MirOperand lhs = lower_expr(mb, expr->as.binary.left, op_hint);
             VSS_MirOperand rhs = lower_expr(mb, expr->as.binary.right, op_hint);
             VSS_SysType *res_t = is_cmp ? mb->tc->arena.t_bool
-                                        : (op_hint ? op_hint : expr_type(mb, expr->as.binary.left));
+                                        : (op_hint ? op_hint : vss_sys_type_resolve_defaults(&mb->tc->arena, expr_type(mb, expr->as.binary.left)));
             VSS_MirLocalId tmp = new_temp(mb, res_t, expr->line, expr->column);
             VSS_MirRvalue rv;
             memset(&rv, 0, sizeof(rv));
@@ -513,39 +720,7 @@ static VSS_MirOperand lower_expr(MirBuilder *mb, VSS_Expr *expr, VSS_SysType *hi
 
             VSS_SysType *ret_t = fn_t ? fn_t->as.fn.ret : NULL;
             if (!ret_t) {
-                VSS_SysType *a0t = (argc > 0) ? expr_type(mb, expr->as.call.args[0]) : NULL;
-                if (a0t && a0t->kind == VSS_SYS_TYPE_REF) a0t = a0t->as.ref.inner;
-                if (strcmp(callee_name, "shared_new") == 0 && a0t) {
-                    ret_t = vss_sys_type_shared(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
-                } else if (strcmp(callee_name, "sync_shared_new") == 0 && a0t) {
-                    ret_t = vss_sys_type_sync_shared(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
-                } else if (strcmp(callee_name, "sync_shared_clone") == 0 && a0t) {
-                    ret_t = a0t;
-                } else if (strcmp(callee_name, "sync_shared_inner") == 0 && a0t &&
-                           a0t->kind == VSS_SYS_TYPE_GENERIC_APP && a0t->as.generic_app.arg_count == 1) {
-                    ret_t = vss_sys_type_ref(&mb->tc->arena, a0t->as.generic_app.args[0], false);
-                } else if ((strcmp(callee_name, "sync_shared_get") == 0 ||
-                            strcmp(callee_name, "mutex_get") == 0 ||
-                            strcmp(callee_name, "mutex_add") == 0 ||
-                            strcmp(callee_name, "channel_recv") == 0 ||
-                            strcmp(callee_name, "thread_join") == 0) &&
-                           a0t && a0t->kind == VSS_SYS_TYPE_GENERIC_APP && a0t->as.generic_app.arg_count == 1) {
-                    ret_t = a0t->as.generic_app.args[0];
-                } else if (strcmp(callee_name, "mutex_new") == 0 && a0t) {
-                    ret_t = vss_sys_type_mutex(&mb->tc->arena, vss_sys_type_resolve_defaults(&mb->tc->arena, a0t));
-                } else if (strcmp(callee_name, "channel_new_i64") == 0) {
-                    ret_t = vss_sys_type_channel(&mb->tc->arena, mb->tc->arena.t_i64);
-                } else if (strcmp(callee_name, "channel_new_text") == 0) {
-                    ret_t = vss_sys_type_channel(&mb->tc->arena, mb->tc->arena.t_text);
-                } else if (strcmp(callee_name, "channel_send") == 0) {
-                    ret_t = mb->tc->arena.t_bool;
-                } else if (strcmp(callee_name, "thread_spawn") == 0 && a0t && a0t->kind == VSS_SYS_TYPE_FN) {
-                    ret_t = vss_sys_type_join_handle(&mb->tc->arena, a0t->as.fn.ret);
-                } else if (strcmp(callee_name, "mutex_set") == 0 || strcmp(callee_name, "channel_close") == 0) {
-                    ret_t = mb->tc->arena.t_unit;
-                } else {
-                    ret_t = hint_type ? hint_type : mb->tc->arena.t_unit;
-                }
+                ret_t = infer_builtin_call_ret_type(mb, callee_name, expr->as.call.args, argc, hint_type);
             }
 
             VSS_MirLocalId dst = new_temp(mb, ret_t, expr->line, expr->column);
@@ -779,7 +954,10 @@ static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt) {
                 mb->had_error = true;
                 break;
             }
-            VSS_MirOperand rhs = lower_expr(mb, stmt->as.assign.value, mb->fn->locals[id].type);
+            VSS_SysType *dst_ty = mb->fn->locals[id].type;
+            VSS_MirOperand rhs = lower_expr(mb, stmt->as.assign.value, dst_ty);
+            VSS_MirPlace dst_place = vss_mir_place_local(id);
+            prepare_noncopy_overwrite(mb, &dst_place, dst_ty, &rhs, stmt->line, stmt->column);
             VSS_MirRvalue rv;
             memset(&rv, 0, sizeof(rv));
             rv.kind = VSS_MIR_RVAL_USE;
@@ -815,7 +993,8 @@ static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt) {
         case VSS_STMT_WHEN: {
             VSS_MirBlockId join_bb = vss_mir_add_block(mb->fn, stmt->line, stmt->column);
             for (size_t i = 0; i < stmt->as.when.branch_count; i++) {
-                VSS_MirOperand cond = lower_expr(mb, stmt->as.when.branches[i].condition, mb->tc->arena.t_bool);
+                VSS_MirOperand cond = lower_condition_expr(mb, stmt->as.when.branches[i].condition,
+                                                           stmt->line, stmt->column);
                 VSS_MirBlockId then_bb = vss_mir_add_block(mb->fn, stmt->line, stmt->column);
                 VSS_MirBlockId else_bb = vss_mir_add_block(mb->fn, stmt->line, stmt->column);
 
@@ -873,7 +1052,7 @@ static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt) {
             emit_term(mb, enter_gt);
 
             mb->curr_bb = header_bb;
-            VSS_MirOperand cond = lower_expr(mb, stmt->as.during.condition, mb->tc->arena.t_bool);
+            VSS_MirOperand cond = lower_condition_expr(mb, stmt->as.during.condition, stmt->line, stmt->column);
             VSS_MirTerminator sw;
             memset(&sw, 0, sizeof(sw));
             sw.kind = VSS_MIR_TERM_SWITCH_BOOL;
@@ -1019,6 +1198,7 @@ static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt) {
             vss_mir_place_add_field(&target_place, fname, 0);
             VSS_SysType *ft = vss_sys_type_shape_field(&mb->tc->arena, bt, fname);
             VSS_MirOperand rhs = lower_expr(mb, stmt->as.set_field.value, ft);
+            prepare_noncopy_overwrite(mb, &target_place, ft, &rhs, stmt->line, stmt->column);
             VSS_MirStmt s;
             memset(&s, 0, sizeof(s));
             s.kind = VSS_MIR_STMT_ASSIGN;
@@ -1052,6 +1232,7 @@ static void lower_stmt(MirBuilder *mb, VSS_Stmt *stmt) {
             vss_mir_place_add_index(&target_place, idx_tmp);
             VSS_SysType *et = (bt && bt->kind == VSS_SYS_TYPE_ARRAY) ? bt->as.array.elem : NULL;
             VSS_MirOperand rhs = lower_expr(mb, stmt->as.set_item.value, et);
+            prepare_noncopy_overwrite(mb, &target_place, et, &rhs, stmt->line, stmt->column);
             VSS_MirStmt s;
             memset(&s, 0, sizeof(s));
             s.kind = VSS_MIR_STMT_ASSIGN;
