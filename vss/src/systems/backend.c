@@ -37,10 +37,11 @@ static bool is_agg_type(const VSS_SysType *t) {
             return true;
         case VSS_SYS_TYPE_GENERIC_APP:
             return (t->as.generic_app.base &&
-                    t->as.generic_app.base->kind == VSS_SYS_TYPE_CHOICES &&
-                    t->as.generic_app.base->as.choices.name &&
-                    strcmp(t->as.generic_app.base->as.choices.name, "Option") == 0 &&
-                    t->as.generic_app.arg_count == 1);
+                    ((t->as.generic_app.base->kind == VSS_SYS_TYPE_CHOICES &&
+                      t->as.generic_app.base->as.choices.name &&
+                      strcmp(t->as.generic_app.base->as.choices.name, "Option") == 0 &&
+                      t->as.generic_app.arg_count == 1) ||
+                     t->as.generic_app.base->kind == VSS_SYS_TYPE_SHAPE));
         default:
             return false;
     }
@@ -116,7 +117,7 @@ typedef struct {
     bool declared_text_drop;
     bool declared_rt_has_error;
     bool module_uses_text;
-    uint32_t m11_mask;
+    uint64_t m11_mask;
     uint32_t tramp_counter;
 } CraneliftBackendCtx;
 
@@ -207,10 +208,10 @@ static bool ensure_m11_fn(CraneliftBackendCtx *ctx,
                           VSS_TypeDiagList *diags,
                           int line,
                           int col) {
-    if (ctx->m11_mask & (1u << bit)) return true;
+    if (ctx->m11_mask & (1ULL << bit)) return true;
     bool dummy = false;
     if (!ensure_ext_fn(ctx, &dummy, sym, ptys, pcount, rty, diags, line, col)) return false;
-    ctx->m11_mask |= (1u << bit);
+    ctx->m11_mask |= (1ULL << bit);
     return true;
 }
 
@@ -628,18 +629,21 @@ static bool m10_emit_drop_at_ptr(M10FnBuilder *b,
         return true;
     }
 
-    if (ty->kind == VSS_SYS_TYPE_TUPLE || ty->kind == VSS_SYS_TYPE_SHAPE) {
-        if (ty->kind == VSS_SYS_TYPE_SHAPE && ty->as.shape.has_drop) {
+    if (ty->kind == VSS_SYS_TYPE_TUPLE || ty->kind == VSS_SYS_TYPE_SHAPE ||
+        (ty->kind == VSS_SYS_TYPE_GENERIC_APP && ty->as.generic_app.base &&
+         ty->as.generic_app.base->kind == VSS_SYS_TYPE_SHAPE)) {
+        const VSS_SysType *shp = (ty->kind == VSS_SYS_TYPE_GENERIC_APP) ? ty->as.generic_app.base : ty;
+        if (shp->kind == VSS_SYS_TYPE_SHAPE && shp->as.shape.has_drop) {
             vss_type_diag_emit(b->diags, "E0702", line, col, NULL, NULL,
                                "Custom 'task drop' body lowering is not yet supported in M10.");
             return false;
         }
         VSS_TypeLayout lay;
         if (!vss_layout_compute(&b->bctx->target, ty, &lay)) return false;
-        size_t cnt = (ty->kind == VSS_SYS_TYPE_TUPLE) ? ty->as.tuple.count : ty->as.shape.field_count;
+        size_t cnt = (ty->kind == VSS_SYS_TYPE_TUPLE) ? ty->as.tuple.count : shp->as.shape.field_count;
         for (size_t idx = cnt; idx > 0; idx--) {
             size_t i = idx - 1;
-            const VSS_SysType *ft = (ty->kind == VSS_SYS_TYPE_TUPLE) ? ty->as.tuple.elems[i] : ty->as.shape.fields[i].type;
+            const VSS_SysType *ft = (ty->kind == VSS_SYS_TYPE_TUPLE) ? ty->as.tuple.elems[i] : shp->as.shape.fields[i].type;
             if (!vss_layout_type_needs_drop(ft)) continue;
             uint32_t fp = ptr_local;
             if (lay.field_offsets[i] > 0) {
@@ -1253,6 +1257,65 @@ static bool m11_compile_thread_trampoline(CraneliftBackendCtx *ctx,
     return true;
 }
 
+static bool m11_emit_copy_box_get(M10FnBuilder *b,
+                                  const VSS_MirTerminator *t,
+                                  uint32_t box_ptr,
+                                  const char *rsym,
+                                  uint32_t bit) {
+    const VSS_SysType *dst_ty = (t->as.call.has_dest && t->as.call.dest.local < b->mir_fn->local_count)
+                                    ? b->mir_fn->locals[t->as.call.dest.local].type
+                                    : NULL;
+    VSS_TypeLayout lay;
+    if (!dst_ty || !vss_layout_compute(&b->bctx->target, dst_ty, &lay)) {
+        vss_type_diag_emit(b->diags, "E0701", t->line, t->col, NULL, NULL,
+                           "Unsupported inner type in box get.");
+        return false;
+    }
+    size_t val_sz = lay.size;
+    size_t val_align = lay.align ? lay.align : 8;
+    vss_layout_free(&lay);
+
+    uint32_t ptys[3] = { VSS_CL_TYPE_PTR, VSS_CL_TYPE_PTR, VSS_CL_TYPE_U64 };
+    if (!ensure_m11_fn(b->bctx, bit, rsym, ptys, 3, VSS_CL_TYPE_UNIT, b->diags, t->line, t->col)) return false;
+
+    if (is_agg_type(dst_ty)) {
+        VssClOperand *args = m10_alloc_args(b, 3);
+        args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = box_ptr;
+        args[1].kind = VSS_CL_OP_LOCAL_ADDR; args[1].ty = VSS_CL_TYPE_PTR;
+        args[1].local = b->mir_to_cl_local[t->as.call.dest.local];
+        args[2].kind = VSS_CL_OP_CONST_INT; args[2].ty = VSS_CL_TYPE_U64; args[2].int_val = (int64_t)val_sz;
+        m10_emit_call(b, rsym, args, 3, false, 0, t->line, t->col);
+        m11_finish_call_bb(b, t, false);
+        return true;
+    }
+
+    uint32_t tmp_slot = m10_add_local(b, VSS_CL_TYPE_PTR, 0, 1,
+                                      (uint32_t)(val_sz ? val_sz : 8), (uint32_t)val_align);
+    m10_emit_zero_local(b, tmp_slot, true, val_sz ? val_sz : 8, t->line, t->col);
+    VssClOperand *args = m10_alloc_args(b, 3);
+    args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = box_ptr;
+    args[1].kind = VSS_CL_OP_LOCAL_ADDR; args[1].ty = VSS_CL_TYPE_PTR; args[1].local = tmp_slot;
+    args[2].kind = VSS_CL_OP_CONST_INT; args[2].ty = VSS_CL_TYPE_U64; args[2].int_val = (int64_t)val_sz;
+    m10_emit_call(b, rsym, args, 3, false, 0, t->line, t->col);
+    if (t->as.call.has_dest && dst_ty->kind != VSS_SYS_TYPE_UNIT) {
+        VssClType sc_ty = VSS_CL_TYPE_I64;
+        if (!map_scalar_type(dst_ty, &sc_ty)) return false;
+        VssClStmt ld;
+        memset(&ld, 0, sizeof(ld));
+        ld.kind = VSS_CL_STMT_ASSIGN;
+        ld.dest_local = b->mir_to_cl_local[t->as.call.dest.local];
+        ld.line = t->line; ld.col = t->col;
+        ld.rvalue.kind = VSS_CL_RVAL_MEM_LOAD;
+        ld.rvalue.target_ty = sc_ty;
+        ld.rvalue.lhs.kind = VSS_CL_OP_LOCAL_ADDR;
+        ld.rvalue.lhs.ty = VSS_CL_TYPE_PTR;
+        ld.rvalue.lhs.local = tmp_slot;
+        m10_emit_stmt(b, ld);
+    }
+    m11_finish_call_bb(b, t, false);
+    return true;
+}
+
 static bool m11_try_lower_builtin_call(M10FnBuilder *b, const VSS_MirTerminator *t, bool *out_handled) {
     *out_handled = false;
     const char *callee = t->as.call.callee;
@@ -1339,16 +1402,17 @@ static bool m11_try_lower_builtin_call(M10FnBuilder *b, const VSS_MirTerminator 
         bool is_inner = (strcmp(callee, "sync_shared_inner") == 0);
         uint32_t box_ptr = 0;
         if (!m11_load_handle_ptr(b, &t->as.call.args[0], &box_ptr, t->line, t->col)) return false;
-        const char *rsym = is_inner ? "__vss_sync_shared_data_ptr" : "__vss_sync_shared_get_i64";
-        uint32_t rty = is_inner ? VSS_CL_TYPE_PTR : VSS_CL_TYPE_I64;
-        uint32_t p = VSS_CL_TYPE_PTR;
-        if (!ensure_m11_fn(b->bctx, is_inner ? 9 : 10, rsym, &p, 1, rty, b->diags, t->line, t->col)) return false;
-        VssClOperand *args = m10_alloc_args(b, 1);
-        args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = box_ptr;
-        uint32_t dst = t->as.call.has_dest ? b->mir_to_cl_local[t->as.call.dest.local] : 0;
-        m10_emit_call(b, rsym, args, 1, t->as.call.has_dest ? true : false, dst, t->line, t->col);
-        m11_finish_call_bb(b, t, false);
-        return true;
+        if (is_inner) {
+            uint32_t p = VSS_CL_TYPE_PTR;
+            if (!ensure_m11_fn(b->bctx, 9, "__vss_sync_shared_data_ptr", &p, 1, VSS_CL_TYPE_PTR, b->diags, t->line, t->col)) return false;
+            VssClOperand *args = m10_alloc_args(b, 1);
+            args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = box_ptr;
+            uint32_t dst = t->as.call.has_dest ? b->mir_to_cl_local[t->as.call.dest.local] : 0;
+            m10_emit_call(b, "__vss_sync_shared_data_ptr", args, 1, t->as.call.has_dest ? true : false, dst, t->line, t->col);
+            m11_finish_call_bb(b, t, false);
+            return true;
+        }
+        return m11_emit_copy_box_get(b, t, box_ptr, "__vss_sync_shared_get", 20);
     }
 
     if (strcmp(callee, "mutex_get") == 0 || strcmp(callee, "mutex_set") == 0 || strcmp(callee, "mutex_add") == 0) {
@@ -1356,26 +1420,49 @@ static bool m11_try_lower_builtin_call(M10FnBuilder *b, const VSS_MirTerminator 
         uint32_t m_ptr = 0;
         if (!m11_load_handle_ptr(b, &t->as.call.args[0], &m_ptr, t->line, t->col)) return false;
         if (strcmp(callee, "mutex_get") == 0) {
-            uint32_t p = VSS_CL_TYPE_PTR;
-            if (!ensure_m11_fn(b->bctx, 11, "__vss_mutex_get_i64", &p, 1, VSS_CL_TYPE_I64, b->diags, t->line, t->col)) return false;
-            VssClOperand *args = m10_alloc_args(b, 1);
+            return m11_emit_copy_box_get(b, t, m_ptr, "__vss_mutex_get", 21);
+        }
+        if (strcmp(callee, "mutex_set") == 0) {
+            uint32_t val_ptr = 0;
+            size_t val_sz = 0;
+            if (!m11_operand_to_ptr(b, &t->as.call.args[1], &val_ptr, NULL, &val_sz, t->line, t->col)) return false;
+            uint32_t ptys[3] = { VSS_CL_TYPE_PTR, VSS_CL_TYPE_PTR, VSS_CL_TYPE_U64 };
+            if (!ensure_m11_fn(b->bctx, 22, "__vss_mutex_set", ptys, 3, VSS_CL_TYPE_UNIT, b->diags, t->line, t->col)) return false;
+            VssClOperand *args = m10_alloc_args(b, 3);
             args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = m_ptr;
-            uint32_t dst = t->as.call.has_dest ? b->mir_to_cl_local[t->as.call.dest.local] : 0;
-            m10_emit_call(b, "__vss_mutex_get_i64", args, 1, t->as.call.has_dest ? true : false, dst, t->line, t->col);
+            args[1].kind = VSS_CL_OP_COPY_LOCAL; args[1].ty = VSS_CL_TYPE_PTR; args[1].local = val_ptr;
+            args[2].kind = VSS_CL_OP_CONST_INT; args[2].ty = VSS_CL_TYPE_U64; args[2].int_val = (int64_t)val_sz;
+            m10_emit_call(b, "__vss_mutex_set", args, 3, false, 0, t->line, t->col);
             m11_finish_call_bb(b, t, false);
             return true;
         }
         VssClOperand vop;
         if (!m10_lower_operand(b, &t->as.call.args[1], &vop, NULL, t->line, t->col)) return false;
-        bool is_add = (strcmp(callee, "mutex_add") == 0);
-        const char *rsym = is_add ? "__vss_mutex_add_i64" : "__vss_mutex_set_i64";
-        uint32_t ptys[2] = { VSS_CL_TYPE_PTR, VSS_CL_TYPE_I64 };
-        if (!ensure_m11_fn(b->bctx, is_add ? 12 : 13, rsym, ptys, 2, is_add ? VSS_CL_TYPE_I64 : VSS_CL_TYPE_UNIT, b->diags, t->line, t->col)) return false;
+        const char *rsym = NULL;
+        uint32_t add_bit = 12;
+        switch ((VssClType)vop.ty) {
+            case VSS_CL_TYPE_I8:  rsym = "__vss_mutex_add_i8";  add_bit = 23; break;
+            case VSS_CL_TYPE_I16: rsym = "__vss_mutex_add_i16"; add_bit = 24; break;
+            case VSS_CL_TYPE_I32: rsym = "__vss_mutex_add_i32"; add_bit = 25; break;
+            case VSS_CL_TYPE_I64: rsym = "__vss_mutex_add_i64"; add_bit = 12; break;
+            case VSS_CL_TYPE_U8:  rsym = "__vss_mutex_add_u8";  add_bit = 26; break;
+            case VSS_CL_TYPE_U16: rsym = "__vss_mutex_add_u16"; add_bit = 27; break;
+            case VSS_CL_TYPE_U32: rsym = "__vss_mutex_add_u32"; add_bit = 28; break;
+            case VSS_CL_TYPE_U64: rsym = "__vss_mutex_add_u64"; add_bit = 29; break;
+            case VSS_CL_TYPE_F32: rsym = "__vss_mutex_add_f32"; add_bit = 30; break;
+            case VSS_CL_TYPE_F64: rsym = "__vss_mutex_add_f64"; add_bit = 31; break;
+            default:
+                vss_type_diag_emit(b->diags, "E0701", t->line, t->col, NULL, NULL,
+                                   "Unsupported numeric type in mutex_add.");
+                return false;
+        }
+        uint32_t ptys[2] = { VSS_CL_TYPE_PTR, vop.ty };
+        if (!ensure_m11_fn(b->bctx, add_bit, rsym, ptys, 2, vop.ty, b->diags, t->line, t->col)) return false;
         VssClOperand *args = m10_alloc_args(b, 2);
         args[0].kind = VSS_CL_OP_COPY_LOCAL; args[0].ty = VSS_CL_TYPE_PTR; args[0].local = m_ptr;
         args[1] = vop;
         uint32_t dst = t->as.call.has_dest ? b->mir_to_cl_local[t->as.call.dest.local] : 0;
-        m10_emit_call(b, rsym, args, 2, (is_add && t->as.call.has_dest) ? true : false, dst, t->line, t->col);
+        m10_emit_call(b, rsym, args, 2, t->as.call.has_dest ? true : false, dst, t->line, t->col);
         m11_finish_call_bb(b, t, false);
         return true;
     }
@@ -1520,20 +1607,29 @@ static bool m11_try_lower_builtin_call(M10FnBuilder *b, const VSS_MirTerminator 
         size_t ret_sz = rlay.size;
         vss_layout_free(&rlay);
 
-        uint32_t ptys[5] = { VSS_CL_TYPE_PTR, VSS_CL_TYPE_PTR, VSS_CL_TYPE_U64, VSS_CL_TYPE_U64, VSS_CL_TYPE_BOOL };
-        if (!ensure_m11_fn(b->bctx, 18, "__vss_thread_spawn", ptys, 5, VSS_CL_TYPE_PTR, b->diags, t->line, t->col)) return false;
+        bool ret_drop_ok = true;
+        const char *ret_dfn = m11_drop_fn_for_type(b->bctx, ret_ty, b->diags, t->line, t->col, &ret_drop_ok);
+        if (!ret_drop_ok) return false;
+
+        uint32_t ptys[6] = { VSS_CL_TYPE_PTR, VSS_CL_TYPE_PTR, VSS_CL_TYPE_U64, VSS_CL_TYPE_U64, VSS_CL_TYPE_BOOL, VSS_CL_TYPE_PTR };
+        if (!ensure_m11_fn(b->bctx, 18, "__vss_thread_spawn", ptys, 6, VSS_CL_TYPE_PTR, b->diags, t->line, t->col)) return false;
 
         bool move_arg = (t->as.call.args[1].kind == VSS_MIR_OP_MOVE &&
                          t->as.call.args[1].as.place.proj_count == 0 &&
                          vss_layout_type_needs_drop(arg_ty));
-        VssClOperand *args = m10_alloc_args(b, 5);
+        VssClOperand *args = m10_alloc_args(b, 6);
         args[0].kind = VSS_CL_OP_FUNC_ADDR; args[0].ty = VSS_CL_TYPE_PTR; args[0].data_sym = tramp_sym;
         args[1].kind = VSS_CL_OP_COPY_LOCAL; args[1].ty = VSS_CL_TYPE_PTR; args[1].local = arg_ptr;
         args[2].kind = VSS_CL_OP_CONST_INT; args[2].ty = VSS_CL_TYPE_U64; args[2].int_val = (int64_t)arg_sz;
         args[3].kind = VSS_CL_OP_CONST_INT; args[3].ty = VSS_CL_TYPE_U64; args[3].int_val = (int64_t)ret_sz;
         args[4].kind = VSS_CL_OP_CONST_BOOL; args[4].ty = VSS_CL_TYPE_BOOL; args[4].bool_val = move_arg ? 1 : 0;
+        if (ret_dfn) {
+            args[5].kind = VSS_CL_OP_FUNC_ADDR; args[5].ty = VSS_CL_TYPE_PTR; args[5].data_sym = ret_dfn;
+        } else {
+            args[5].kind = VSS_CL_OP_CONST_INT; args[5].ty = VSS_CL_TYPE_PTR; args[5].int_val = 0;
+        }
         uint32_t jh_ptr = m10_add_local(b, VSS_CL_TYPE_PTR, 0, 0, 0, 0);
-        m10_emit_call(b, "__vss_thread_spawn", args, 5, true, jh_ptr, t->line, t->col);
+        m10_emit_call(b, "__vss_thread_spawn", args, 6, true, jh_ptr, t->line, t->col);
         if (t->as.call.has_dest) m11_store_ptr_to_dest_slot(b, t->as.call.dest.local, jh_ptr, t->line, t->col);
         m11_finish_call_bb(b, t, true);
         return true;
@@ -1824,6 +1920,9 @@ static bool cl_backend_compile_function(void *raw_ctx,
                         case VSS_MIR_RVAL_TUPLE:
                         case VSS_MIR_RVAL_STRUCT_INIT: {
                             const VSS_SysType *agg_ty = (rv->kind == VSS_MIR_RVAL_STRUCT_INIT) ? rv->as.struct_init.shape_type : dst_ty;
+                            const VSS_SysType *shp_base = (agg_ty && agg_ty->kind == VSS_SYS_TYPE_GENERIC_APP)
+                                                              ? agg_ty->as.generic_app.base
+                                                              : agg_ty;
                             const VSS_MirOperand *fops = (rv->kind == VSS_MIR_RVAL_STRUCT_INIT) ? rv->as.struct_init.fields : rv->as.aggregate.elems;
                             size_t fcnt = (rv->kind == VSS_MIR_RVAL_STRUCT_INIT) ? rv->as.struct_init.count : rv->as.aggregate.count;
                             VSS_TypeLayout lay;
@@ -1831,7 +1930,7 @@ static bool cl_backend_compile_function(void *raw_ctx,
                             for (size_t f = 0; f < fcnt && f < lay.field_count && ok; f++) {
                                 const VSS_SysType *ft = (agg_ty->kind == VSS_SYS_TYPE_TUPLE)
                                                             ? agg_ty->as.tuple.elems[f]
-                                                            : agg_ty->as.shape.fields[f].type;
+                                                            : shp_base->as.shape.fields[f].type;
                                 if (!m10_store_mir_operand_to_addr(&b, cl_dst, true, lay.field_offsets[f],
                                                                    ft, &fops[f], st->line, st->col)) {
                                     ok = false;

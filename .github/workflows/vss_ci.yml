@@ -61,6 +61,7 @@ jobs:
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_systems_m5_mir_ownership_tests.c $CORE -o ../c_systems_m5_mir_ownership_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_systems_m6_borrow_tests.c $CORE -o ../c_systems_m6_borrow_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_systems_m7_lifetime_tests.c $CORE -o ../c_systems_m7_lifetime_tests -lm -lpthread -ldl
+          $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_systems_soundness_tests.c $CORE -o ../c_systems_soundness_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_pattern_match_tests.c $CORE_WITH_INTERP -o ../c_pattern_match_tests -lm -lpthread -ldl
           $CC_BIN -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ../tests/c_regex_tests.c src/vss_regex.c -o ../c_regex_tests
           cd ..
@@ -74,6 +75,7 @@ jobs:
           ./c_systems_m5_mir_ownership_tests
           ./c_systems_m6_borrow_tests
           ./c_systems_m7_lifetime_tests
+          ./c_systems_soundness_tests
           ./c_pattern_match_tests
           ./c_regex_tests
 
@@ -87,11 +89,13 @@ jobs:
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_memory_tests.c $CORE -o ../c_mem_asan -lm -lpthread -ldl
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_asan -lm -lpthread -ldl
           clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DVSS_NO_CRANELIFT -Iinclude $SRCS -o ../vss_asan -lm -lpthread -ldl
+          clang -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_systems_soundness_tests.c $CORE -o ../c_sys_sound_asan -lm -lpthread -ldl
           clang -std=c99 -O1 -g -fsanitize=thread -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ../tests/c_gc_stress_tests.c $CORE -o ../c_gc_tsan -lm -lpthread -ldl
           cd ..
           ./vss_clang run tests/value_methods_test.vss
           ASAN_OPTIONS=detect_leaks=1 ./c_mem_asan
           ASAN_OPTIONS=detect_leaks=1 ./c_gc_asan
+          ASAN_OPTIONS=detect_leaks=1 ./c_sys_sound_asan
           ./c_gc_tsan
           ASAN_OPTIONS=detect_leaks=1 ./vss_asan run tests/value_methods_test.vss
           ASAN_OPTIONS=detect_leaks=1 ./vss_asan run tests/phase1_regression_test.vss
@@ -113,6 +117,7 @@ jobs:
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_systems_m5_mir_ownership_tests.c $core -o ..\c_systems_m5_mir_ownership_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_systems_m6_borrow_tests.c $core -o ..\c_systems_m6_borrow_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_systems_m7_lifetime_tests.c $core -o ..\c_systems_m7_lifetime_tests.exe -lws2_32 -lshell32
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_systems_soundness_tests.c $core -o ..\c_systems_soundness_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -DVSS_NO_CRANELIFT -Iinclude ..\tests\c_pattern_match_tests.c $core_interp -o ..\c_pattern_match_tests.exe -lws2_32 -lshell32
           gcc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude ..\tests\c_regex_tests.c src\vss_regex.c -o ..\c_regex_tests.exe
           cd ..
@@ -126,6 +131,7 @@ jobs:
           .\c_systems_m5_mir_ownership_tests.exe
           .\c_systems_m6_borrow_tests.exe
           .\c_systems_m7_lifetime_tests.exe
+          .\c_systems_soundness_tests.exe
           .\c_pattern_match_tests.exe
           .\c_regex_tests.exe
 

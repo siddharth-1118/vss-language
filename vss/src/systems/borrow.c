@@ -653,7 +653,9 @@ static void transfer_borrow_block(const VSS_MirFunction *fn,
                                 break;
                             }
                         }
-                        st->own[lid] = VSS_OWN_DROPPED;
+                        if (s->as.drop.place.proj_count == 0) {
+                            st->own[lid] = VSS_OWN_DROPPED;
+                        }
                     }
                 }
                 break;

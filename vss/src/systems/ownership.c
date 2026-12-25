@@ -143,7 +143,7 @@ static void transfer_block(const VSS_MirFunction *fn,
                 break;
             case VSS_MIR_STMT_DROP: {
                 VSS_MirLocalId lid = st->as.drop.place.local;
-                if (lid < fn->local_count) {
+                if (lid < fn->local_count && st->as.drop.place.proj_count == 0) {
                     /* Moved or already-dropped values are NOT destroyed a second time. */
                     if (states[lid] == VSS_OWN_INIT || states[lid] == VSS_OWN_MAYBE_MOVED) {
                         states[lid] = VSS_OWN_DROPPED;

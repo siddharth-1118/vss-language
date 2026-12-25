@@ -327,6 +327,16 @@ int64_t __vss_sync_shared_get_i64(void *box_ptr) {
     return v;
 }
 
+void __vss_sync_shared_get(void *box_ptr, void *out_ptr, uint64_t val_size) {
+    if (!box_ptr || !out_ptr) {
+        rt_set_error("sync_shared_get null pointer");
+        return;
+    }
+    VssSyncSharedBox *b = (VssSyncSharedBox *)box_ptr;
+    size_t n = (size_t)(val_size < b->size ? val_size : b->size);
+    if (n > 0) memcpy(out_ptr, b->data, n);
+}
+
 void *__vss_sync_shared_data_ptr(void *box_ptr) {
     if (!box_ptr) return NULL;
     return ((VssSyncSharedBox *)box_ptr)->data;
@@ -393,6 +403,18 @@ int64_t __vss_mutex_get_i64(void *m_ptr) {
     return v;
 }
 
+void __vss_mutex_get(void *m_ptr, void *out_ptr, uint64_t val_size) {
+    if (!m_ptr || !out_ptr) {
+        rt_set_error("mutex_get null pointer");
+        return;
+    }
+    VssMutexBox *m = (VssMutexBox *)m_ptr;
+    vss_lock_acquire(&m->cs);
+    size_t n = (size_t)(val_size < m->size ? val_size : m->size);
+    if (n > 0) memcpy(out_ptr, m->data, n);
+    vss_lock_release(&m->cs);
+}
+
 void __vss_mutex_set_i64(void *m_ptr, int64_t val) {
     if (!m_ptr) {
         rt_set_error("mutex_set null pointer");
@@ -404,22 +426,47 @@ void __vss_mutex_set_i64(void *m_ptr, int64_t val) {
     vss_lock_release(&m->cs);
 }
 
-int64_t __vss_mutex_add_i64(void *m_ptr, int64_t delta) {
-    if (!m_ptr) {
-        rt_set_error("mutex_add null pointer");
-        return 0;
+void __vss_mutex_set(void *m_ptr, const void *val_ptr, uint64_t val_size) {
+    if (!m_ptr || !val_ptr) {
+        rt_set_error("mutex_set null pointer");
+        return;
     }
     VssMutexBox *m = (VssMutexBox *)m_ptr;
     vss_lock_acquire(&m->cs);
-    int64_t v = 0;
-    if (m->size >= sizeof(int64_t)) {
-        memcpy(&v, m->data, sizeof(int64_t));
-        v += delta;
-        memcpy(m->data, &v, sizeof(int64_t));
-    }
+    size_t n = (size_t)(val_size < m->size ? val_size : m->size);
+    if (n > 0) memcpy(m->data, val_ptr, n);
     vss_lock_release(&m->cs);
-    return v;
 }
+
+#define VSS_DEF_MUTEX_ADD(SUFFIX, CTYPE) \
+CTYPE __vss_mutex_add_##SUFFIX(void *m_ptr, CTYPE delta) { \
+    if (!m_ptr) { \
+        rt_set_error("mutex_add null pointer"); \
+        return (CTYPE)0; \
+    } \
+    VssMutexBox *m = (VssMutexBox *)m_ptr; \
+    vss_lock_acquire(&m->cs); \
+    CTYPE v = (CTYPE)0; \
+    if (m->size >= sizeof(CTYPE)) { \
+        memcpy(&v, m->data, sizeof(CTYPE)); \
+        v += delta; \
+        memcpy(m->data, &v, sizeof(CTYPE)); \
+    } \
+    vss_lock_release(&m->cs); \
+    return v; \
+}
+
+VSS_DEF_MUTEX_ADD(i8, int8_t)
+VSS_DEF_MUTEX_ADD(i16, int16_t)
+VSS_DEF_MUTEX_ADD(i32, int32_t)
+VSS_DEF_MUTEX_ADD(i64, int64_t)
+VSS_DEF_MUTEX_ADD(u8, uint8_t)
+VSS_DEF_MUTEX_ADD(u16, uint16_t)
+VSS_DEF_MUTEX_ADD(u32, uint32_t)
+VSS_DEF_MUTEX_ADD(u64, uint64_t)
+VSS_DEF_MUTEX_ADD(f32, float)
+VSS_DEF_MUTEX_ADD(f64, double)
+#undef VSS_DEF_MUTEX_ADD
 
 void __vss_mutex_drop(void **slot_ptr) {
     if (!slot_ptr || !*slot_ptr) return;
@@ -575,6 +622,7 @@ typedef struct {
     uint64_t arg_size;
     uint8_t *ret_buf;
     uint64_t ret_size;
+    void (*ret_drop_fn)(void *);
     uint8_t child_has_err;
     char child_err_msg[256];
     uint8_t joined;
@@ -600,7 +648,8 @@ void *__vss_thread_spawn(void (*trampoline)(void *, void *),
                            void *arg_ptr,
                            uint64_t arg_size,
                            uint64_t ret_size,
-                           uint8_t move_arg) {
+                           uint8_t move_arg,
+                           void (*ret_drop_fn)(void *)) {
     if (!trampoline) {
         rt_set_error("thread_spawn null entry");
         return NULL;
@@ -618,6 +667,7 @@ void *__vss_thread_spawn(void (*trampoline)(void *, void *),
     jh->trampoline = trampoline;
     jh->arg_size = arg_size;
     jh->ret_size = ret_size;
+    jh->ret_drop_fn = ret_drop_fn;
     if (arg_size > 0) {
         jh->arg_buf = (uint8_t *)calloc(1, (size_t)arg_size);
         if (!jh->arg_buf) {
@@ -704,6 +754,9 @@ void __vss_join_handle_drop(void **handle_slot) {
         pthread_join(jh->th, NULL);
 #endif
         jh->joined = 1;
+        if (!jh->child_has_err && jh->ret_drop_fn && jh->ret_buf) {
+            jh->ret_drop_fn(jh->ret_buf);
+        }
     }
     free(jh->arg_buf);
     free(jh->ret_buf);
